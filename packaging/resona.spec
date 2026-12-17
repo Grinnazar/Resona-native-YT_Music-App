@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,10 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Fri Dec 18 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.1-1
+- Fix full-screen song artwork overlay clipping the bottom transport controls on scaled/shorter Linux viewports by zeroing vertical item spacing, measuring actual rendered text heights, and reserving adaptive top/bottom margins and reactive bounce clearance
+- Center the artwork overlay artist line, scrub bar timestamps/rail, and transport button row accurately across Latin and Cyrillic/fallback fonts, and expand the opaque backdrop by 1 px to avoid fractional-DPI edge seams
+
 * Thu Dec 17 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.0-1
 - Make the system tray icon on-demand: hidden while Resona is open or minimized, shown only when closing to tray, and removed immediately on restore
 - Add live per-app audio output device switching (player-bar popover and Settings -> Playback & Audio) via libpulse on Linux and cpal on Windows, leaving the OS default untouched, with remembered selection and automatic System Default fallback
