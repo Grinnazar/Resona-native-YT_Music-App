@@ -1,14 +1,154 @@
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Rect, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Order, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, Vec2, WidgetText, pos2, vec2,
 };
-use ytm_core::{LikeStatus, PlaybackStatus, format_ms};
+use ytm_core::{ArtistRef, LikeStatus, PlaybackStatus, format_ms};
 
 use crate::anim;
 use crate::app::{UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
+
+#[derive(Debug, Clone, Copy)]
+struct StageLayout {
+    base_side: f32,
+    stage_rect: Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    top_pad: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    bottom_pad: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    chrome_h: f32,
+    title_size: f32,
+    spec_h: f32,
+    gap_art_to_spec: f32,
+    gap_spec_to_title: f32,
+    gap_art_to_title: f32,
+    gap_title_to_artist: f32,
+    gap_artist_to_album: f32,
+    gap_meta_to_scrub: f32,
+    gap_scrub_to_transport: f32,
+    scrub_h: f32,
+    transport_h: f32,
+}
+
+const ART_MAX_SIDE: f32 = 420.0;
+const ART_MIN_SIDE: f32 = 80.0;
+const SCRUB_ROW_HEIGHT: f32 = 20.0;
+const TRANSPORT_ROW_HEIGHT: f32 = 46.0;
+const TRANSPORT_BTN_RATE: f32 = 32.0;
+const TRANSPORT_BTN_SKIP: f32 = 34.0;
+const TRANSPORT_BTN_PLAY: f32 = 44.0;
+const TRANSPORT_BTN_GAP: f32 = 12.0;
+const TRANSPORT_ROW_WIDTH: f32 = TRANSPORT_BTN_RATE * 2.0
+    + TRANSPORT_BTN_SKIP * 2.0
+    + TRANSPORT_BTN_PLAY
+    + TRANSPORT_BTN_GAP * 4.0;
+
+fn compute_stage_layout(
+    screen: Rect,
+    show_spectrum: bool,
+    has_album: bool,
+    title_h: f32,
+    artist_h: f32,
+    album_h: f32,
+) -> StageLayout {
+    let compact = screen.height() < 560.0;
+    let title_size = if compact { 19.0 } else { 21.0 };
+    let spec_h = if compact { 22.0 } else { 26.0 };
+    let gap_art_to_spec = if compact { 26.0 } else { 32.0 };
+    let gap_spec_to_title = if compact { 12.0 } else { 16.0 };
+    let gap_art_to_title = if compact { 20.0 } else { 26.0 };
+    let gap_title_to_artist = if compact { 4.0 } else { 6.0 };
+    let gap_artist_to_album = if compact { 3.0 } else { 4.0 };
+    let gap_meta_to_scrub = if compact { 14.0 } else { 20.0 };
+    let gap_scrub_to_transport = if compact { 10.0 } else { 14.0 };
+
+    // Exact height below the artwork slot (stage_ui uses item_spacing.y = 0.0).
+    let mut chrome_h = if show_spectrum {
+        gap_art_to_spec + spec_h + gap_spec_to_title
+    } else {
+        gap_art_to_title
+    };
+    chrome_h += title_h + gap_title_to_artist + artist_h;
+    if has_album {
+        chrome_h += gap_artist_to_album + album_h;
+    }
+    chrome_h += gap_meta_to_scrub + SCRUB_ROW_HEIGHT + gap_scrub_to_transport + TRANSPORT_ROW_HEIGHT;
+
+    let outer_pad_y = (screen.height() * 0.045).clamp(16.0, 36.0);
+    // Reserve modest extra headroom on top for reactive bass bounce (up to +3% above slot_rect).
+    let top_pad = outer_pad_y + if show_spectrum { 6.0 } else { 0.0 };
+    let bottom_pad = outer_pad_y;
+
+    let safe_h = (screen.height() - top_pad - bottom_pad).max(1.0);
+    let max_art_h = (safe_h - chrome_h).clamp(ART_MIN_SIDE, ART_MAX_SIDE);
+    // Leave horizontal room so the artwork stays clear of the top-right close button.
+    let max_art_w = (screen.width() - 140.0).clamp(ART_MIN_SIDE, ART_MAX_SIDE);
+    let base_side = max_art_h.min(max_art_w);
+
+    let stage_w = (screen.width() - 64.0).clamp(280.0, 560.0);
+    let total_h = base_side + chrome_h;
+    let stage_h = total_h.min(safe_h);
+    let safe_top = screen.min.y + top_pad;
+    let top_y = safe_top + ((safe_h - stage_h) * 0.5).max(0.0);
+
+    let stage_rect = Rect::from_min_size(
+        pos2(screen.center().x - stage_w * 0.5, top_y),
+        vec2(stage_w, stage_h),
+    );
+
+    StageLayout {
+        base_side,
+        stage_rect,
+        top_pad,
+        bottom_pad,
+        chrome_h,
+        title_size,
+        spec_h,
+        gap_art_to_spec,
+        gap_spec_to_title,
+        gap_art_to_title,
+        gap_title_to_artist,
+        gap_artist_to_album,
+        gap_meta_to_scrub,
+        gap_scrub_to_transport,
+        scrub_h: SCRUB_ROW_HEIGHT,
+        transport_h: TRANSPORT_ROW_HEIGHT,
+    }
+}
+
+fn measure_artists_size(
+    painter: &egui::Painter,
+    artists: &[ArtistRef],
+    font_size: f32,
+) -> (f32, f32) {
+    let font_id = FontId::proportional(font_size);
+    if artists.is_empty() {
+        let g = painter.layout_no_wrap("Unknown Artist".to_owned(), font_id, Color32::WHITE);
+        return (g.size().x, g.size().y);
+    }
+    let sep_w = painter
+        .layout_no_wrap(", ".to_owned(), font_id.clone(), Color32::WHITE)
+        .size()
+        .x;
+    let mut total_w = 0.0_f32;
+    let mut max_h = 0.0_f32;
+    for (idx, artist) in artists.iter().enumerate() {
+        if idx > 0 {
+            total_w += sep_w;
+        }
+        let name = artist.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let g = painter.layout_no_wrap(name.to_owned(), font_id.clone(), Color32::WHITE);
+        total_w += g.size().x;
+        max_h = max_h.max(g.size().y);
+    }
+    (total_w, max_h)
+}
 
 /// Immersive in-window full-screen song artwork overlay with crisp on-demand high-res cover art,
 /// reactive ambient stage, minimal metadata, and compact playback/scrub controls.
@@ -29,6 +169,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
     egui::Area::new(Id::new("artwork_fullscreen_overlay"))
         .fixed_pos(screen.min)
+        .constrain(false)
         .order(Order::Foreground)
         .fade_in(false)
         .interactable(true)
@@ -42,9 +183,49 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
             let painter = ui.painter();
             let base_bg = theme::blend_rgb(palette.bg_canvas, Color32::BLACK, 0.34);
-            painter.rect_filled(screen, CornerRadius::ZERO, base_bg);
+            // Expand slightly to prevent 1px fractional-DPI rounding seams at viewport edges.
+            painter.rect_filled(screen.expand(1.0), CornerRadius::ZERO, base_bg);
 
-            // Dual atmospheric radial glows modulated by music-reactive energy when active.
+            // Measure exact text metrics up front so the vertical stage fits at every DPI/UI scale.
+            let show_spectrum = reactive.active;
+            let compact = screen.height() < 560.0;
+            let title_size = if compact { 19.0 } else { 21.0 };
+            let stage_w_est = (screen.width() - 64.0).clamp(280.0, 560.0);
+            let max_text_w = (stage_w_est - 24.0).max(120.0);
+            let title_galley = WidgetText::from(
+                RichText::new(&track.title)
+                    .size(title_size)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            )
+            .into_galley(ui, Some(TextWrapMode::Truncate), max_text_w, TextStyle::Body);
+            let title_h = title_galley.size().y.ceil().max(title_size * 1.2);
+
+            let links = track.artist_links();
+            let (artist_measured_w, artist_measured_h) = measure_artists_size(painter, &links, 13.5);
+            let artist_h = artist_measured_h.ceil().max(18.0);
+            let artist_w = (artist_measured_w + 1.0).min(max_text_w);
+
+            let album_text = track.album.as_deref().filter(|a| !a.is_empty());
+            let album_h = album_text.map_or(0.0, |album| {
+                WidgetText::from(RichText::new(album).size(11.8).color(theme::TEXT_MUTED))
+                    .into_galley(ui, Some(TextWrapMode::Truncate), max_text_w, TextStyle::Body)
+                    .size()
+                    .y
+                    .ceil()
+                    .max(15.0)
+            });
+
+            let layout = compute_stage_layout(
+                screen,
+                show_spectrum,
+                album_text.is_some(),
+                title_h,
+                artist_h,
+                album_h,
+            );
+
+            // Dual atmospheric radial glows centered behind the artwork, modulated by reactive energy.
             let boost = if reactive.active {
                 (reactive.bass * 0.65 + reactive.rms * 0.35 + reactive.drop_flash * 0.55)
                     * reactive.intensity
@@ -57,7 +238,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 0.0
             };
             let cx = screen.center().x;
-            let cy = screen.min.y + screen.height() * 0.43;
+            let cy = layout.stage_rect.min.y + layout.base_side * 0.5;
             theme::paint_radial_glow(
                 painter,
                 screen,
@@ -78,7 +259,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             );
 
             // Top-right close button
-            let close_pos = pos2(screen.max.x - 42.0, screen.min.y + 34.0);
+            let close_pos = pos2(screen.max.x - 36.0, screen.min.y + 32.0);
             let close_rect = Rect::from_center_size(close_pos, Vec2::splat(36.0));
             let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
             if icons::icon_button(
@@ -96,27 +277,19 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 actions.push(UiAction::CloseArtworkOverlay);
             }
 
-            // Centered stage: large artwork + spectrum + minimal title/artist + scrub + transport
-            let show_spectrum = reactive.active;
-            let chrome_reserve = if show_spectrum { 276.0 } else { 228.0 };
-            let max_art_h = (screen.height() - chrome_reserve).clamp(160.0, 420.0);
-            let max_art_w = (screen.width() - 120.0).clamp(160.0, 420.0);
-            let base_side = max_art_h.min(max_art_w);
-            let stage_w = (screen.width() - 64.0).clamp(280.0, 560.0);
-            let total_h = base_side + if show_spectrum { 218.0 } else { 174.0 };
-            let top_y = (screen.center().y - total_h * 0.50).max(screen.min.y + 36.0);
-            let stage_rect = Rect::from_min_size(
-                pos2(screen.center().x - stage_w * 0.5, top_y),
-                vec2(stage_w, total_h.min(screen.height() - 48.0)),
-            );
-            content_rect_hit = stage_rect.expand(16.0);
+            let base_side = layout.base_side;
+            let stage_w = layout.stage_rect.width();
+            content_rect_hit = layout.stage_rect.expand(16.0);
 
             let mut stage_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(stage_rect)
+                    .max_rect(layout.stage_rect)
                     .layout(Layout::top_down(Align::Center)),
             );
+            // Zero vertical item_spacing so compute_stage_layout accounts for every single pixel.
+            stage_ui.spacing_mut().item_spacing.y = 0.0;
             Frame::new().inner_margin(Margin::ZERO).show(&mut stage_ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 // Artwork slot (pulse-scaled gently on bass hits when reactive is active)
                 let (slot_rect, _) = ui.allocate_exact_size(Vec2::splat(base_side), Sense::hover());
                 let bounce = if reactive.active {
@@ -202,10 +375,10 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
                 // Symmetric reactive spectrum bar stage
                 if show_spectrum {
-                    ui.add_space(26.0);
+                    ui.add_space(layout.gap_art_to_spec);
                     let spec_w = base_side.min(360.0);
                     let (spec_rect, _) =
-                        ui.allocate_exact_size(vec2(spec_w, 26.0), Sense::hover());
+                        ui.allocate_exact_size(vec2(spec_w, layout.spec_h), Sense::hover());
                     anim::paint_reactive_spectrum(
                         ui.painter(),
                         spec_rect,
@@ -214,30 +387,27 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         &reactive,
                         24,
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(layout.gap_spec_to_title);
                 } else {
-                    ui.add_space(24.0);
+                    ui.add_space(layout.gap_art_to_title);
                 }
 
                 // Title
                 ui.add(
                     egui::Label::new(
                         RichText::new(&track.title)
-                            .size(21.0)
+                            .size(layout.title_size)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
                     )
                     .truncate(),
                 );
-                ui.add_space(3.0);
+                ui.add_space(layout.gap_title_to_artist);
 
-                // Clickable artist line (centered)
-                let links = track.artist_links();
-                let artist_text = track.artists_display();
-                let est_w = (artist_text.chars().count() as f32 * 7.6 + 16.0).min(stage_w - 24.0);
+                // Clickable artist line (centered using exact measured galley width)
                 let before_len = actions.len();
                 ui.allocate_ui_with_layout(
-                    vec2(est_w, 20.0),
+                    vec2(artist_w, artist_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         views::clickable_artists_line(
@@ -257,28 +427,33 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                     actions.push(UiAction::CloseArtworkOverlay);
                 }
 
-                if let Some(ref album) = track.album {
-                    if !album.is_empty() {
-                        ui.add_space(1.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(album).size(11.8).color(theme::TEXT_MUTED),
-                            )
-                            .truncate(),
-                        );
-                    }
+                if let Some(album) = album_text {
+                    ui.add_space(layout.gap_artist_to_album);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(album).size(11.8).color(theme::TEXT_MUTED),
+                        )
+                        .truncate(),
+                    );
                 }
 
-                ui.add_space(14.0);
-                render_compact_scrub(app, ui, &palette, (stage_w - 24.0).min(440.0), actions);
-                ui.add_space(10.0);
+                ui.add_space(layout.gap_meta_to_scrub);
+                render_compact_scrub(
+                    app,
+                    ui,
+                    &palette,
+                    (stage_w - 24.0).min(440.0),
+                    layout.scrub_h,
+                    actions,
+                );
+                ui.add_space(layout.gap_scrub_to_transport);
 
                 // Compact transport row: Like · Prev · Play/Pause · Next · Dislike
                 ui.allocate_ui_with_layout(
-                    vec2(232.0, 46.0),
+                    vec2(TRANSPORT_ROW_WIDTH, layout.transport_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.spacing_mut().item_spacing.x = TRANSPORT_BTN_GAP;
                         let liked = track.like_status == LikeStatus::Liked;
                         if icons::like_icon_button(
                             ui,
@@ -287,7 +462,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             } else {
                                 Icon::ThumbsUp
                             },
-                            32.0,
+                            TRANSPORT_BTN_RATE,
                             16.0,
                             if liked {
                                 palette.primary
@@ -310,7 +485,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         if icons::icon_button(
                             ui,
                             Icon::Prev,
-                            34.0,
+                            TRANSPORT_BTN_SKIP,
                             17.0,
                             theme::TEXT_PRIMARY,
                             Color32::WHITE,
@@ -322,8 +497,14 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             actions.push(UiAction::PrevTrack);
                         }
 
-                        if icons::play_circle_button(ui, &palette, is_playing, is_buffering, 44.0)
-                            .clicked()
+                        if icons::play_circle_button(
+                            ui,
+                            &palette,
+                            is_playing,
+                            is_buffering,
+                            TRANSPORT_BTN_PLAY,
+                        )
+                        .clicked()
                         {
                             actions.push(UiAction::TogglePlayPause);
                         }
@@ -331,7 +512,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         if icons::icon_button(
                             ui,
                             Icon::Next,
-                            34.0,
+                            TRANSPORT_BTN_SKIP,
                             17.0,
                             theme::TEXT_PRIMARY,
                             Color32::WHITE,
@@ -351,7 +532,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             } else {
                                 Icon::ThumbsDown
                             },
-                            32.0,
+                            TRANSPORT_BTN_RATE,
                             16.0,
                             if disliked {
                                 palette.primary
@@ -392,6 +573,7 @@ fn render_compact_scrub(
     ui: &mut Ui,
     palette: &AlbumPalette,
     width: f32,
+    height: f32,
     actions: &mut Vec<UiAction>,
 ) {
     let dur_ms = app.snapshot.duration_ms;
@@ -403,18 +585,44 @@ fn render_compact_scrub(
         0.0
     };
 
+    let pos_label = format_ms(pos_ms);
+    let dur_label = if dur_ms > 0 {
+        format_ms(dur_ms)
+    } else {
+        "--:--".to_owned()
+    };
+    let font_id = FontId::monospace(11.0);
+    let pos_w = ui
+        .painter()
+        .layout_no_wrap(pos_label.clone(), font_id.clone(), theme::TEXT_MUTED)
+        .size()
+        .x;
+    let dur_w = ui
+        .painter()
+        .layout_no_wrap(dur_label.clone(), font_id, theme::TEXT_MUTED)
+        .size()
+        .x;
+    let time_w = pos_w.max(dur_w).ceil().max(36.0);
+    let gap = 10.0;
+    let bar_w = (width - time_w * 2.0 - gap * 2.0).max(80.0);
+
     ui.allocate_ui_with_layout(
-        vec2(width, 20.0),
+        vec2(width, height),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(
-                RichText::new(format_ms(pos_ms))
-                    .size(11.0)
-                    .monospace()
-                    .color(theme::TEXT_MUTED),
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                vec2(time_w, height),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(&pos_label)
+                            .size(11.0)
+                            .monospace()
+                            .color(theme::TEXT_MUTED),
+                    );
+                },
             );
-            let bar_w = (ui.available_width() - 48.0).max(80.0);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(bar_w, 16.0), Sense::click_and_drag());
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -457,17 +665,78 @@ fn render_compact_scrub(
                     .circle_filled(thumb, 5.5 * hover_t, Color32::WHITE);
             }
 
-            let dur_label = if dur_ms > 0 {
-                format_ms(dur_ms)
-            } else {
-                "--:--".to_owned()
-            };
-            ui.label(
-                RichText::new(dur_label)
-                    .size(11.0)
-                    .monospace()
-                    .color(theme::TEXT_MUTED),
+            ui.allocate_ui_with_layout(
+                vec2(time_w, height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(&dur_label)
+                            .size(11.0)
+                            .monospace()
+                            .color(theme::TEXT_MUTED),
+                    );
+                },
             );
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_layout_fits_inside_viewport_across_scales_and_modes() {
+        let viewports = [
+            (1910.0, 1000.0),
+            (1528.0, 800.0),
+            (1280.0, 760.0),
+            (1222.0, 640.0),
+            (1018.0, 533.0),
+            (960.0, 620.0),
+            (640.0, 413.0),
+        ];
+        for (w, h) in viewports {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+            for show_spectrum in [false, true] {
+                for has_album in [false, true] {
+                    let layout = compute_stage_layout(screen, show_spectrum, has_album, 28.0, 20.0, 16.0);
+                    assert!(
+                        layout.stage_rect.min.y >= screen.min.y + layout.top_pad - 0.01,
+                        "top clipped for {w}x{h} spec={show_spectrum} album={has_album}: {layout:?}"
+                    );
+                    assert!(
+                        layout.stage_rect.max.y <= screen.max.y - layout.bottom_pad + 0.01,
+                        "bottom clipped for {w}x{h} spec={show_spectrum} album={has_album}: {layout:?}"
+                    );
+                    assert!(
+                        layout.stage_rect.height() >= layout.base_side + layout.chrome_h - 0.01,
+                        "stage shorter than content for {w}x{h} spec={show_spectrum} album={has_album}: {layout:?}"
+                    );
+                    assert!(
+                        layout.stage_rect.center().x.abs() > 0.0
+                            && (layout.stage_rect.center().x - screen.center().x).abs() < 0.01
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stage_layout_centers_vertically_when_headroom_available() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1528.0, 800.0));
+        let layout = compute_stage_layout(screen, true, true, 28.0, 20.0, 16.0);
+        assert_eq!(layout.base_side, ART_MAX_SIDE);
+        let safe_top_gap = layout.stage_rect.min.y - (screen.min.y + layout.top_pad);
+        let safe_bottom_gap = (screen.max.y - layout.bottom_pad) - layout.stage_rect.max.y;
+        assert!(
+            (safe_top_gap - safe_bottom_gap).abs() < 0.5,
+            "unbalanced gaps: top={safe_top_gap}, bottom={safe_bottom_gap}"
+        );
+    }
+
+    #[test]
+    fn transport_row_width_matches_exact_button_sum() {
+        assert_eq!(TRANSPORT_ROW_WIDTH, 32.0 + 34.0 + 44.0 + 34.0 + 32.0 + 4.0 * 12.0);
+    }
 }
