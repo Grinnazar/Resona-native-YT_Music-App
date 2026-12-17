@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.3.1
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,13 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Thu Dec 17 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.0-1
+- Make the system tray icon on-demand: hidden while Resona is open or minimized, shown only when closing to tray, and removed immediately on restore
+- Add live per-app audio output device switching (player-bar popover and Settings -> Playback & Audio) via libpulse on Linux and cpal on Windows, leaving the OS default untouched, with remembered selection and automatic System Default fallback
+- Redesign Explore / Discover with auto-detected region (plus optional country override), Shuffle, colored Mood & Genre chips, Featured Spotlight hero card, 2-column quick-pick grid, fresh Liked Songs radio picks, rare local/global charts, and persistent deduplication history
+- Add full-screen song artwork overlay on clicking the player-bar or Karaoke cover art with on-demand 1024x1024 artwork, minimal track metadata, compact scrub bar, and playback/like controls (Esc to dismiss)
+- Add opt-in music-reactive playback animations (Off by default) with Subtle, Dynamic, and Vivid intensity levels driven by a lock-free PCM analyzer, strictly paused when unfocused, minimized, hidden, paused, or muted
+
 * Sun Dec 06 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.3.1-1
 - Add cross-platform single-instance lock & foreground activation IPC so relaunching Resona wakes and focuses the running tray/window instance cleanly
 - Cut first-song cold delay and track-switch playback latency (~55x faster) via base.js cipher slicer fix, persistent warm boa_engine JS worker + disk cache, proactive startup/next-track prefetching, progressive chunk-0 streaming, and warm audio output reuse

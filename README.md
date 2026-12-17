@@ -37,10 +37,10 @@ What it does:
 
 ### Fedora Native `.rpm` Package
 
-Download `resona-0.3.1-1.x86_64.rpm` from [GitHub Releases](https://github.com/Grinnazar/yt-music-fast/releases/latest) and install with DNF:
+Download `resona-0.4.0-1.x86_64.rpm` from [GitHub Releases](https://github.com/Grinnazar/yt-music-fast/releases/latest) and install with DNF:
 
 ```bash
-sudo dnf install ./resona-0.3.1-1.x86_64.rpm
+sudo dnf install ./resona-0.4.0-1.x86_64.rpm
 ```
 
 Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicolor` SVG/PNG icons system-wide.
@@ -61,16 +61,26 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - Built-in **Style** picker in the sidebar with **10 persisted Theme Styles**: `Auto (Album Art)`, `Pitch Black (AMOLED)`, `Graphite Mono`, `Obsidian Crimson`, `Midnight Blue`, `Emerald Night`, `Warm Amber`, `Violet Synth`, `Rose Quartz`, and `Teal Wave` (saved to `settings.json`).
   - Smooth 400 ms ease-out transitions that halt repaints completely once settled or minimized.
 - **Obsidian Studio Settings Menu (`Ctrl+,`)**:
-  - Dedicated Settings view with 6 organized cards: **Appearance** (10 theme preset swatches, optional **UI Scale** setting from `85%` to `150%` with presets & `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom shortcuts, and animations toggle), **Window & System** (minimize-to-tray, cross-platform launch at login, startup update checks, OS desktop integration), **Playback & Audio** (`Auto` / `High` / `Normal` stream quality selector, autoplay similar tracks, remembered volume & mute, live audio backend status), **Account & Storage** (Google session status, artwork cache VRAM stats & clear button, config folder shortcut), **Keyboard Shortcuts**, and **About Resona**.
+  - Dedicated Settings view with 6 organized cards: **Appearance** (10 theme preset swatches, optional **UI Scale** setting from `85%` to `150%` with presets & `Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom shortcuts, **Interface animations** toggle, and independent **Music-reactive animations** toggle with `Subtle` / `Dynamic` / `Vivid` levels), **Window & System** (on-demand close-to-tray, cross-platform launch at login, startup update checks, OS desktop integration), **Playback & Audio** (`Auto` / `High` / `Normal` stream quality selector, live per-app **Audio output device** switcher, **Explore region** auto/override picker, autoplay similar tracks, remembered volume & mute, live audio backend status), **Account & Storage** (Google session status, artwork cache VRAM stats & clear button, config folder shortcut), **Keyboard Shortcuts**, and **About Resona**.
   - All preferences persist cleanly to `settings.json` with automatic backward compatibility.
-- **Cross-Platform System Tray, Single-Instance Wakeup & Background Playback**:
+- **On-Demand System Tray, Single-Instance Wakeup & Background Playback**:
   - Pure-Rust D-Bus `StatusNotifierItem` (`ksni`) on Linux and native Win32 notification area (`tray-icon`) on Windows — zero GTK or C system library requirements.
-  - Closing the window optionally minimizes Resona to the system tray / Windows hidden icons while music, radio continuation, and OS media controls continue uninterrupted with **0.00% hidden UI CPU**.
-  - Left-click / activate restores and focuses Resona immediately; right-click provides live track status, Show/Hide, Play/Pause, Next, Previous, and Quit Resona (or press `Ctrl+Q` anytime for a full exit).
+  - **On-demand tray icon**: no tray icon is shown while the window is open or minimized. When close-to-tray is enabled, clicking **Close** hides Resona into the tray while music, radio continuation, and OS media controls keep running with **0.00% hidden UI CPU**; restoring via the tray icon, `"Show Resona"`, dock/Alt+Tab, or relaunch removes the tray icon immediately.
+  - Left-click / activate restores and focuses Resona immediately; right-click provides live track status, Show Resona, Play/Pause, Next, Previous, and Quit Resona (or press `Ctrl+Q` anytime for a full exit).
   - **Single-Instance Lock & Foreground Activation**: Launching Resona again from your desktop launcher, shortcut, or terminal wakes and focuses the already-running window/tray instance via local IPC (Unix domain socket on Linux; Windows named pipe + mutex on Windows) instead of spawning duplicate processes.
-- **Focused Playing & QoL Micro-Animations**:
-  - Live 3-bar organic playing equalizer on active track rows, cards, queue items, and player bar, smooth sub-millisecond scrub-bar interpolation, subtle artwork & karaoke breathing accents, smooth album-art fade-ins, tactile hover/press feedback, like pulse, and crisp view/toast transitions.
-  - **Strictly focus-gated**: continuous playback repaints run only while playing, focused, visible, and enabled — pausing immediately to zero continuous repaints whenever unfocused, minimized/hidden in tray, paused, or disabled in Settings.
+- **Redesigned Explore / Discover**:
+  - Distinct discovery layout featuring a **Shuffle** button, colored **Mood & Genre** chip strip (with expandable `All (N)` view), **Featured Spotlight** hero card, responsive 2-column quick-pick track grid, and curated shelves — while keeping **Home** untouched.
+  - Automatically uses your YouTube Music IP/account region (with an optional **Explore region** override in Settings).
+  - Auto-rolls a fresh mix on entering Explore or clicking Shuffle (preserving history on Back/Forward): ~70% rotating genres/moods & new releases, ~30% fresh Liked Songs radio picks (excluding already-liked tracks) when signed in, plus occasional local (~20%) and rare global (~5%) charts — backed by persistent deduplication (`explore_history.json`).
+- **Live Per-App Sound Output Switcher**:
+  - Switch Resona's audio output directly from the floating output popover next to **Volume** in the bottom player bar (mirrored in **Settings → Playback & Audio**) without changing the OS default device for other apps.
+  - Powered by runtime `libpulse.so.0` on Linux (PipeWire / PulseAudio) and `cpal` WASAPI on Windows. Remembered across restarts, with automatic fallback to **System Default** if a device disconnects (keeping your saved preference intact so wireless headsets reconnect when available).
+- **Full-Screen Song Artwork Overlay**:
+  - Click the bottom player-bar artwork or Karaoke focus-card cover to open an opaque full-window artwork showcase with on-demand high-resolution cover art (2-slot `1024×1024` LRU cache with instant cached-thumbnail preview), tinted glows, minimal title/clickable artists/album, compact scrub bar, and transport/like controls. Dismiss with `Esc`, the top-right close button, or a backdrop click.
+- **Focused Playing, QoL & Music-Reactive Animations**:
+  - **Interface animations**: live 3-bar organic playing equalizer, smooth sub-millisecond scrub-bar interpolation, subtle artwork & karaoke breathing accents, smooth album-art fade-ins, tactile hover/press feedback, like pulse, and crisp view/toast transitions.
+  - **Opt-in Music-Reactive Animations**: independent toggle in **Settings → Appearance** (Off by default) with **Subtle**, **Dynamic**, and **Vivid** intensity levels driven by a lock-free, zero-allocation PCM analyzer — powering live reactive EQ bars, pulsing artwork aura/scale, ambient canvas wash, expanding peak/drop ripple rings, and an elevated symmetric spectrum + orbiting sparks in the full-screen artwork and Karaoke views (`Dynamic` / `Vivid`).
+  - **Strictly focus-gated**: continuous playback and reactive repaints pause immediately to zero continuous repaints whenever unfocused, minimized/hidden in tray, paused, muted, or disabled in Settings.
 - **Clickable Artist Pages**:
   - Click any artist link (Player Bar, Karaoke stage, Discover, Search, Liked Songs, Playlists/Albums, Queue) to open full YouTube Music Artist pages with hero banners, subscriber counts, expandable bio, **Top Songs** (*See all songs*), **Albums**, **Singles & EPs**, and **Fans Might Also Like**.
 - **Interactive UI Polish**:
@@ -165,6 +175,7 @@ Active whenever no text field is focused:
 | `Ctrl+,` | Open Settings (works from anywhere) |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom UI scale up / down / reset to 100% (works from anywhere) |
 | `Ctrl+Q` | Quit Resona completely (bypasses close-to-tray) |
+| `Esc` | Dismiss full-screen artwork overlay or active popup |
 
 ## CLI Options
 
@@ -175,7 +186,8 @@ OPTIONS:
     --install                                                                       Register Resona as a native desktop app
     --uninstall                                                                     Remove desktop registration, shortcuts, and installed binary
     --screenshot <path>                                                             Render, save PNG screenshot, and exit
-    --demo-view <home|liked|playlists|karaoke|artist|search|auth|style|settings>    Seed deterministic demo data for UI preview
+    --demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings>
+                                                                                    Seed deterministic demo data for UI preview
     --demo-cover <indigo|emerald|amber|crimson|magenta|cyan|violet|black|silver|teal>
                                                                                     Select demo cover art palette
     --demo-scrub-hover                                                              Show hovered scrub knob & timestamp pill in demo mode
