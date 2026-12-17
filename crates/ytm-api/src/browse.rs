@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use tracing::warn;
 use ytm_core::{
     ArtistDetail, ArtistRef, ArtistSummary, HomeFeed, HomeItem, HomeSection, LikeStatus,
-    PlaylistDetail, PlaylistSummary, Track, YtmError,
+    MoodCategory, PlaylistDetail, PlaylistSummary, Track, YtmError,
 };
 
 use crate::client::InnerClient;
@@ -1359,6 +1359,126 @@ pub async fn get_home(
 pub async fn get_explore(client: &InnerClient) -> Result<HomeFeed, YtmError> {
     let mut body = Map::new();
     body.insert("browseId".into(), json!("FEmusic_explore"));
+    let val = client.web_remix_post("browse", body, false).await?;
+    Ok(parse_home_feed_response(&val))
+}
+
+/// Parses `musicNavigationButtonRenderer` tiles from `FEmusic_moods_and_genres` (or `FEmusic_explore`).
+pub fn parse_moods_and_genres_response(val: &Value) -> Vec<MoodCategory> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    let Some(sections) = val
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .or_else(|| {
+            val.pointer("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        })
+        .and_then(Value::as_array)
+    else {
+        return out;
+    };
+
+    for entry in sections {
+        let (header_title, items) = if let Some(grid) = entry.get("gridRenderer") {
+            let title = grid
+                .pointer("/header/gridHeaderRenderer/title")
+                .and_then(extract_text)
+                .unwrap_or_default();
+            let items = grid.get("items").and_then(Value::as_array);
+            (title, items)
+        } else if let Some(carousel) = entry.get("musicCarouselShelfRenderer") {
+            let title = carousel
+                .pointer("/header/musicCarouselShelfBasicHeaderRenderer/title")
+                .and_then(extract_text)
+                .unwrap_or_default();
+            let items = carousel.get("contents").and_then(Value::as_array);
+            (title, items)
+        } else {
+            continue;
+        };
+
+        let Some(items) = items else {
+            continue;
+        };
+        let lower_hdr = header_title.to_ascii_lowercase();
+        let is_genre = lower_hdr.contains("genre") && !lower_hdr.contains("mood");
+
+        for raw in items {
+            let Some(btn) = raw.get("musicNavigationButtonRenderer") else {
+                continue;
+            };
+            let Some(title) = btn.get("buttonText").and_then(extract_text) else {
+                continue;
+            };
+            let Some(browse_id) = btn
+                .pointer("/clickCommand/browseEndpoint/browseId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(params) = btn
+                .pointer("/clickCommand/browseEndpoint/params")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let accent_argb = btn
+                .pointer("/solid/leftStripeColor")
+                .and_then(Value::as_u64)
+                .map(|c| c as u32);
+            let key = format!("{browse_id}:{params}");
+            if seen.insert(key) {
+                out.push(MoodCategory {
+                    title,
+                    browse_id: browse_id.to_string(),
+                    params: params.to_string(),
+                    is_genre,
+                    accent_argb,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+pub async fn get_moods_and_genres(client: &InnerClient) -> Result<Vec<MoodCategory>, YtmError> {
+    let mut body = Map::new();
+    body.insert("browseId".into(), json!("FEmusic_moods_and_genres"));
+    let val = client.web_remix_post("browse", body, false).await?;
+    Ok(parse_moods_and_genres_response(&val))
+}
+
+pub async fn get_mood_category(
+    client: &InnerClient,
+    browse_id: &str,
+    params: &str,
+) -> Result<HomeFeed, YtmError> {
+    let mut body = Map::new();
+    body.insert("browseId".into(), json!(browse_id));
+    if !params.trim().is_empty() {
+        body.insert("params".into(), json!(params));
+    }
+    let val = client.web_remix_post("browse", body, false).await?;
+    Ok(parse_home_feed_response(&val))
+}
+
+pub async fn get_charts(
+    client: &InnerClient,
+    country_code: Option<&str>,
+) -> Result<HomeFeed, YtmError> {
+    let mut body = Map::new();
+    body.insert("browseId".into(), json!("FEmusic_charts"));
+    if let Some(code) = country_code.map(str::trim).filter(|s| !s.is_empty()) {
+        body.insert(
+            "formData".into(),
+            json!({ "selectedValues": [code.to_ascii_uppercase()] }),
+        );
+    }
     let val = client.web_remix_post("browse", body, false).await?;
     Ok(parse_home_feed_response(&val))
 }

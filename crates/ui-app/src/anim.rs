@@ -1,8 +1,11 @@
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use egui::{Color32, CornerRadius, Id, Painter, Rect, Ui, pos2};
+use audio_engine::AudioTelemetrySnapshot;
+use egui::{Color32, CornerRadius, Id, Painter, Pos2, Rect, Stroke, Ui, pos2};
+
+use crate::theme::{self, AlbumPalette, ReactiveLevel};
 
 /// Bounded repaint cadence (~42 FPS) while actively playing, focused, visible, and animations enabled.
 pub const PLAYING_REPAINT_INTERVAL: Duration = Duration::from_millis(24);
@@ -38,8 +41,11 @@ pub const EQ_SETTLE_SECS: f32 = 0.22;
 pub const BREATH_PERIOD_SECS: f64 = 4.2;
 
 const FRAME_STATE_KEY: &str = "resona_anim_frame_state";
+const REACTIVE_FRAME_KEY: &str = "resona_anim_reactive_frame";
 const LIKE_PULSES_KEY: &str = "resona_anim_like_pulses";
 const MAX_TRACKED_PULSES: usize = 8;
+const MAX_DROP_RIPPLES: usize = 6;
+const DROP_RIPPLE_DURATION: Duration = Duration::from_millis(860);
 
 /// Per-frame animation configuration stored in `egui::Context` temporary data so shared
 /// components (`icons`, `art_cache`, `theme`, views) automatically respect `animations_enabled`,
@@ -189,6 +195,7 @@ pub fn should_animate_playing_visual(
 /// Returns `true` when `schedule_repaint` should schedule bounded continuous repaints (~42 FPS).
 /// Always `false` when unfocused, minimized/hidden, paused, disabled, or in `--screenshot` mode.
 #[inline]
+#[allow(dead_code)]
 pub fn should_schedule_playing_repaint(
     ctx: &egui::Context,
     is_playing: bool,
@@ -198,6 +205,359 @@ pub fn should_schedule_playing_repaint(
         return false;
     }
     should_animate_playing(ctx, is_playing, animations_enabled)
+}
+
+/// Returns `true` when `schedule_repaint` should schedule bounded continuous repaints
+/// for either interface playback animations or independent music-reactive animations.
+#[inline]
+pub fn should_schedule_playing_repaint_any(
+    ctx: &egui::Context,
+    is_playing: bool,
+    animations_enabled: bool,
+    reactive_enabled: bool,
+) -> bool {
+    if is_screenshot_mode(ctx) {
+        return false;
+    }
+    should_animate_playing(ctx, is_playing, animations_enabled || reactive_enabled)
+}
+
+/// Returns the continuous playback repaint interval while focused & playing.
+#[inline]
+pub const fn playing_repaint_interval(reactive_enabled: bool, level: ReactiveLevel) -> Duration {
+    if reactive_enabled && matches!(level, ReactiveLevel::Dynamic | ReactiveLevel::Vivid) {
+        TRANSITION_REPAINT_INTERVAL
+    } else {
+        PLAYING_REPAINT_INTERVAL
+    }
+}
+
+// ============================================================================
+// Real-Time Music-Reactive Frame & Painter Helpers
+// ============================================================================
+
+/// Active expanding ripple ring spawned on a detected song peak / drop.
+#[derive(Debug, Clone, Copy)]
+pub struct DropRipple {
+    pub progress: f32,
+    pub strength: f32,
+}
+
+/// Smoothed per-frame audio-reactive state shared across views via `egui::Context` temp data.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReactiveFrame {
+    pub active: bool,
+    pub level: ReactiveLevel,
+    pub rms: f32,
+    pub bass: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub heat: f32,
+    pub drop_flash: f32,
+    pub intensity: f32,
+    pub ripples: [Option<DropRipple>; MAX_DROP_RIPPLES],
+}
+
+/// Stateful per-app smoother turning raw lock-free `AudioTelemetrySnapshot`s into silky `ReactiveFrame`s.
+pub struct ReactiveTracker {
+    rms: f32,
+    bass: f32,
+    mid: f32,
+    high: f32,
+    heat: f32,
+    drop_flash: f32,
+    last_drop_seq: u32,
+    ripples: Vec<(Instant, f32)>,
+    last_tick: Instant,
+}
+
+impl Default for ReactiveTracker {
+    fn default() -> Self {
+        Self {
+            rms: 0.0,
+            bass: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            heat: 0.0,
+            drop_flash: 0.0,
+            last_drop_seq: 0,
+            ripples: Vec::with_capacity(MAX_DROP_RIPPLES),
+            last_tick: Instant::now(),
+        }
+    }
+}
+
+impl ReactiveTracker {
+    /// Deterministic photogenic frame for `--screenshot` previews.
+    pub fn screenshot_frame(level: ReactiveLevel) -> ReactiveFrame {
+        let mut ripples = [None; MAX_DROP_RIPPLES];
+        ripples[0] = Some(DropRipple {
+            progress: 0.28,
+            strength: 0.85,
+        });
+        ripples[1] = Some(DropRipple {
+            progress: 0.62,
+            strength: 0.55,
+        });
+        ReactiveFrame {
+            active: true,
+            level,
+            rms: 0.72,
+            bass: 0.82,
+            mid: 0.66,
+            high: 0.58,
+            heat: 0.78,
+            drop_flash: 0.62,
+            intensity: level.intensity_mult(),
+            ripples,
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        enabled: bool,
+        live_active: bool,
+        level: ReactiveLevel,
+        snap: AudioTelemetrySnapshot,
+        now: Instant,
+    ) -> ReactiveFrame {
+        let dt = now
+            .saturating_duration_since(self.last_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.1);
+        self.last_tick = now;
+
+        if !enabled {
+            self.rms = 0.0;
+            self.bass = 0.0;
+            self.mid = 0.0;
+            self.high = 0.0;
+            self.heat = 0.0;
+            self.drop_flash = 0.0;
+            self.last_drop_seq = snap.drop_seq;
+            self.ripples.clear();
+            return ReactiveFrame::default();
+        }
+
+        let (t_rms, t_bass, t_mid, t_high, t_heat) = if live_active {
+            (snap.rms, snap.bass, snap.mid, snap.high, snap.heat)
+        } else {
+            (0.0, 0.0, 0.0, 0.0, 0.0)
+        };
+
+        let chase = |cur: &mut f32, target: f32, atk: f32, rel: f32| {
+            let tau = if target > *cur { atk } else { rel };
+            let a = (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0);
+            *cur = (*cur + a * (target - *cur)).clamp(0.0, 1.0);
+        };
+
+        chase(&mut self.rms, t_rms, 0.045, 0.19);
+        chase(&mut self.bass, t_bass, 0.035, 0.17);
+        chase(&mut self.mid, t_mid, 0.045, 0.19);
+        chase(&mut self.high, t_high, 0.035, 0.15);
+        chase(&mut self.heat, t_heat, 0.16, 0.55);
+
+        let flash_decay = (-dt / 0.24).exp();
+        self.drop_flash *= flash_decay;
+
+        if live_active && snap.drop_seq != self.last_drop_seq {
+            let strength = snap.drop_strength.clamp(0.2, 1.0);
+            self.drop_flash = self.drop_flash.max(strength);
+            let min_ripple = match level {
+                ReactiveLevel::Subtle => 0.58,
+                ReactiveLevel::Dynamic => 0.36,
+                ReactiveLevel::Vivid => 0.22,
+            };
+            if strength >= min_ripple {
+                if self.ripples.len() >= MAX_DROP_RIPPLES {
+                    self.ripples.remove(0);
+                }
+                self.ripples.push((now, strength));
+            }
+        }
+        self.last_drop_seq = snap.drop_seq;
+
+        let dur_secs = DROP_RIPPLE_DURATION.as_secs_f32();
+        self.ripples
+            .retain(|(started, _)| now.saturating_duration_since(*started) < DROP_RIPPLE_DURATION);
+
+        let mut ripples = [None; MAX_DROP_RIPPLES];
+        for (i, &(started, strength)) in self.ripples.iter().take(MAX_DROP_RIPPLES).enumerate() {
+            let p = (now.saturating_duration_since(started).as_secs_f32() / dur_secs).clamp(0.0, 1.0);
+            ripples[i] = Some(DropRipple {
+                progress: p,
+                strength,
+            });
+        }
+
+        let any_energy = self.rms > 0.008
+            || self.bass > 0.008
+            || self.drop_flash > 0.01
+            || !self.ripples.is_empty();
+
+        ReactiveFrame {
+            active: live_active || any_energy,
+            level,
+            rms: self.rms,
+            bass: self.bass,
+            mid: self.mid,
+            high: self.high,
+            heat: self.heat,
+            drop_flash: self.drop_flash,
+            intensity: level.intensity_mult(),
+            ripples,
+        }
+    }
+}
+
+pub fn sync_reactive_frame(ctx: &egui::Context, frame: ReactiveFrame) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(REACTIVE_FRAME_KEY), frame));
+}
+
+#[inline]
+pub fn reactive_frame(ctx: &egui::Context) -> ReactiveFrame {
+    ctx.data(|d| d.get_temp::<ReactiveFrame>(Id::new(REACTIVE_FRAME_KEY)))
+        .unwrap_or_default()
+}
+
+/// Paints expanding translucent shockwave rings radiating outward on detected drops/peaks.
+pub fn paint_drop_ripples(
+    painter: &Painter,
+    center: Pos2,
+    base_radius: f32,
+    max_expand: f32,
+    palette: &AlbumPalette,
+    reactive: &ReactiveFrame,
+) {
+    if !reactive.active {
+        return;
+    }
+    let scale = reactive.intensity;
+    for ripple in reactive.ripples.iter().flatten() {
+        let t = ease_out_cubic(ripple.progress);
+        let fade = (1.0 - ripple.progress).powf(1.85);
+        let radius = base_radius + max_expand * t * (0.75 + 0.35 * ripple.strength);
+        let alpha = (fade * ripple.strength * 140.0 * scale).clamp(0.0, 210.0) as u8;
+        if alpha < 3 {
+            continue;
+        }
+        let stroke_w = (1.4 + (1.0 - t) * 2.2) * scale.clamp(0.6, 1.35);
+        painter.circle_stroke(center, radius, Stroke::new(stroke_w, palette.primary_alpha(alpha)));
+
+        if matches!(reactive.level, ReactiveLevel::Vivid) && ripple.strength > 0.45 {
+            let inner_r = base_radius + max_expand * (t * 0.72) * ripple.strength;
+            let inner_a = (fade * ripple.strength * 95.0).clamp(0.0, 150.0) as u8;
+            if inner_a >= 3 {
+                painter.circle_stroke(
+                    center,
+                    inner_r,
+                    Stroke::new((stroke_w * 0.7).max(1.0), palette.secondary_alpha(inner_a)),
+                );
+            }
+        }
+    }
+}
+
+/// Paints a symmetric capsule-bar audio-reactive spectrum inside `rect` (used in full-screen
+/// artwork and full-stage Karaoke views).
+pub fn paint_reactive_spectrum(
+    painter: &Painter,
+    rect: Rect,
+    time_secs: f64,
+    palette: &AlbumPalette,
+    reactive: &ReactiveFrame,
+    bar_count: usize,
+) {
+    if !reactive.active || bar_count == 0 || rect.width() < 24.0 || rect.height() < 6.0 {
+        return;
+    }
+    let n = bar_count.clamp(8, 32);
+    let gap = 4.0_f32;
+    let bar_w = ((rect.width() - gap * (n as f32 - 1.0)) / n as f32).clamp(2.5, 8.0);
+    let total_w = bar_w * n as f32 + gap * (n as f32 - 1.0);
+    let start_x = rect.center().x - total_w * 0.5;
+    let cy = rect.center().y;
+    let cr = CornerRadius::same((bar_w * 0.5).round().max(1.0) as u8);
+    let half = (n as f32 - 1.0) * 0.5;
+    let t = time_secs as f32;
+    let scale = reactive.intensity.clamp(0.4, 1.3);
+
+    for i in 0..n {
+        let norm_dist = if half > 0.0 {
+            ((i as f32 - half).abs() / half).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Center = bass, mid-ring = mid, outer edges = high.
+        let band = if norm_dist < 0.4 {
+            let k = norm_dist / 0.4;
+            reactive.bass * (1.0 - k * 0.35) + reactive.mid * (k * 0.35)
+        } else if norm_dist < 0.78 {
+            let k = (norm_dist - 0.4) / 0.38;
+            reactive.mid * (1.0 - k * 0.4) + reactive.high * (k * 0.4)
+        } else {
+            reactive.high * 0.85 + reactive.rms * 0.15
+        };
+        let ripple_mod = 0.78 + 0.22 * (t * (5.2 + norm_dist * 4.5) + i as f32 * 0.92).sin();
+        let envelope = 1.0 - norm_dist * 0.42;
+        let energy = (band * ripple_mod * envelope * scale + reactive.drop_flash * 0.22 * envelope)
+            .clamp(0.06, 1.0);
+
+        let bar_h = (rect.height() * energy).max(3.0);
+        let x = start_x + i as f32 * (bar_w + gap);
+        let bar_rect = Rect::from_center_size(pos2(x + bar_w * 0.5, cy), egui::vec2(bar_w, bar_h));
+        let col = theme::blend_rgb(palette.primary, palette.secondary, norm_dist * 0.7);
+        let alpha = ((95.0 + energy * 145.0) * (0.75 + 0.25 * reactive.heat))
+            .clamp(40.0, 240.0) as u8;
+        painter.rect_filled(bar_rect, cr, theme::with_alpha(col, alpha));
+    }
+}
+
+/// Paints soft orbiting luminous sparks around the centerpiece during sustained high-`heat` passages.
+pub fn paint_hot_aura_sparks(
+    painter: &Painter,
+    center: Pos2,
+    base_radius: f32,
+    time_secs: f64,
+    palette: &AlbumPalette,
+    reactive: &ReactiveFrame,
+) {
+    if !reactive.active || matches!(reactive.level, ReactiveLevel::Subtle) {
+        return;
+    }
+    let threshold = match reactive.level {
+        ReactiveLevel::Subtle => 1.0,
+        ReactiveLevel::Dynamic => 0.42,
+        ReactiveLevel::Vivid => 0.20,
+    };
+    let visibility = ((reactive.heat - threshold) / (1.0 - threshold).max(0.1)).clamp(0.0, 1.0);
+    if visibility <= 0.02 {
+        return;
+    }
+    let count = match reactive.level {
+        ReactiveLevel::Vivid => 18,
+        _ => 10,
+    };
+    let t = time_secs as f32;
+    for i in 0..count {
+        let fi = i as f32;
+        let speed = 0.22 + (i % 5) as f32 * 0.08 + reactive.heat * 0.25;
+        let angle = (fi / count as f32) * TAU + t * speed * if i % 2 == 0 { 1.0 } else { -0.8 };
+        let orbit_offset = 18.0 + ((t * 1.4 + fi * 1.7).sin() * 0.5 + 0.5) * 46.0 * reactive.intensity
+            + reactive.bass * 16.0;
+        let pos = pos2(
+            center.x + angle.cos() * (base_radius + orbit_offset),
+            center.y + angle.sin() * (base_radius + orbit_offset),
+        );
+        let r = (1.6 + (i % 3) as f32 * 0.9) * (0.7 + 0.5 * reactive.high);
+        let col = if i % 3 == 0 {
+            palette.secondary
+        } else {
+            palette.primary_hover
+        };
+        let a = (visibility * (60.0 + (t * 3.0 + fi).sin().abs() * 110.0)).clamp(0.0, 180.0) as u8;
+        painter.circle_filled(pos, r, theme::with_alpha(col, a));
+    }
 }
 
 /// Returns animation clock in seconds (deterministic `SCREENSHOT_ANIM_TIME` in `--screenshot` mode).
@@ -331,9 +691,21 @@ pub fn paint_playing_eq(
     is_playing: bool,
     id_salt: impl Hash,
 ) {
-    let id = ui.id().with(("resona_eq", id_salt));
-    let activity = eq_activity(ui.ctx(), id, is_playing);
-    let heights = eq_bar_heights(anim_time(ui.ctx()), activity);
+    let rf = reactive_frame(ui.ctx());
+    let heights = if rf.active && is_playing {
+        let scale = rf.intensity.clamp(0.45, 1.25);
+        let t = anim_time(ui.ctx()) as f32;
+        let jitter = |p: f32| 0.88 + 0.12 * (t * 6.5 + p).sin();
+        [
+            (0.20 + rf.bass * 0.78 * scale * jitter(0.0)).clamp(0.20, 0.98),
+            (0.20 + rf.mid * 0.78 * scale * jitter(2.1)).clamp(0.20, 0.98),
+            (0.20 + rf.high * 0.78 * scale * jitter(4.2)).clamp(0.20, 0.98),
+        ]
+    } else {
+        let id = ui.id().with(("resona_eq", id_salt));
+        let activity = eq_activity(ui.ctx(), id, is_playing);
+        eq_bar_heights(anim_time(ui.ctx()), activity)
+    };
     paint_eq_bars_with_heights(ui.painter(), rect, color, heights);
 }
 
@@ -378,8 +750,13 @@ pub fn breath_wave(time_secs: f64) -> f32 {
 }
 
 /// Focus-gated restrained breathing factor in `[0.0, 1.0]` for subtle playing artwork accent border.
-/// Completely `0.0` (still) when paused, unfocused, minimized/hidden, or animations disabled.
+/// Uses real bass/rms + drop pulse when music-reactive animations are active; otherwise gentle 4.2s wave.
 pub fn playing_breath(ctx: &egui::Context, id: Id, is_playing: bool) -> f32 {
+    let rf = reactive_frame(ctx);
+    if rf.active && is_playing {
+        return ((rf.bass * 0.65 + rf.rms * 0.35 + rf.drop_flash * 0.45) * rf.intensity)
+            .clamp(0.0, 1.25);
+    }
     let activity = eq_activity(ctx, id, is_playing);
     if activity <= 0.001 {
         return 0.0;
@@ -887,5 +1264,87 @@ mod tests {
         sp.on_snapshot(Some("vid1"), 85_000, true, true, t0 + Duration::from_millis(250));
         let p_seek = sp.sample_ms(200_000, true, true, t0 + Duration::from_millis(250));
         assert_eq!(p_seek, 85_000.0);
+    }
+
+    #[test]
+    fn reactive_tracker_scales_levels_spawns_and_expires_ripples() {
+        let t0 = Instant::now();
+        let mut tracker = ReactiveTracker::default();
+        let off = tracker.step(false, true, ReactiveLevel::Vivid, AudioTelemetrySnapshot::default(), t0);
+        assert!(!off.active);
+
+        let snap = AudioTelemetrySnapshot {
+            rms: 0.8,
+            bass: 0.9,
+            mid: 0.6,
+            high: 0.5,
+            heat: 0.85,
+            drop_seq: 1,
+            drop_strength: 0.9,
+        };
+        let on = tracker.step(
+            true,
+            true,
+            ReactiveLevel::Dynamic,
+            snap,
+            t0 + Duration::from_millis(20),
+        );
+        assert!(on.active);
+        assert!(on.bass > 0.0 && on.drop_flash > 0.5);
+        assert!(on.ripples[0].is_some());
+
+        // Weak drop below Subtle threshold spawns no ripple.
+        let mut subtle = ReactiveTracker::default();
+        let weak = AudioTelemetrySnapshot {
+            drop_seq: 1,
+            drop_strength: 0.35,
+            ..snap
+        };
+        let s_frame = subtle.step(
+            true,
+            true,
+            ReactiveLevel::Subtle,
+            weak,
+            t0 + Duration::from_millis(20),
+        );
+        assert!(s_frame.ripples[0].is_none());
+
+        // Ripples expire cleanly past DROP_RIPPLE_DURATION.
+        let after = tracker.step(
+            true,
+            true,
+            ReactiveLevel::Dynamic,
+            snap,
+            t0 + Duration::from_millis(950),
+        );
+        assert!(after.ripples.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn reactive_repaint_scheduling_is_independent_and_focus_gated() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput {
+            focused: true,
+            ..Default::default()
+        };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+        ctx.begin_pass(raw);
+        sync_frame_state(&ctx, false, false, true);
+        // animations_enabled = false, reactive_enabled = true -> still schedules repaints while focused & playing.
+        assert!(should_schedule_playing_repaint_any(&ctx, true, false, true));
+        assert!(!should_schedule_playing_repaint_any(&ctx, false, false, true));
+        assert!(!should_schedule_playing_repaint_any(&ctx, true, false, false));
+        let _ = ctx.end_pass();
+
+        // Screenshot mode never schedules continuous repaints.
+        let mut raw2 = egui::RawInput {
+            focused: true,
+            ..Default::default()
+        };
+        raw2.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+        ctx.begin_pass(raw2);
+        sync_frame_state(&ctx, true, true, true);
+        assert!(!should_schedule_playing_repaint_any(&ctx, true, true, true));
+        let _ = ctx.end_pass();
     }
 }

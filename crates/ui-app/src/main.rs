@@ -82,14 +82,14 @@ where
                 .ok_or_else(|| "missing view name after --demo-view".to_owned())?;
             let view = DemoView::parse(&val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, liked, playlists, search, karaoke, artist, auth, style, or settings"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, or settings"
                 )
             })?;
             opts.demo_view = Some(view);
         } else if let Some(val) = arg.strip_prefix("--demo-view=") {
             let view = DemoView::parse(val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, liked, playlists, search, karaoke, artist, auth, style, or settings"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, or settings"
                 )
             })?;
             opts.demo_view = Some(view);
@@ -134,7 +134,7 @@ fn print_usage() {
          \t--install                                                  Install desktop entry, icons & shortcuts\n\
          \t--uninstall                                                Remove desktop entry, icons & shortcuts\n\
          \t--screenshot <path>                                        Render, save PNG screenshot, and exit\n\
-         \t--demo-view <home|liked|playlists|search|karaoke|artist|auth|style|settings>\n\
+         \t--demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings>\n\
          \t                                                           Seed deterministic demo data for UI preview\n\
          \t--demo-cover <indigo|emerald|amber|crimson|magenta|cyan|teal|violet|black|silver>\n\
          \t                                                           Override active demo album cover color\n\

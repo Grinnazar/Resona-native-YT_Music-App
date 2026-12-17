@@ -138,12 +138,19 @@ impl PlayerClientProfile {
         }
     }
 
-    pub fn build_context_client(&self, hl: &str, gl: &str, visitor_data: Option<&str>) -> Value {
+    pub fn build_context_client(
+        &self,
+        hl: &str,
+        gl: Option<&str>,
+        visitor_data: Option<&str>,
+    ) -> Value {
         let mut obj = Map::new();
         obj.insert("clientName".into(), json!(self.client_name));
         obj.insert("clientVersion".into(), json!(self.client_version));
         obj.insert("hl".into(), json!(hl));
-        obj.insert("gl".into(), json!(gl));
+        if let Some(code) = gl.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("gl".into(), json!(code));
+        }
         if let Some(ref v) = self.device_make {
             obj.insert("deviceMake".into(), json!(v));
         }
@@ -168,12 +175,24 @@ impl PlayerClientProfile {
     }
 }
 
+/// Normalizes an optional ISO-3166-1 alpha-2 country code (e.g. `"pl"` -> `Some("PL")`).
+pub fn normalize_country_code(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Some(trimmed.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 /// Optional runtime override loaded from `<config_dir>/clients.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientsConfig {
     pub hl: String,
-    pub gl: String,
+    /// Optional ISO-3166-1 alpha-2 region override. When `None`, `gl` is omitted so YouTube Music
+    /// auto-detects the region from the user's IP address or signed-in Google account.
+    pub gl: Option<String>,
     pub web_remix: WebRemixClientConfig,
     pub tvhtml5: WebRemixClientConfig,
     pub web_creator: WebRemixClientConfig,
@@ -187,7 +206,7 @@ impl Default for ClientsConfig {
     fn default() -> Self {
         Self {
             hl: "en".to_string(),
-            gl: "US".to_string(),
+            gl: None,
             web_remix: WebRemixClientConfig::default(),
             tvhtml5: WebRemixClientConfig::tvhtml5(),
             web_creator: WebRemixClientConfig::web_creator(),
@@ -242,6 +261,7 @@ pub struct CachedStream {
 pub struct InnerClient {
     pub http: reqwest::Client,
     pub clients: ClientsConfig,
+    pub country_override: StdMutex<Option<String>>,
     pub audio_quality: AtomicU8,
     pub session: RwLock<Option<SessionData>>,
     pub visitor_data: RwLock<Option<CachedVisitorData>>,
@@ -270,6 +290,7 @@ impl InnerClient {
         Ok(Arc::new(Self {
             http,
             clients,
+            country_override: StdMutex::new(None),
             audio_quality: AtomicU8::new(AudioQuality::Auto.to_u8()),
             session: RwLock::new(None),
             visitor_data: RwLock::new(None),
@@ -291,6 +312,28 @@ impl InnerClient {
     /// Updates the streaming audio quality preference used by future stream resolutions.
     pub fn set_audio_quality(&self, quality: AudioQuality) {
         self.audio_quality.store(quality.to_u8(), Ordering::Relaxed);
+    }
+
+    /// Sets or clears the user's explicit region override (`None` = auto-detect via IP/account).
+    pub fn set_country_override(&self, code: Option<&str>) {
+        let normalized = code.and_then(normalize_country_code);
+        *self
+            .country_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = normalized;
+    }
+
+    /// Returns the effective `gl` country code (`country_override` -> `clients.json` -> `None`).
+    pub fn effective_gl(&self) -> Option<String> {
+        if let Some(code) = self
+            .country_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(code);
+        }
+        self.clients.gl.as_deref().and_then(normalize_country_code)
     }
 
     /// Clears cached stream URLs, strategy preferences, and web-client verification flags when the active session changes.
@@ -475,9 +518,10 @@ impl InnerClient {
             header_val(&profile.client_version)?,
         );
 
+        let gl = self.effective_gl();
         let body = json!({
             "context": {
-                "client": profile.build_context_client(&self.clients.hl, &self.clients.gl, None)
+                "client": profile.build_context_client(&self.clients.hl, gl.as_deref(), None)
             }
         });
 
@@ -620,7 +664,9 @@ impl InnerClient {
         client_ctx.insert("clientName".into(), json!(cfg.client_name));
         client_ctx.insert("clientVersion".into(), json!(cfg.client_version));
         client_ctx.insert("hl".into(), json!(self.clients.hl));
-        client_ctx.insert("gl".into(), json!(self.clients.gl));
+        if let Some(gl) = self.effective_gl() {
+            client_ctx.insert("gl".into(), json!(gl));
+        }
 
         if let Some(sess) = session {
             let auth_header = auth::compute_authorization_header_for_origin(&sess.cookie, origin)?;
@@ -750,10 +796,11 @@ impl InnerClient {
             }
         }
 
+        let gl = self.effective_gl();
         body_fields.insert(
             "context".into(),
             json!({
-                "client": profile.build_context_client(&self.clients.hl, &self.clients.gl, visitor_data)
+                "client": profile.build_context_client(&self.clients.hl, gl.as_deref(), visitor_data)
             }),
         );
 

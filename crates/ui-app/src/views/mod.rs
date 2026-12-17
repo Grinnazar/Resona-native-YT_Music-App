@@ -1,8 +1,11 @@
 pub mod artist;
+pub mod artwork_overlay;
 pub mod auth_modal;
+pub mod explore;
 pub mod home;
 pub mod liked;
 pub mod lyrics;
+pub mod output_picker;
 pub mod player_bar;
 pub mod playlists;
 pub mod queue;

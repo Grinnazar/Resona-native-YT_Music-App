@@ -27,6 +27,7 @@ pub enum Icon {
     VolumeHigh,
     VolumeLow,
     VolumeMute,
+    AudioOutput,
     Home,
     Heart,
     HeartFilled,
@@ -563,6 +564,31 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 [pos2(c.x + s * 0.08, c.y - s * 0.06), pos2(c.x + s * 0.07, c.y + s * 0.20)],
                 stroke,
             );
+        }
+        Icon::AudioOutput => {
+            // Sleek headphones glyph denoting audio output device switcher
+            let r = s * 0.34;
+            let arc_center = pos2(c.x, c.y + s * 0.04);
+            let steps = 14;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let a = std::f32::consts::PI + (i as f32 / steps as f32) * std::f32::consts::PI;
+                pts.push(pos2(arc_center.x + a.cos() * r, arc_center.y + a.sin() * r));
+            }
+            painter.add(Shape::line(pts, stroke));
+            let cup_w = s * 0.16;
+            let cup_h = s * 0.28;
+            let cr = CornerRadius::same((cup_w * 0.45).round().max(1.0) as u8);
+            let left_cup = Rect::from_center_size(
+                pos2(arc_center.x - r + cup_w * 0.18, c.y + s * 0.18),
+                vec2(cup_w, cup_h),
+            );
+            let right_cup = Rect::from_center_size(
+                pos2(arc_center.x + r - cup_w * 0.18, c.y + s * 0.18),
+                vec2(cup_w, cup_h),
+            );
+            painter.rect_filled(left_cup, cr, color);
+            painter.rect_filled(right_cup, cr, color);
         }
         Icon::ExternalLink => {
             // Box + diagonal outbound arrow

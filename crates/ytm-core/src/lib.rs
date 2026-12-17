@@ -140,6 +140,56 @@ pub struct HomeFeed {
     pub continuation: Option<String>,
 }
 
+/// A selectable mood or genre category returned by YouTube Music (`FEmusic_moods_and_genres`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MoodCategory {
+    pub title: String,
+    pub browse_id: String,
+    pub params: String,
+    pub is_genre: bool,
+    /// Optional ARGB color from InnerTube `solid.leftStripeColor`.
+    pub accent_argb: Option<u32>,
+}
+
+/// Visual presentation style for an Explore feed section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ExploreSectionKind {
+    TrackGrid,
+    #[default]
+    Shelf,
+}
+
+/// A curated section within the redesigned Explore view.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExploreSection {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub kind: ExploreSectionKind,
+    pub items: Vec<HomeItem>,
+}
+
+/// Aggregated, freshly rolled Explore feed with spotlight, mood/genre chips, and varied sections.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExploreFeed {
+    pub spotlight: Option<HomeItem>,
+    pub spotlight_label: Option<String>,
+    pub active_mood: Option<String>,
+    pub moods: Vec<MoodCategory>,
+    pub sections: Vec<ExploreSection>,
+    pub rolled_genres: Vec<String>,
+    /// Newly surfaced item IDs (`video_id` or `browse_id`) recorded to avoid repeats on future rolls.
+    #[serde(default)]
+    pub surfaced_ids: Vec<String>,
+}
+
+/// An OS audio playback output device selectable by Resona.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
 /// Search category filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SearchFilter {
@@ -342,6 +392,8 @@ pub struct PlaybackSnapshot {
     pub queue: Vec<Track>,
     pub queue_index: Option<usize>,
     pub buffered_bytes: usize,
+    #[serde(default)]
+    pub output_device_id: Option<String>,
 }
 
 impl Default for PlaybackSnapshot {
@@ -358,6 +410,7 @@ impl Default for PlaybackSnapshot {
             queue: Vec::new(),
             queue_index: None,
             buffered_bytes: 0,
+            output_device_id: None,
         }
     }
 }
@@ -382,6 +435,7 @@ pub enum AudioCommand {
     SeekMs(u64),
     SetVolume(f32),
     ToggleMute,
+    SetOutputDevice(Option<String>),
     ToggleShuffle,
     CycleRepeat,
     ClearQueue,
@@ -395,6 +449,10 @@ pub enum AudioEvent {
     Snapshot(PlaybackSnapshot),
     TrackChanged(Option<Track>),
     StatusChanged(PlaybackStatus),
+    OutputDeviceFallback {
+        requested_id: String,
+        reason: String,
+    },
     Error(String),
 }
 

@@ -18,6 +18,7 @@ use crate::decoder::{ring_buffer_capacity_samples, AudioDecoder};
 use crate::media_controls::OsMediaControls;
 use crate::output::{AudioOutput, PlaybackClock};
 use crate::stream::{build_stream_http_client, ChunkedHttpSource};
+use crate::telemetry::AudioTelemetry;
 
 const NO_PENDING_SEEK: u64 = u64::MAX;
 /// Threshold above which `Prev` restarts the current track instead of stepping backwards.
@@ -443,6 +444,8 @@ pub(crate) struct EngineActor {
     reusable_output: Option<AudioOutput>,
     active_session: Option<ActiveSession>,
     finished_notify: Arc<Notify>,
+    desired_device_id: Option<String>,
+    telemetry: Arc<AudioTelemetry>,
 }
 
 impl EngineActor {
@@ -453,6 +456,7 @@ impl EngineActor {
         snapshot_tx: watch::Sender<PlaybackSnapshot>,
         event_tx: broadcast::Sender<AudioEvent>,
         media_controls: OsMediaControls,
+        telemetry: Arc<AudioTelemetry>,
     ) -> Self {
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
         Self {
@@ -476,6 +480,8 @@ impl EngineActor {
             reusable_output: None,
             active_session: None,
             finished_notify: Arc::new(Notify::new()),
+            desired_device_id: None,
+            telemetry,
         }
     }
 
@@ -593,6 +599,10 @@ impl EngineActor {
                     session.set_muted(self.snapshot.muted);
                 }
                 self.publish_snapshot(false);
+            }
+            AudioCommand::SetOutputDevice(target) => {
+                let normalized = target.filter(|s| !s.trim().is_empty());
+                self.handle_set_output_device(normalized);
             }
             AudioCommand::ToggleShuffle => {
                 self.snapshot.shuffle = self.queue.toggle_shuffle();
@@ -713,13 +723,19 @@ impl EngineActor {
                 let mut consumer_opt = Some(consumer);
                 let mut output_opt: Option<AudioOutput> = None;
 
+                let target_device = self.desired_device_id.clone();
                 if let Some(mut cached_out) = self.reusable_output.take() {
                     let c = consumer_opt.take().expect("consumer available");
-                    if cached_out.try_reuse(sample_rate, c, Arc::clone(&clock)) {
+                    if cached_out.try_reuse(
+                        sample_rate,
+                        c,
+                        Arc::clone(&clock),
+                        target_device.as_deref(),
+                    ) {
                         reused_output = true;
                         output_opt = Some(cached_out);
                     } else {
-                        // Sample rate changed or backend closed: drop old output off-thread and open fresh.
+                        // Sample rate/device changed or backend closed: drop old output off-thread.
                         self.rt_handle.spawn_blocking(move || {
                             cached_out.stop();
                         });
@@ -729,28 +745,64 @@ impl EngineActor {
                 let output = match output_opt {
                     Some(out) => out,
                     None => {
-                        // If try_reuse failed, it consumed `consumer`; recreate the ring buffer & re-prime.
+                        let make_consumer = |prod_slot: &mut rtrb::Producer<f32>| -> rtrb::Consumer<f32> {
+                            let (mut new_prod, new_cons) = RingBuffer::<f32>::new(ring_capacity);
+                            if primed_written >= 2 {
+                                if let Ok(mut chunk) = new_prod.write_chunk(primed_written) {
+                                    let (s1, s2) = chunk.as_mut_slices();
+                                    let n1 = s1.len();
+                                    s1.copy_from_slice(&primed_pcm[..n1]);
+                                    if !s2.is_empty() {
+                                        s2.copy_from_slice(&primed_pcm[n1..n1 + s2.len()]);
+                                    }
+                                    chunk.commit_all();
+                                }
+                            }
+                            *prod_slot = new_prod;
+                            new_cons
+                        };
                         let fresh_consumer = match consumer_opt.take() {
                             Some(c) => c,
-                            None => {
-                                let (mut new_prod, new_cons) = RingBuffer::<f32>::new(ring_capacity);
-                                if primed_written >= 2 {
-                                    if let Ok(mut chunk) = new_prod.write_chunk(primed_written) {
-                                        let (s1, s2) = chunk.as_mut_slices();
-                                        let n1 = s1.len();
-                                        s1.copy_from_slice(&primed_pcm[..n1]);
-                                        if !s2.is_empty() {
-                                            s2.copy_from_slice(&primed_pcm[n1..n1 + s2.len()]);
-                                        }
-                                        chunk.commit_all();
+                            None => make_consumer(&mut producer),
+                        };
+                        match AudioOutput::start(
+                            sample_rate,
+                            fresh_consumer,
+                            Arc::clone(&clock),
+                            target_device.as_deref(),
+                            Arc::clone(&self.telemetry),
+                        ) {
+                            Ok(out) => out,
+                            Err(err) if target_device.is_some() => {
+                                let req_id = target_device.unwrap_or_default();
+                                warn!(
+                                    device = %req_id,
+                                    error = %err,
+                                    "requested output device unavailable; falling back to System Default"
+                                );
+                                self.desired_device_id = None;
+                                self.snapshot.output_device_id = None;
+                                let _ = self.event_tx.send(AudioEvent::OutputDeviceFallback {
+                                    requested_id: req_id,
+                                    reason: err.to_string(),
+                                });
+                                let fallback_consumer = make_consumer(&mut producer);
+                                match AudioOutput::start(
+                                    sample_rate,
+                                    fallback_consumer,
+                                    Arc::clone(&clock),
+                                    None,
+                                    Arc::clone(&self.telemetry),
+                                ) {
+                                    Ok(out) => out,
+                                    Err(fallback_err) => {
+                                        stream_cancelled.store(true, Ordering::Release);
+                                        clock.request_stop();
+                                        self.set_error(fallback_err.to_string());
+                                        return;
                                     }
                                 }
-                                producer = new_prod;
-                                new_cons
                             }
-                        };
-                        match AudioOutput::start(sample_rate, fresh_consumer, Arc::clone(&clock)) {
-                            Ok(out) => out,
                             Err(err) => {
                                 stream_cancelled.store(true, Ordering::Release);
                                 clock.request_stop();
@@ -1118,6 +1170,54 @@ impl EngineActor {
         let _ = self
             .event_tx
             .send(AudioEvent::StatusChanged(PlaybackStatus::Stopped));
+    }
+
+    fn handle_set_output_device(&mut self, target: Option<String>) {
+        // Drop any cached warm output pointing at a different device so the next track uses target.
+        if let Some(ref cached) = self.reusable_output {
+            if cached.device_id() != target.as_deref() {
+                self.release_reusable_output();
+            }
+        }
+
+        if let Some(ref mut session) = self.active_session {
+            if let Some(ref mut output) = session.output {
+                match output.switch_device(target.as_deref()) {
+                    Ok(()) => {
+                        self.desired_device_id = target.clone();
+                        self.snapshot.output_device_id = target;
+                    }
+                    Err(err) => {
+                        warn!(device = ?target, error = %err, "live audio output switch failed");
+                        if let Some(req_id) = target {
+                            let _ = self.event_tx.send(AudioEvent::OutputDeviceFallback {
+                                requested_id: req_id,
+                                reason: err.to_string(),
+                            });
+                            // Fall back to System Default if not already on it.
+                            if output.device_id().is_some() && output.switch_device(None).is_ok() {
+                                self.desired_device_id = None;
+                                self.snapshot.output_device_id = None;
+                            } else {
+                                let active = output.device_id().map(str::to_owned);
+                                self.desired_device_id = active.clone();
+                                self.snapshot.output_device_id = active;
+                            }
+                        } else {
+                            let _ = self.event_tx.send(AudioEvent::Error(format!(
+                                "Could not switch to System Default output: {err}"
+                            )));
+                        }
+                    }
+                }
+                self.publish_snapshot(false);
+                return;
+            }
+        }
+
+        self.desired_device_id = target.clone();
+        self.snapshot.output_device_id = target;
+        self.publish_snapshot(false);
     }
 
     fn seek_to(&mut self, target_ms: u64) {

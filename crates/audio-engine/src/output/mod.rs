@@ -2,7 +2,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use tokio::sync::Notify;
-use ytm_core::YtmError;
+use ytm_core::{AudioOutputDevice, YtmError};
+
+use crate::telemetry::AudioTelemetry;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -271,6 +273,22 @@ pub(crate) fn drain_ring_consumer(consumer: &mut rtrb::Consumer<f32>) {
     }
 }
 
+/// Lists available OS audio output devices (default first when present).
+pub fn list_output_devices() -> Vec<AudioOutputDevice> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::list_output_devices()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::list_output_devices()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
+    }
+}
+
 /// Platform-abstracted audio output handle (`Send`).
 pub struct AudioOutput {
     #[cfg(target_os = "linux")]
@@ -286,20 +304,24 @@ impl AudioOutput {
         sample_rate: u32,
         consumer: rtrb::Consumer<f32>,
         shared: Arc<PlaybackClock>,
+        device_id: Option<&str>,
+        telemetry: Arc<AudioTelemetry>,
     ) -> Result<Self, YtmError> {
         #[cfg(target_os = "linux")]
         {
-            let inner = linux::LinuxOutput::start(sample_rate, consumer, shared)?;
+            let inner =
+                linux::LinuxOutput::start(sample_rate, consumer, shared, device_id, telemetry)?;
             Ok(Self { inner })
         }
         #[cfg(target_os = "windows")]
         {
-            let inner = windows::WindowsOutput::start(sample_rate, consumer, shared)?;
+            let inner =
+                windows::WindowsOutput::start(sample_rate, consumer, shared, device_id, telemetry)?;
             Ok(Self { inner })
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            let _ = (sample_rate, consumer, shared);
+            let _ = (sample_rate, consumer, shared, device_id, telemetry);
             Err(YtmError::Audio(
                 "audio output is only supported on Linux and Windows".to_string(),
             ))
@@ -311,15 +333,42 @@ impl AudioOutput {
         sample_rate: u32,
         consumer: rtrb::Consumer<f32>,
         shared: Arc<PlaybackClock>,
+        device_id: Option<&str>,
     ) -> bool {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            self.inner.try_reuse(sample_rate, consumer, shared)
+            self.inner
+                .try_reuse(sample_rate, consumer, shared, device_id)
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            let _ = (sample_rate, consumer, shared);
+            let _ = (sample_rate, consumer, shared, device_id);
             false
+        }
+    }
+
+    pub fn device_id(&self) -> Option<&str> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            self.inner.device_id()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            None
+        }
+    }
+
+    pub fn switch_device(&mut self, device_id: Option<&str>) -> Result<(), YtmError> {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            self.inner.switch_device(device_id)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = device_id;
+            Err(YtmError::NotImplemented(
+                "audio output switching is only supported on Linux and Windows".to_string(),
+            ))
         }
     }
 
@@ -442,5 +491,21 @@ mod tests {
             count += 1;
         }
         assert!((4790..=4805).contains(&count), "expected ~4800 frames, got {count}");
+    }
+
+    #[test]
+    fn list_output_devices_returns_clean_unique_entries() {
+        let devices = list_output_devices();
+        let mut seen = std::collections::HashSet::new();
+        let mut default_count = 0usize;
+        for d in &devices {
+            assert!(!d.id.is_empty());
+            assert!(!d.name.is_empty());
+            assert!(seen.insert(d.id.clone()), "duplicate device id {}", d.id);
+            if d.is_default {
+                default_count += 1;
+            }
+        }
+        assert!(default_count <= 1);
     }
 }

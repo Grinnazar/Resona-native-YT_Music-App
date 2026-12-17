@@ -49,7 +49,14 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icons::icon_button(
+                    if app.discover_mode == DiscoverMode::Explore {
+                        if theme::pill_button(ui, &palette, "Shuffle", false)
+                            .on_hover_text("Roll fresh genres, moods & songs")
+                            .clicked()
+                        {
+                            actions.push(UiAction::RefreshDiscover);
+                        }
+                    } else if icons::icon_button(
                         ui,
                         Icon::Refresh,
                         32.0,
@@ -68,22 +75,16 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
 
             ui.add_space(16.0);
 
-            let (loading, loading_more, error, sections, has_more) = match app.discover_mode {
-                DiscoverMode::Home => (
-                    app.home_loading,
-                    app.home_loading_more,
-                    app.home_error.clone(),
-                    app.home_feed.sections.clone(),
-                    app.home_feed.continuation.is_some(),
-                ),
-                DiscoverMode::Explore => (
-                    app.explore_loading,
-                    false,
-                    app.explore_error.clone(),
-                    app.explore_feed.sections.clone(),
-                    false,
-                ),
-            };
+            if app.discover_mode == DiscoverMode::Explore {
+                views::explore::render(app, ui, actions);
+                return;
+            }
+
+            let loading = app.home_loading;
+            let loading_more = app.home_loading_more;
+            let error = app.home_error.clone();
+            let sections = app.home_feed.sections.clone();
+            let has_more = app.home_feed.continuation.is_some();
 
             if let Some(err) = error {
                 views::render_error_banner(

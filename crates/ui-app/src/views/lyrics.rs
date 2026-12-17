@@ -23,6 +23,13 @@ pub fn render_full(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction
 
     // Additional atmospheric radial spotlight behind the full karaoke stage
     let full_rect = ui.available_rect_before_wrap();
+    let reactive = anim::reactive_frame(ui.ctx());
+    let stage_boost = if reactive.active {
+        (reactive.bass * 0.65 + reactive.rms * 0.35 + reactive.drop_flash * 0.45)
+            * reactive.intensity
+    } else {
+        0.0
+    };
     theme::paint_radial_glow(
         ui.painter(),
         full_rect,
@@ -30,9 +37,9 @@ pub fn render_full(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction
             full_rect.min.x + full_rect.width() * 0.58,
             full_rect.min.y + full_rect.height() * 0.45,
         ),
-        full_rect.width() * 0.44,
-        full_rect.height() * 0.48,
-        palette.primary_alpha(34),
+        full_rect.width() * (0.44 + stage_boost * 0.08),
+        full_rect.height() * (0.48 + stage_boost * 0.10),
+        palette.primary_alpha((34.0 + stage_boost * 42.0).min(125.0) as u8),
         Color32::TRANSPARENT,
     );
 
@@ -229,25 +236,42 @@ fn render_now_playing_focus_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let art_side = (ui.available_width()).min(194.0);
-            let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::hover());
+            let (art_rect, art_resp) =
+                ui.allocate_exact_size(Vec2::splat(art_side), Sense::click());
+            let art_resp = art_resp
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("View artwork full screen");
+            let art_hover_t =
+                anim::hover_t(ui.ctx(), art_resp.id.with("karaoke_art_h"), art_resp.hovered());
 
-            // Subtle album-matched ambient aura (gently breathes while playing & focused)
+            // Subtle album-matched ambient aura (gently breathes or reacts to real audio)
             let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
+            let reactive = anim::reactive_frame(ui.ctx());
             let breath =
                 anim::playing_breath(ui.ctx(), ui.id().with("karaoke_art_breath"), is_playing);
+            if reactive.active {
+                anim::paint_drop_ripples(
+                    ui.painter(),
+                    art_rect.center(),
+                    art_side * 0.52,
+                    art_side * 0.30,
+                    palette,
+                    &reactive,
+                );
+            }
             theme::paint_radial_glow(
                 ui.painter(),
-                art_rect.expand(24.0),
+                art_rect.expand(28.0),
                 art_rect.center(),
-                art_side * (0.64 + breath * 0.05),
-                art_side * (0.64 + breath * 0.05),
-                palette.primary_alpha((44.0 + breath * 26.0).round() as u8),
+                art_side * (0.64 + breath * 0.08),
+                art_side * (0.64 + breath * 0.08),
+                palette.primary_alpha((44.0 + breath * 36.0).min(140.0).round() as u8),
                 Color32::TRANSPARENT,
             );
             ui.painter().rect_filled(
-                art_rect.expand(2.5),
+                art_rect.expand(2.5 + if reactive.active { reactive.bass * 1.6 } else { 0.0 }),
                 CornerRadius::same(13),
-                palette.primary_alpha((28.0 + breath * 26.0).round() as u8),
+                palette.primary_alpha((28.0 + breath * 30.0).min(130.0).round() as u8),
             );
             app.art_cache.paint_thumbnail(
                 ui,
@@ -261,10 +285,43 @@ fn render_now_playing_focus_card(
                 CornerRadius::same(10),
                 Stroke::new(
                     1.0_f32,
-                    palette.primary_alpha((42.0 + breath * 68.0).round() as u8),
+                    palette.primary_alpha((42.0 + breath * 68.0).min(200.0).round() as u8),
                 ),
                 egui::StrokeKind::Inside,
             );
+            if art_hover_t > 0.02 {
+                ui.painter().rect_filled(
+                    art_rect,
+                    CornerRadius::same(10),
+                    Color32::from_black_alpha((art_hover_t * 110.0).round() as u8),
+                );
+                icons::paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        art_rect.center(),
+                        Vec2::splat(22.0 + art_hover_t * 4.0),
+                    ),
+                    Icon::Expand,
+                    Color32::from_white_alpha((art_hover_t * 255.0).round() as u8),
+                );
+            }
+            if art_resp.clicked() {
+                actions.push(UiAction::OpenArtworkOverlay);
+            }
+
+            if reactive.active {
+                ui.add_space(10.0);
+                let (spec_rect, _) =
+                    ui.allocate_exact_size(vec2(art_side, 18.0), Sense::hover());
+                anim::paint_reactive_spectrum(
+                    ui.painter(),
+                    spec_rect,
+                    anim::anim_time(ui.ctx()),
+                    palette,
+                    &reactive,
+                    16,
+                );
+            }
 
             ui.add_space(12.0);
             ui.label(

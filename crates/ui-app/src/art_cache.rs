@@ -19,6 +19,10 @@ use crate::theme::{self, AlbumPalette};
 pub const MAX_CACHED_TEXTURES: usize = 64;
 /// Maximum width/height in pixels before uploading a square thumbnail to the GPU.
 pub const MAX_THUMB_DIM: u32 = 256;
+/// Separate bounded LRU for on-demand full-screen high-resolution album artwork.
+pub const MAX_HIRES_TEXTURES: usize = 2;
+/// Maximum width/height in pixels for full-screen high-resolution artwork.
+pub const MAX_HIRES_DIM: u32 = 1024;
 /// Maximum width/height for wide Artist hero banners (keeps VRAM < 600 KB per banner).
 pub const MAX_BANNER_W: u32 = 640;
 pub const MAX_BANNER_H: u32 = 260;
@@ -65,6 +69,7 @@ struct CacheEntry {
 struct DecodedArt {
     cache_key: String,
     source_url: String,
+    is_hires: bool,
     result: Option<(ColorImage, AlbumPalette)>,
 }
 
@@ -73,6 +78,7 @@ pub struct ArtCache {
     rt_handle: Handle,
     http: reqwest::Client,
     entries: HashMap<String, CacheEntry>,
+    hires_entries: HashMap<String, CacheEntry>,
     palettes: HashMap<String, AlbumPalette>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
@@ -93,6 +99,7 @@ impl ArtCache {
             rt_handle,
             http,
             entries: HashMap::with_capacity(MAX_CACHED_TEXTURES),
+            hires_entries: HashMap::with_capacity(MAX_HIRES_TEXTURES),
             palettes: HashMap::with_capacity(64),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
@@ -118,17 +125,20 @@ impl ArtCache {
                         TextureOptions::LINEAR,
                     );
                     self.store_palette(&msg.source_url, palette);
-                    self.entries.insert(
-                        msg.cache_key,
-                        CacheEntry {
-                            texture: handle,
-                            size,
-                            palette,
-                            last_used: self.access_tick,
-                            loaded_at: Instant::now(),
-                        },
-                    );
-                    self.evict_if_needed();
+                    let entry = CacheEntry {
+                        texture: handle,
+                        size,
+                        palette,
+                        last_used: self.access_tick,
+                        loaded_at: Instant::now(),
+                    };
+                    if msg.is_hires {
+                        self.hires_entries.insert(msg.cache_key, entry);
+                        self.evict_hires_if_needed();
+                    } else {
+                        self.entries.insert(msg.cache_key, entry);
+                        self.evict_if_needed();
+                    }
                     updated = true;
                 }
                 None => {
@@ -230,6 +240,7 @@ impl ArtCache {
             let _ = tx.send(DecodedArt {
                 cache_key,
                 source_url,
+                is_hires: false,
                 result,
             });
             ctx_clone.request_repaint();
@@ -302,6 +313,7 @@ impl ArtCache {
             let _ = tx.send(DecodedArt {
                 cache_key,
                 source_url,
+                is_hires: false,
                 result,
             });
             ctx_clone.request_repaint();
@@ -336,6 +348,91 @@ impl ArtCache {
         } else {
             icons::paint_art_placeholder(ui.painter(), rect, corner_radius, fallback_seed);
         }
+    }
+
+    /// Returns a high-resolution (up to 1024×1024) texture for full-screen artwork viewing,
+    /// queuing an async fetch on demand into the separate 2-slot LRU cache.
+    pub fn get_or_request_hires(
+        &mut self,
+        url: &str,
+        ctx: &egui::Context,
+    ) -> Option<(TextureId, Instant)> {
+        if url.is_empty() {
+            return None;
+        }
+        let cache_key = format!("hires:{url}");
+        if let Some(entry) = self.hires_entries.get_mut(&cache_key) {
+            self.access_tick = self.access_tick.wrapping_add(1);
+            entry.last_used = self.access_tick;
+            return Some((entry.texture.id(), entry.loaded_at));
+        }
+
+        if let Some(tag) = url.strip_prefix("demo://") {
+            let img = generate_demo_cover(tag, 512);
+            let palette = extract_palette_from_color_image(&img);
+            let size = img.size;
+            self.access_tick = self.access_tick.wrapping_add(1);
+            let handle =
+                ctx.load_texture(format!("art:{cache_key}"), img, TextureOptions::LINEAR);
+            let id = handle.id();
+            let loaded_at = Instant::now();
+            self.store_palette(url, palette);
+            self.hires_entries.insert(
+                cache_key,
+                CacheEntry {
+                    texture: handle,
+                    size,
+                    palette,
+                    last_used: self.access_tick,
+                    loaded_at,
+                },
+            );
+            self.evict_hires_if_needed();
+            return Some((id, loaded_at));
+        }
+
+        if self.failed.contains(&cache_key) || !self.in_flight.insert(cache_key.clone()) {
+            return None;
+        }
+
+        let source_url = url.to_owned();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let ctx_clone = ctx.clone();
+
+        self.rt_handle.spawn(async move {
+            let result = fetch_and_decode_hires(&http, &source_url).await;
+            let _ = tx.send(DecodedArt {
+                cache_key,
+                source_url,
+                is_hires: true,
+                result,
+            });
+            ctx_clone.request_repaint();
+        });
+
+        None
+    }
+
+    /// Paints crisp high-resolution cover artwork immediately (showing the cached thumbnail
+    /// underneath while the upgraded full-res texture downloads so there is zero blank flash).
+    pub fn paint_hires_artwork(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        url: Option<&str>,
+        corner_radius: CornerRadius,
+        fallback_seed: &str,
+    ) {
+        if let Some(u) = url {
+            if let Some((hi_id, _)) = self.get_or_request_hires(u, ui.ctx()) {
+                Image::from_texture(SizedTexture::new(hi_id, rect.size()))
+                    .corner_radius(corner_radius)
+                    .paint_at(ui, rect);
+                return;
+            }
+        }
+        self.paint_thumbnail(ui, rect, url, corner_radius, fallback_seed);
     }
 
     /// Paints a wide hero banner with aspect-preserving cover-fit cropping (no distortion)
@@ -389,10 +486,11 @@ impl ArtCache {
         let estimated_vram_bytes = self
             .entries
             .values()
+            .chain(self.hires_entries.values())
             .map(|e| e.size[0].saturating_mul(e.size[1]).saturating_mul(4))
             .sum();
         ArtCacheStats {
-            texture_count: self.entries.len(),
+            texture_count: self.entries.len() + self.hires_entries.len(),
             max_textures: MAX_CACHED_TEXTURES,
             palette_count: self.palettes.len(),
             estimated_vram_bytes,
@@ -402,9 +500,10 @@ impl ArtCache {
     /// Releases all cached GPU artwork textures, color palettes, and failed-fetch entries.
     /// Returns the number of textures and palettes cleared.
     pub fn clear(&mut self) -> (usize, usize) {
-        let textures = self.entries.len();
+        let textures = self.entries.len() + self.hires_entries.len();
         let palettes = self.palettes.len();
         self.entries.clear();
+        self.hires_entries.clear();
         self.palettes.clear();
         self.failed.clear();
         (textures, palettes)
@@ -437,6 +536,108 @@ impl ArtCache {
             }
         }
     }
+
+    fn evict_hires_if_needed(&mut self) {
+        while self.hires_entries.len() > MAX_HIRES_TEXTURES {
+            let oldest_key = self
+                .hires_entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone());
+            if let Some(key) = oldest_key {
+                self.hires_entries.remove(&key);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// Upgrades a YouTube Music thumbnail URL to a crisp high-resolution variant when supported.
+pub fn upgrade_artwork_url(url: &str) -> Option<String> {
+    if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
+        let last_slash = url.rfind('/')?;
+        let suffix = &url[last_slash + 1..];
+        if let Some(eq_rel) = suffix.rfind('=') {
+            let params = &suffix[eq_rel + 1..];
+            let is_size_param = (params.starts_with('w') && params.contains("-h"))
+                || (params.starts_with('s')
+                    && params.as_bytes().get(1).is_some_and(u8::is_ascii_digit));
+            if is_size_param && !params.starts_with("w1200-h1200") {
+                let prefix = &url[..last_slash + 1 + eq_rel];
+                return Some(format!("{prefix}=w1200-h1200-l90-rj"));
+            }
+        }
+    }
+    if url.contains("i.ytimg.com/vi/") {
+        for small in ["hqdefault.jpg", "mqdefault.jpg", "default.jpg"] {
+            if url.contains(small) {
+                return Some(url.replacen(small, "sddefault.jpg", 1));
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_and_decode_hires(
+    http: &reqwest::Client,
+    source_url: &str,
+) -> Option<(ColorImage, AlbumPalette)> {
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(upgraded) = upgrade_artwork_url(source_url) {
+        candidates.push(upgraded);
+    }
+    candidates.push(source_url.to_owned());
+
+    for url in candidates {
+        let Ok(resp) = http.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+            continue;
+        }
+        let decoded = tokio::task::spawn_blocking(move || {
+            let img = decode_square_bounded(&bytes, MAX_HIRES_DIM, FilterType::CatmullRom)?;
+            let palette = extract_palette_from_color_image(&img);
+            Some((img, palette))
+        })
+        .await
+        .ok()
+        .flatten();
+        if decoded.is_some() {
+            return decoded;
+        }
+    }
+    None
+}
+
+fn decode_square_bounded(bytes: &[u8], max_dim: u32, filter: FilterType) -> Option<ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let cropped = if w != h {
+        let side = w.min(h);
+        img.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+    } else {
+        img
+    };
+    let resized = if cropped.width() > max_dim || cropped.height() > max_dim {
+        cropped.resize(max_dim, max_dim, filter)
+    } else {
+        cropped
+    };
+    let rgba = resized.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
 async fn fetch_and_decode(
@@ -1086,5 +1287,36 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(16 * 1024), "16 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024 + 512 * 1024), "2.5 MB");
+    }
+
+    #[test]
+    fn upgrades_artwork_urls_for_hires_and_bounds_hires_lru() {
+        assert_eq!(
+            upgrade_artwork_url("https://lh3.googleusercontent.com/abc123=w120-h120-l90-rj"),
+            Some("https://lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj".to_owned())
+        );
+        assert_eq!(
+            upgrade_artwork_url("https://lh3.googleusercontent.com/abc123=w1200-h1200-l90-rj"),
+            None
+        );
+        assert_eq!(
+            upgrade_artwork_url("https://i.ytimg.com/vi/xyz/hqdefault.jpg"),
+            Some("https://i.ytimg.com/vi/xyz/sddefault.jpg".to_owned())
+        );
+        assert_eq!(upgrade_artwork_url("https://example.com/cover.png"), None);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut cache = ArtCache::new(rt.handle().clone());
+        let ctx = egui::Context::default();
+        assert!(cache.get_or_request("demo://indigo", &ctx).is_some());
+        assert!(cache.get_or_request_hires("demo://a", &ctx).is_some());
+        assert!(cache.get_or_request_hires("demo://b", &ctx).is_some());
+        assert!(cache.get_or_request_hires("demo://c", &ctx).is_some());
+        assert_eq!(cache.hires_entries.len(), MAX_HIRES_TEXTURES);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.stats().texture_count, 3);
+        let (cleared, _) = cache.clear();
+        assert_eq!(cleared, 3);
+        assert_eq!(cache.stats().texture_count, 0);
     }
 }

@@ -4,11 +4,13 @@ pub mod browse;
 pub mod browser_auth;
 pub mod cipher;
 pub mod client;
+pub mod explore;
 pub mod lyrics;
 pub mod player;
 pub mod search;
 
 pub use browser_auth::{detect_installed_browsers, BrowserEngine, DetectedBrowser};
+pub use explore::{ExploreHistory, ExploreRequest};
 
 #[cfg(test)]
 mod tests;
@@ -19,9 +21,9 @@ use std::sync::Arc;
 
 use tracing::warn;
 use ytm_core::{
-    AccountInfo, ArtistDetail, AudioQuality, AudioStreamInfo, HomeFeed, LikeStatus, Lyrics,
-    NextQueue, PlaylistDetail, PlaylistSummary, SearchFilter, SearchResults, StreamResolver, Track,
-    YtmError,
+    AccountInfo, ArtistDetail, AudioQuality, AudioStreamInfo, ExploreFeed, HomeFeed, LikeStatus,
+    Lyrics, MoodCategory, NextQueue, PlaylistDetail, PlaylistSummary, SearchFilter, SearchResults,
+    StreamResolver, Track, YtmError,
 };
 
 use crate::client::InnerClient;
@@ -44,6 +46,14 @@ impl YtmClient {
 
     pub fn audio_quality(&self) -> AudioQuality {
         self.inner.audio_quality()
+    }
+
+    pub fn set_country_override(&self, code: Option<&str>) {
+        self.inner.set_country_override(code);
+    }
+
+    pub fn effective_gl(&self) -> Option<String> {
+        self.inner.effective_gl()
     }
 
     /// Proactively warms the web player cipher (disk cache + `iframe_api` check + persistent JS
@@ -130,6 +140,14 @@ impl YtmClient {
 
     pub async fn get_explore(&self) -> Result<HomeFeed, YtmError> {
         browse::get_explore(&self.inner).await
+    }
+
+    pub async fn get_moods_and_genres(&self) -> Result<Vec<MoodCategory>, YtmError> {
+        browse::get_moods_and_genres(&self.inner).await
+    }
+
+    pub async fn build_explore_feed(&self, req: ExploreRequest) -> Result<ExploreFeed, YtmError> {
+        explore::build_explore_feed(&self.inner, req).await
     }
 
     pub async fn get_liked_songs(

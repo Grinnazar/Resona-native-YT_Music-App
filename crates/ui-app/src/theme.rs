@@ -577,6 +577,87 @@ pub fn format_ui_scale_percent(scale: f32) -> String {
     format!("{}%", (clamp_ui_scale(scale) * 100.0).round() as u32)
 }
 
+/// Intensity level for real-time music-reactive playback animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ReactiveLevel {
+    Subtle,
+    #[default]
+    Dynamic,
+    Vivid,
+}
+
+impl ReactiveLevel {
+    pub const ALL: &'static [Self] = &[Self::Subtle, Self::Dynamic, Self::Vivid];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Subtle => "Subtle",
+            Self::Dynamic => "Dynamic",
+            Self::Vivid => "Vivid",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Subtle => "Gentle audio-driven EQ & soft glow (lightest)",
+            Self::Dynamic => "Balanced EQ, pulsing aura, and crisp drop ripples",
+            Self::Vivid => "Bold dual-tone pulses, stacked ripples, and rich spectrum stage",
+        }
+    }
+
+    pub const fn intensity_mult(self) -> f32 {
+        match self {
+            Self::Subtle => 0.45,
+            Self::Dynamic => 0.85,
+            Self::Vivid => 1.25,
+        }
+    }
+}
+
+/// Curated ISO-3166-1 alpha-2 country list for the optional Explore region override.
+pub const EXPLORE_COUNTRIES: &[(&str, &str)] = &[
+    ("AU", "Australia"),
+    ("AT", "Austria"),
+    ("BE", "Belgium"),
+    ("BR", "Brazil"),
+    ("CA", "Canada"),
+    ("CH", "Switzerland"),
+    ("CZ", "Czechia"),
+    ("DE", "Germany"),
+    ("DK", "Denmark"),
+    ("ES", "Spain"),
+    ("FI", "Finland"),
+    ("FR", "France"),
+    ("GB", "United Kingdom"),
+    ("HU", "Hungary"),
+    ("IE", "Ireland"),
+    ("IN", "India"),
+    ("IT", "Italy"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("MX", "Mexico"),
+    ("NL", "Netherlands"),
+    ("NO", "Norway"),
+    ("PL", "Poland"),
+    ("PT", "Portugal"),
+    ("RO", "Romania"),
+    ("SE", "Sweden"),
+    ("UA", "Ukraine"),
+    ("US", "United States"),
+];
+
+pub fn explore_country_label(code: Option<&str>) -> String {
+    let Some(raw) = code.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "Auto (YouTube Music)".to_owned();
+    };
+    let upper = raw.to_ascii_uppercase();
+    if let Some((_, name)) = EXPLORE_COUNTRIES.iter().find(|(c, _)| *c == upper) {
+        format!("{name} ({upper})")
+    } else {
+        upper
+    }
+}
+
 /// Persisted user UI & playback preferences saved in `<config_dir>/settings.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -588,6 +669,14 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub animations_enabled: bool,
+    #[serde(default)]
+    pub music_reactive_enabled: bool,
+    #[serde(default)]
+    pub music_reactive_level: ReactiveLevel,
+    #[serde(default)]
+    pub output_device: Option<String>,
+    #[serde(default)]
+    pub explore_country: Option<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -611,6 +700,10 @@ impl Default for AppSettings {
             ui_scale: UI_SCALE_DEFAULT,
             close_to_tray: true,
             animations_enabled: true,
+            music_reactive_enabled: false,
+            music_reactive_level: ReactiveLevel::default(),
+            output_device: None,
+            explore_country: None,
             auto_check_updates: true,
             launch_at_login: false,
             autoplay_radio: true,
@@ -1002,21 +1095,45 @@ pub fn paint_rounded_gradient_rect(
 }
 
 /// Paints a tasteful atmospheric radial/vertical wash along the top of the main content canvas.
+#[allow(dead_code)]
 pub fn paint_canvas_ambient_wash(painter: &Painter, canvas_rect: Rect, palette: &AlbumPalette) {
-    let wash_h = (canvas_rect.height() * 0.48).clamp(220.0, 380.0);
+    paint_canvas_ambient_wash_reactive(painter, canvas_rect, palette, 0.0, 0.0);
+}
+
+/// Paints the canvas ambient wash with optional audio-reactive glow modulation (`boost`, `heat` in `0..1.5`).
+pub fn paint_canvas_ambient_wash_reactive(
+    painter: &Painter,
+    canvas_rect: Rect,
+    palette: &AlbumPalette,
+    boost: f32,
+    heat: f32,
+) {
+    let boost = boost.clamp(0.0, 1.5);
+    let heat = heat.clamp(0.0, 1.5);
+    let wash_h = (canvas_rect.height() * (0.48 + boost * 0.06)).clamp(220.0, 440.0);
     let wash_rect = Rect::from_min_size(canvas_rect.min, Vec2::new(canvas_rect.width(), wash_h));
 
     // Keep Pitch Black / Monochrome styles genuinely deep & restrained rather than hazy gray.
     let (_, sat, _) = rgb_to_hsl(palette.primary.r(), palette.primary.g(), palette.primary.b());
     let is_pitch_black =
         palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
-    let (top_a, left_a, right_a) = if is_pitch_black {
-        (8u8, 14u8, 9u8)
+    let (base_top, base_left, base_right) = if is_pitch_black {
+        (8.0_f32, 14.0_f32, 9.0_f32)
     } else if sat < 0.14 {
-        (16u8, 22u8, 14u8)
+        (16.0_f32, 22.0_f32, 14.0_f32)
     } else {
-        (30u8, 44u8, 26u8)
+        (30.0_f32, 44.0_f32, 26.0_f32)
     };
+    let amp = if is_pitch_black { 0.45 } else { 1.0 };
+    let top_a = (base_top + (boost * 14.0 + heat * 10.0) * amp)
+        .min(82.0)
+        .round() as u8;
+    let left_a = (base_left + (boost * 24.0 + heat * 14.0) * amp)
+        .min(115.0)
+        .round() as u8;
+    let right_a = (base_right + (boost * 16.0 + heat * 20.0) * amp)
+        .min(96.0)
+        .round() as u8;
 
     // Gentle top-down tint veil
     paint_vertical_gradient(
@@ -1034,8 +1151,8 @@ pub fn paint_canvas_ambient_wash(painter: &Painter, canvas_rect: Rect, palette: 
             canvas_rect.min.x + canvas_rect.width() * 0.22,
             canvas_rect.min.y + 36.0,
         ),
-        canvas_rect.width() * 0.46,
-        wash_h * 0.92,
+        canvas_rect.width() * (0.46 + boost * 0.05),
+        wash_h * (0.92 + boost * 0.08),
         palette.primary_alpha(left_a),
         Color32::TRANSPARENT,
     );
@@ -1048,8 +1165,8 @@ pub fn paint_canvas_ambient_wash(painter: &Painter, canvas_rect: Rect, palette: 
             canvas_rect.min.x + canvas_rect.width() * 0.78,
             canvas_rect.min.y + 24.0,
         ),
-        canvas_rect.width() * 0.36,
-        wash_h * 0.78,
+        canvas_rect.width() * (0.36 + heat * 0.07),
+        wash_h * (0.78 + heat * 0.09),
         palette.secondary_alpha(right_a),
         Color32::TRANSPARENT,
     );
@@ -1590,6 +1707,10 @@ mod tests {
             ui_scale: 1.25,
             close_to_tray: false,
             animations_enabled: false,
+            music_reactive_enabled: true,
+            music_reactive_level: ReactiveLevel::Vivid,
+            output_device: Some("sink-headset".to_owned()),
+            explore_country: Some("PL".to_owned()),
             auto_check_updates: false,
             launch_at_login: true,
             autoplay_radio: false,
@@ -1625,6 +1746,10 @@ mod tests {
         assert!((parsed.ui_scale - 1.0).abs() < 1e-6);
         assert!(parsed.close_to_tray);
         assert!(parsed.animations_enabled);
+        assert!(!parsed.music_reactive_enabled);
+        assert_eq!(parsed.music_reactive_level, ReactiveLevel::Dynamic);
+        assert_eq!(parsed.output_device, None);
+        assert_eq!(parsed.explore_country, None);
         assert!(parsed.auto_check_updates);
         assert!(!parsed.launch_at_login);
         assert!(parsed.autoplay_radio);

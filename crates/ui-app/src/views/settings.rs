@@ -9,7 +9,7 @@ use crate::anim;
 use crate::app::{UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::install::DesktopIntegrationStatus;
-use crate::theme::{self, AlbumPalette, ThemeStyle};
+use crate::theme::{self, AlbumPalette, ReactiveLevel, ThemeStyle};
 use crate::updater;
 use crate::views;
 
@@ -164,6 +164,39 @@ fn render_appearance_card(
                     }
                 },
             );
+
+            row_divider(ui, palette);
+
+            let reactive_enabled = app.settings.music_reactive_enabled;
+            setting_row(
+                ui,
+                "Music-reactive animations",
+                "Real-time audio-driven EQ, glow, and peak/drop ripples (independent; pauses when unfocused)",
+                56.0,
+                |ui| {
+                    if studio_toggle(ui, palette, "toggle_music_reactive", reactive_enabled) {
+                        actions.push(UiAction::SetMusicReactiveEnabled(!reactive_enabled));
+                    }
+                },
+            );
+
+            if reactive_enabled {
+                ui.add_space(10.0);
+                let current_level = app.settings.music_reactive_level;
+                setting_row(
+                    ui,
+                    "Animation intensity",
+                    current_level.description(),
+                    224.0,
+                    |ui| {
+                        if let Some(next_lvl) =
+                            reactive_level_segmented_control(ui, palette, current_level)
+                        {
+                            actions.push(UiAction::SetMusicReactiveLevel(next_lvl));
+                        }
+                    },
+                );
+            }
         },
     );
 }
@@ -543,7 +576,7 @@ fn render_window_system_card(
             setting_row(
                 ui,
                 "Minimize to tray on close",
-                "Closing the window keeps Resona running in the system tray / hidden icons",
+                "Closing the window hides Resona and shows a tray icon only until reopened",
                 56.0,
                 |ui| {
                     if studio_toggle(ui, palette, "toggle_close_to_tray", close_to_tray) {
@@ -682,6 +715,91 @@ fn render_playback_audio_card(
                     if let Some(next_q) = quality_segmented_control(ui, palette, current_quality) {
                         actions.push(UiAction::SetAudioQuality(next_q));
                     }
+                },
+            );
+
+            row_divider(ui, palette);
+
+            let active_out_label = app.active_output_device_label();
+            let active_out_id = app.snapshot.output_device_id.clone();
+            setting_row(
+                ui,
+                "Audio output device",
+                "Routes only Resona; remembered across restarts with automatic fallback to System Default",
+                250.0,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if icons::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        28.0,
+                        14.0,
+                        theme::TEXT_SECONDARY,
+                        palette.primary_hover,
+                        Some(palette.bg_canvas),
+                        "Refresh audio output devices",
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::RefreshOutputDevices);
+                    }
+                    egui::ComboBox::from_id_salt("settings_output_device_combo")
+                        .width(204.0)
+                        .selected_text(&active_out_label)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(active_out_id.is_none(), "System Default")
+                                .clicked()
+                            {
+                                actions.push(UiAction::SelectOutputDevice(None));
+                            }
+                            for dev in &app.output_devices {
+                                let selected = active_out_id.as_deref() == Some(dev.id.as_str());
+                                let label = if dev.is_default {
+                                    format!("{} (OS default)", dev.name)
+                                } else {
+                                    dev.name.clone()
+                                };
+                                if ui.selectable_label(selected, label).clicked() {
+                                    actions.push(UiAction::SelectOutputDevice(Some(dev.id.clone())));
+                                }
+                            }
+                        });
+                },
+            );
+
+            row_divider(ui, palette);
+
+            let current_country = app.settings.explore_country.clone();
+            let country_label = theme::explore_country_label(current_country.as_deref());
+            setting_row(
+                ui,
+                "Explore region",
+                "Auto uses your YouTube Music IP/account region; override to browse another country",
+                224.0,
+                |ui| {
+                    egui::ComboBox::from_id_salt("settings_explore_country_combo")
+                        .width(204.0)
+                        .selected_text(&country_label)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(current_country.is_none(), "Auto (YouTube Music)")
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetExploreCountry(None));
+                            }
+                            for &(code, name) in theme::EXPLORE_COUNTRIES {
+                                let selected = current_country
+                                    .as_deref()
+                                    .is_some_and(|c| c.eq_ignore_ascii_case(code));
+                                if ui
+                                    .selectable_label(selected, format!("{name} ({code})"))
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::SetExploreCountry(Some(code.to_owned())));
+                                }
+                            }
+                        });
                 },
             );
 
@@ -1344,6 +1462,88 @@ fn studio_toggle(
 }
 
 /// Obsidian segmented pill selector for `AudioQuality` (fixed height & strict left-to-right order).
+fn reactive_level_segmented_control(
+    ui: &mut Ui,
+    palette: &AlbumPalette,
+    current: ReactiveLevel,
+) -> Option<ReactiveLevel> {
+    let mut selected_next = None;
+    let seg_w = 66.0;
+    let seg_h = 26.0;
+    let pad = 3.0;
+    let gap = 3.0;
+    let count = ReactiveLevel::ALL.len() as f32;
+    let total_w = pad * 2.0 + seg_w * count + gap * (count - 1.0);
+    let total_h = pad * 2.0 + seg_h;
+
+    let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+    if ui.is_rect_visible(rail_rect) {
+        ui.painter().rect(
+            rail_rect,
+            CornerRadius::same(9),
+            palette.bg_canvas,
+            Stroke::new(1.0_f32, palette.border_subtle),
+            StrokeKind::Inside,
+        );
+    }
+
+    for (idx, &lvl) in ReactiveLevel::ALL.iter().enumerate() {
+        let x = rail_rect.min.x + pad + idx as f32 * (seg_w + gap);
+        let seg_rect = Rect::from_min_size(pos2(x, rail_rect.min.y + pad), vec2(seg_w, seg_h));
+        let resp = ui
+            .interact(seg_rect, ui.id().with(("reactive_lvl_seg", idx)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(lvl.description());
+
+        let active = current == lvl;
+        if ui.is_rect_visible(seg_rect) {
+            let hover_t = anim::hover_t(ui.ctx(), resp.id.with("rseg_h"), resp.hovered());
+            let active_t = anim::active_t(ui.ctx(), resp.id.with("rseg_a"), active);
+
+            if hover_t > 0.01 && active_t < 0.99 {
+                ui.painter().rect_filled(
+                    seg_rect,
+                    CornerRadius::same(7),
+                    theme::with_alpha(
+                        palette.bg_hover,
+                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
+                    ),
+                );
+            }
+            if active_t > 0.01 {
+                ui.painter().rect(
+                    seg_rect,
+                    CornerRadius::same(7),
+                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                    Stroke::new(
+                        1.0_f32,
+                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
+                    ),
+                    StrokeKind::Inside,
+                );
+            }
+            let fg = theme::lerp_rgba(
+                theme::TEXT_SECONDARY,
+                theme::TEXT_PRIMARY,
+                active_t.max(hover_t),
+            );
+            ui.painter().text(
+                seg_rect.center(),
+                Align2::CENTER_CENTER,
+                lvl.display_name(),
+                FontId::proportional(11.8),
+                fg,
+            );
+        }
+
+        if resp.clicked() && !active {
+            selected_next = Some(lvl);
+        }
+    }
+
+    selected_next
+}
+
 fn quality_segmented_control(
     ui: &mut Ui,
     palette: &AlbumPalette,

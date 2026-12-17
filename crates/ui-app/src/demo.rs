@@ -1,19 +1,22 @@
 use std::collections::HashMap;
 
 use ytm_core::{
-    AccountInfo, ArtistDetail, ArtistRef, ArtistSummary, HomeFeed, HomeItem, HomeSection,
-    LikeStatus, LyricLine, Lyrics, LyricsSource, PlaybackSnapshot, PlaybackStatus, PlaylistDetail,
-    PlaylistSummary, RepeatMode, SearchResults, Track,
+    AccountInfo, ArtistDetail, ArtistRef, ArtistSummary, ExploreFeed, ExploreSection,
+    ExploreSectionKind, HomeFeed, HomeItem, HomeSection, LikeStatus, LyricLine, Lyrics,
+    LyricsSource, MoodCategory, PlaybackSnapshot, PlaybackStatus, PlaylistDetail, PlaylistSummary,
+    RepeatMode, SearchResults, Track,
 };
 
 /// Explicit CLI-only demo screen selector for deterministic verifier screenshots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DemoView {
     Home,
+    Explore,
     Liked,
     Playlists,
     Search,
     Karaoke,
+    Artwork,
     Artist,
     Auth,
     Style,
@@ -24,10 +27,12 @@ impl DemoView {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "home" | "discover" => Some(Self::Home),
+            "explore" => Some(Self::Explore),
             "liked" | "liked-songs" => Some(Self::Liked),
             "playlists" | "playlist" => Some(Self::Playlists),
             "search" => Some(Self::Search),
             "karaoke" | "lyrics" => Some(Self::Karaoke),
+            "artwork" | "cover" => Some(Self::Artwork),
             "artist" => Some(Self::Artist),
             "auth" | "login" | "signin" => Some(Self::Auth),
             "style" | "theme" | "styles" => Some(Self::Style),
@@ -89,7 +94,7 @@ impl DemoCover {
 pub struct DemoSeed {
     pub account: AccountInfo,
     pub home_feed: HomeFeed,
-    pub explore_feed: HomeFeed,
+    pub explore_feed: ExploreFeed,
     pub liked_songs: PlaylistDetail,
     pub playlists: Vec<PlaylistSummary>,
     pub search_results: SearchResults,
@@ -564,19 +569,45 @@ pub fn build_demo_seed() -> DemoSeed {
         continuation: None,
     };
 
-    let explore_feed = HomeFeed {
+    let mood_cat = |title: &str, is_genre: bool, argb: u32| MoodCategory {
+        title: title.to_owned(),
+        browse_id: "FEmusic_moods_and_genres_category".to_owned(),
+        params: format!("demo_{title}"),
+        is_genre,
+        accent_argb: Some(argb),
+    };
+    let explore_feed = ExploreFeed {
+        spotlight: Some(HomeItem::Playlist(pl4.clone())),
+        spotlight_label: Some("Featured in Synthwave".to_owned()),
+        active_mood: None,
+        moods: vec![
+            mood_cat("Synthwave", true, 0xFFEC38A8),
+            mood_cat("Jazz", true, 0xFFF29E26),
+            mood_cat("Indie", true, 0xFF18D69A),
+            mood_cat("Electronic", true, 0xFF386CFC),
+            mood_cat("Chill", false, 0xFF12C4C4),
+            mood_cat("Focus", false, 0xFF924AF8),
+            mood_cat("Late Night", false, 0xFFF8365C),
+            mood_cat("Ambient", true, 0xFF70F2EC),
+        ],
         sections: vec![
-            HomeSection {
-                title: "New Studio Releases".to_owned(),
+            ExploreSection {
+                title: "Fresh Picks for Right Now".to_owned(),
+                subtitle: Some("Mostly new genres & releases, with a touch of your taste".to_owned()),
+                kind: ExploreSectionKind::TrackGrid,
                 items: vec![
                     HomeItem::Track(t8.clone()),
                     HomeItem::Track(t7.clone()),
                     HomeItem::Track(t5.clone()),
                     HomeItem::Track(t6.clone()),
+                    HomeItem::Track(t3.clone()),
+                    HomeItem::Track(t4.clone()),
                 ],
             },
-            HomeSection {
-                title: "Moods & Genres".to_owned(),
+            ExploreSection {
+                title: "Synthwave · Neon Horizons".to_owned(),
+                subtitle: None,
+                kind: ExploreSectionKind::Shelf,
                 items: vec![
                     HomeItem::Playlist(pl4.clone()),
                     HomeItem::Playlist(pl6.clone()),
@@ -584,8 +615,20 @@ pub fn build_demo_seed() -> DemoSeed {
                     HomeItem::Playlist(pl2.clone()),
                 ],
             },
+            ExploreSection {
+                title: "New Albums & Singles".to_owned(),
+                subtitle: Some("Fresh releases shuffled for your region".to_owned()),
+                kind: ExploreSectionKind::Shelf,
+                items: vec![
+                    HomeItem::Track(t2.clone()),
+                    HomeItem::Track(t6.clone()),
+                    HomeItem::Track(t7.clone()),
+                    HomeItem::Track(t8.clone()),
+                ],
+            },
         ],
-        continuation: None,
+        rolled_genres: vec!["Synthwave".to_owned(), "Jazz".to_owned(), "Chill".to_owned()],
+        surfaced_ids: Vec::new(),
     };
 
     let liked_tracks = vec![
@@ -641,6 +684,7 @@ pub fn build_demo_seed() -> DemoSeed {
         queue,
         queue_index: Some(0),
         buffered_bytes: 3_145_728,
+        output_device_id: None,
     };
 
     let lyrics = Lyrics::Synced {

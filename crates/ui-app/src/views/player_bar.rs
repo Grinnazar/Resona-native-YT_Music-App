@@ -38,10 +38,10 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             let content_rect = ui.available_rect_before_wrap().shrink2(vec2(18.0, 2.0));
             let total_w = content_rect.width().max(300.0);
             let center_min = 224.0;
-            let min_left = if total_w < 680.0 { 176.0 } else { 210.0 };
-            let min_right = if total_w < 680.0 { 182.0 } else { 215.0 };
-            let mut left_w = (total_w * 0.33).clamp(min_left, 380.0);
-            let mut right_w = (total_w * 0.28).clamp(min_right, 330.0);
+            let min_left = if total_w < 680.0 { 170.0 } else { 206.0 };
+            let min_right = if total_w < 680.0 { 208.0 } else { 248.0 };
+            let mut left_w = (total_w * 0.32).clamp(min_left, 370.0);
+            let mut right_w = (total_w * 0.30).clamp(min_right, 355.0);
             let max_sides = (total_w - center_min).max(160.0);
             if left_w + right_w > max_sides {
                 let scale = max_sides / (left_w + right_w);
@@ -153,7 +153,8 @@ fn render_scrub_bar(
 
         // Paint playhead dot, expanding hover/drag thumb, and fading timestamp preview on
         // Foreground layer so they are never clipped by the bottom panel's top edge.
-        if dur_ms > 0 {
+        // Skip while the full-screen artwork overlay covers the window.
+        if dur_ms > 0 && !app.show_artwork_overlay {
             let overlay = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("player_bar_scrub_overlay"),
@@ -278,18 +279,30 @@ fn render_left_track_cluster(
     let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
 
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        // Clickable 50x50 album artwork toggles Karaoke!
+        // Clickable 50x50 album artwork opens the immersive full-screen artwork overlay
+        // (Karaoke Lyrics remains accessible via the mic button and `L` shortcut).
         let (art_rect, art_resp) = ui.allocate_exact_size(Vec2::splat(50.0), Sense::click());
         let art_resp = art_resp
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Toggle Karaoke Lyrics");
+            .on_hover_text("View artwork full screen");
 
-        // Restrained ~4.2s breathing accent halo/border while playing & focused (still when paused/unfocused)
+        // Restrained breathing (or real audio-reactive) accent halo/border while playing & focused
         let breath = anim::playing_breath(ui.ctx(), art_resp.id.with("art_breath"), is_playing);
+        let reactive = anim::reactive_frame(ui.ctx());
         let art_hover_t = anim::hover_t(ui.ctx(), art_resp.id.with("art_h"), art_resp.hovered());
-        let halo_alpha = (22.0 + breath * 26.0 + art_hover_t * 18.0).round() as u8;
+        let halo_alpha = (22.0 + breath * 30.0 + art_hover_t * 18.0).min(150.0).round() as u8;
+        if reactive.active {
+            anim::paint_drop_ripples(
+                ui.painter(),
+                art_rect.center(),
+                26.0,
+                18.0,
+                palette,
+                &reactive,
+            );
+        }
         ui.painter().rect_filled(
-            art_rect.expand(1.5 + breath * 0.8),
+            art_rect.expand(1.5 + breath * 1.1),
             CornerRadius::same(10),
             palette.primary_alpha(halo_alpha),
         );
@@ -300,7 +313,7 @@ fn render_left_track_cluster(
             CornerRadius::same(8),
             &track.video_id,
         );
-        let border_alpha = (38.0 + breath * 76.0 + art_hover_t * 50.0).min(180.0).round() as u8;
+        let border_alpha = (38.0 + breath * 78.0 + art_hover_t * 50.0).min(210.0).round() as u8;
         ui.painter().rect_stroke(
             art_rect,
             CornerRadius::same(8),
@@ -316,17 +329,17 @@ fn render_left_track_cluster(
             );
             let ir = Rect::from_center_size(
                 art_rect.center(),
-                Vec2::splat(18.0 + art_hover_t * 2.0),
+                Vec2::splat(16.0 + art_hover_t * 2.0),
             );
             icons::paint_icon(
                 ui.painter(),
                 ir,
-                Icon::Microphone,
+                Icon::Expand,
                 Color32::from_white_alpha((art_hover_t * 255.0).round() as u8),
             );
         }
         if art_resp.clicked() {
-            actions.push(UiAction::ToggleKaraokePanel);
+            actions.push(UiAction::OpenArtworkOverlay);
         }
 
         ui.add_space(10.0);
@@ -560,13 +573,13 @@ fn render_center_transport(
 }
 
 fn render_right_tools(
-    app: &YtMusicApp,
+    app: &mut YtMusicApp,
     ui: &mut Ui,
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 7.0;
 
         // Custom interactive volume slider with expanding thumb & live `%` tooltip
         let vol = if app.snapshot.muted {
@@ -589,8 +602,8 @@ fn render_right_tools(
         if icons::icon_button(
             ui,
             vol_icon,
-            30.0,
-            16.0,
+            28.0,
+            15.5,
             theme::TEXT_SECONDARY,
             theme::TEXT_PRIMARY,
             None,
@@ -599,6 +612,28 @@ fn render_right_tools(
         .clicked()
         {
             actions.push(UiAction::ToggleMute);
+        }
+
+        // Audio output device picker button (routes only Resona)
+        let out_open = app.show_output_picker;
+        let out_custom = app.snapshot.output_device_id.is_some();
+        let out_t = anim::toggle_t(ui.ctx(), ui.id().with("pb_out_t"), out_open || out_custom);
+        let out_bg = (out_t > 0.01)
+            .then(|| theme::with_alpha(palette.primary_soft, (out_t * 255.0).round() as u8));
+        let out_tip = format!("Audio output: {}", app.active_output_device_label());
+        let out_resp = icons::icon_button(
+            ui,
+            Icon::AudioOutput,
+            30.0,
+            15.5,
+            theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, out_t),
+            theme::TEXT_PRIMARY,
+            out_bg,
+            &out_tip,
+        );
+        app.output_button_rect = Some(out_resp.rect);
+        if out_resp.clicked() {
+            actions.push(UiAction::ToggleOutputPicker);
         }
 
         // Queue drawer toggle
@@ -644,8 +679,8 @@ fn render_right_tools(
 }
 
 fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Option<f32> {
-    // Leaves room for Mute (30) + Queue (32) + Karaoke (32) + 3×8px spacing = 118px.
-    let slider_w = (ui.available_width() - 118.0).clamp(64.0, 96.0);
+    // Leaves room for Mute (28) + Output (30) + Queue (32) + Karaoke (32) + 4×7px spacing = 150px.
+    let slider_w = (ui.available_width() - 150.0).clamp(54.0, 96.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(slider_w, 24.0), Sense::click_and_drag());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 

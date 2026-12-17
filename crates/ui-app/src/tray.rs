@@ -238,6 +238,7 @@ pub fn rgba_to_argb_network_order(rgba: &[u8]) -> Vec<u8> {
 pub enum TrayCommand {
     ShowWindow,
     HideWindow,
+    #[allow(dead_code)]
     ToggleWindow,
     TogglePlayPause,
     NextTrack,
@@ -352,6 +353,7 @@ struct TrayShared {
     window_minimized: Arc<AtomicBool>,
     explicit_quit: Arc<AtomicBool>,
     tray_available: Arc<AtomicBool>,
+    icon_visible: Arc<AtomicBool>,
     shutdown_requested: Arc<AtomicBool>,
     last_hide_instant: Arc<Mutex<Option<Instant>>>,
     last_state: Arc<Mutex<TrayViewState>>,
@@ -461,7 +463,7 @@ enum TrayBackend {
     #[cfg(target_os = "windows")]
     Windows {
         thread_id: u32,
-        pending_state: Arc<Mutex<Option<TrayViewState>>>,
+        queue: Arc<Mutex<std::collections::VecDeque<windows::WinTrayCmd>>>,
         shutdown_flag: Arc<AtomicBool>,
         shutdown_done: Arc<(Mutex<bool>, std::sync::Condvar)>,
     },
@@ -500,6 +502,7 @@ impl TrayController {
                 window_minimized,
                 explicit_quit,
                 tray_available: Arc::new(AtomicBool::new(false)),
+                icon_visible: Arc::new(AtomicBool::new(false)),
                 shutdown_requested: Arc::new(AtomicBool::new(false)),
                 last_hide_instant: Arc::new(Mutex::new(None)),
                 last_state: Arc::new(Mutex::new(initial_state)),
@@ -545,6 +548,7 @@ impl TrayController {
             window_minimized,
             explicit_quit,
             tray_available: Arc::new(AtomicBool::new(false)),
+            icon_visible: Arc::new(AtomicBool::new(false)),
             shutdown_requested: Arc::new(AtomicBool::new(false)),
             last_hide_instant: Arc::new(Mutex::new(None)),
             last_state: Arc::new(Mutex::new(initial_state.clone())),
@@ -552,12 +556,15 @@ impl TrayController {
         };
 
         #[cfg(target_os = "linux")]
-        let backend = linux::spawn(rt_handle, shared.clone(), initial_state);
+        let backend = {
+            let _ = initial_state;
+            linux::spawn(rt_handle, shared.clone())
+        };
 
         #[cfg(target_os = "windows")]
         let backend = {
-            let _ = rt_handle;
-            windows::spawn(shared.clone(), initial_state)
+            let _ = (rt_handle, initial_state);
+            windows::spawn(shared.clone())
         };
 
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -572,9 +579,16 @@ impl TrayController {
         Self { shared, backend }
     }
 
-    /// Returns true if a live OS tray icon is registered and able to restore the window.
+    /// Returns true if a live OS tray backend is available (able to show an icon on hide).
+    #[allow(dead_code)]
     pub fn is_available(&self) -> bool {
         self.shared.tray_available.load(Ordering::SeqCst)
+    }
+
+    /// Returns true if the system tray icon is currently shown/registered with the OS.
+    #[allow(dead_code)]
+    pub fn is_icon_visible(&self) -> bool {
+        self.shared.icon_visible.load(Ordering::SeqCst)
     }
 
     /// Accesses the platform-aware `WindowWakeTarget`.
@@ -582,28 +596,114 @@ impl TrayController {
         &self.shared.wake
     }
 
+    /// On-demand activation called when intercepting a window close (`X`).
+    ///
+    /// Registers/shows the OS tray icon with the latest playback state and waits briefly for
+    /// confirmation. Returns `true` only if the icon is actually live (marking the window hidden);
+    /// returns `false` if disabled or if no tray host (e.g. Linux `StatusNotifierWatcher`) exists,
+    /// so the caller can safely allow the application to close normally instead of stranding it.
+    pub fn try_activate_for_hide(&self, snapshot: &PlaybackSnapshot) -> bool {
+        if self.shared.shutdown_requested.load(Ordering::SeqCst)
+            || matches!(self.backend, TrayBackend::Disabled)
+        {
+            return false;
+        }
+        let state = TrayViewState::from_snapshot(snapshot, true);
+        {
+            let mut guard = self
+                .shared
+                .last_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = state.clone();
+        }
+
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let sent = match &self.backend {
+            TrayBackend::Disabled => false,
+            #[cfg(target_os = "linux")]
+            TrayBackend::Linux { tx } => tx
+                .send(linux::LinuxTrayMsg::ShowIcon {
+                    state,
+                    reply: reply_tx,
+                })
+                .is_ok(),
+            #[cfg(target_os = "windows")]
+            TrayBackend::Windows {
+                thread_id, queue, ..
+            } => {
+                queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(windows::WinTrayCmd::ShowIcon {
+                        state,
+                        reply: reply_tx,
+                    });
+                windows::wake_tray_thread(*thread_id);
+                true
+            }
+        };
+        if !sent {
+            return false;
+        }
+
+        let activated = reply_rx
+            .recv_timeout(Duration::from_millis(900))
+            .unwrap_or(false);
+        if activated {
+            self.shared.icon_visible.store(true, Ordering::SeqCst);
+            self.shared.window_hidden.store(true, Ordering::SeqCst);
+            self.shared.record_hidden(true);
+        }
+        activated
+    }
+
+    /// Removes/unregisters the OS tray icon if currently visible (safe to call repeatedly).
+    pub fn hide_icon(&self) {
+        self.shared.icon_visible.store(false, Ordering::SeqCst);
+        match &self.backend {
+            TrayBackend::Disabled => {}
+            #[cfg(target_os = "linux")]
+            TrayBackend::Linux { tx } => {
+                let _ = tx.send(linux::LinuxTrayMsg::HideIcon);
+            }
+            #[cfg(target_os = "windows")]
+            TrayBackend::Windows {
+                thread_id, queue, ..
+            } => {
+                queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(windows::WinTrayCmd::HideIcon);
+                windows::wake_tray_thread(*thread_id);
+            }
+        }
+    }
+
     /// Restores, unminimizes, and focuses the main window from any thread (used by the
     /// single-instance activation listener), immediately clearing `window_hidden`/`window_minimized`
-    /// and refreshing the tray menu label even when `eframe::App::update()` is paused.
+    /// and removing the on-demand tray icon.
     pub fn show_and_focus_window(&self) {
-        if let Some(next) = dispatch_tray_command(TrayCommand::ShowWindow, &self.shared) {
-            self.push_state_to_backend(next);
-        }
+        let _ = dispatch_tray_command(TrayCommand::ShowWindow, &self.shared);
+        self.hide_icon();
     }
 
     /// Marks the window as hidden to tray and stamps the hide timestamp so UI reconciliation
     /// ignores transient frames before the OS finishes hiding the window.
+    #[allow(dead_code)]
     pub fn mark_window_hidden(&self, snapshot: &PlaybackSnapshot) {
         self.shared.window_hidden.store(true, Ordering::SeqCst);
         self.shared.record_hidden(true);
         self.sync_from_snapshot(snapshot);
     }
 
-    /// Clears the hidden flag (e.g. when the user restores the window via dock/taskbar/Alt+Tab).
+    /// Clears the hidden flag (e.g. when the user restores the window via dock/taskbar/Alt+Tab)
+    /// and tears down the on-demand tray icon.
     pub fn mark_window_shown(&self, snapshot: &PlaybackSnapshot) {
         self.shared.window_hidden.store(false, Ordering::SeqCst);
         self.shared.record_hidden(false);
         self.sync_from_snapshot(snapshot);
+        self.hide_icon();
     }
 
     /// Returns how long ago the window was hidden via close-to-tray or the tray menu, if hidden.
@@ -615,14 +715,10 @@ impl TrayController {
             .map(|t| t.elapsed())
     }
 
-    /// Updates tray menu labels and tooltip from `snapshot` and current window visibility.
-    ///
-    /// Deduplicated: no OS / D-Bus calls are issued unless a visible tray field changed
-    /// (so 4 Hz `position_ms` ticks incur zero tray overhead).
+    /// Updates cached tray metadata from `snapshot` and pushes to the OS only when the on-demand
+    /// tray icon is currently visible and a visible field changed (zero overhead while open or on
+    /// 4 Hz `position_ms` ticks).
     pub fn sync_from_snapshot(&self, snapshot: &PlaybackSnapshot) {
-        if matches!(self.backend, TrayBackend::Disabled) {
-            return;
-        }
         let away = self.shared.is_window_away();
         let next = TrayViewState::from_snapshot(snapshot, away);
         {
@@ -636,6 +732,11 @@ impl TrayController {
             }
             *guard = next.clone();
         }
+        if matches!(self.backend, TrayBackend::Disabled)
+            || !self.shared.icon_visible.load(Ordering::Acquire)
+        {
+            return;
+        }
         self.push_state_to_backend(next);
     }
 
@@ -648,11 +749,12 @@ impl TrayController {
             }
             #[cfg(target_os = "windows")]
             TrayBackend::Windows {
-                thread_id,
-                pending_state,
-                ..
+                thread_id, queue, ..
             } => {
-                *pending_state.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+                queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(windows::WinTrayCmd::Sync(state));
                 windows::wake_tray_thread(*thread_id);
             }
         }
@@ -664,6 +766,7 @@ impl TrayController {
             return;
         }
         self.shared.tray_available.store(false, Ordering::SeqCst);
+        self.shared.icon_visible.store(false, Ordering::SeqCst);
         match &self.backend {
             TrayBackend::Disabled => {}
             #[cfg(target_os = "linux")]
@@ -673,11 +776,15 @@ impl TrayController {
             #[cfg(target_os = "windows")]
             TrayBackend::Windows {
                 thread_id,
+                queue,
                 shutdown_flag,
                 shutdown_done,
-                ..
             } => {
                 shutdown_flag.store(true, Ordering::SeqCst);
+                queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(windows::WinTrayCmd::Shutdown);
                 windows::wake_tray_thread(*thread_id);
                 // Wait briefly for Shell_NotifyIconW(NIM_DELETE) on the owning thread so
                 // eframe's `process::exit(0)` does not leave a stale ghost tray icon behind.
@@ -703,7 +810,13 @@ mod linux {
     use tokio::sync::mpsc;
 
     pub(super) enum LinuxTrayMsg {
+        ShowIcon {
+            state: TrayViewState,
+            reply: std::sync::mpsc::SyncSender<bool>,
+        },
+        HideIcon,
         Sync(TrayViewState),
+        WatcherDropped,
         Shutdown,
     }
 
@@ -711,6 +824,7 @@ mod linux {
         shared: TrayShared,
         state: TrayViewState,
         icons: Vec<ksni::Icon>,
+        tx: mpsc::UnboundedSender<LinuxTrayMsg>,
     }
 
     impl Tray for ResonaKsniTray {
@@ -746,18 +860,23 @@ mod linux {
             if let Some(next) = dispatch_tray_command(TrayCommand::ShowWindow, &self.shared) {
                 self.state = next;
             }
+            // Tear down the tray icon right after this D-Bus callback returns.
+            self.shared.icon_visible.store(false, Ordering::SeqCst);
+            let _ = self.tx.send(LinuxTrayMsg::HideIcon);
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
             vec![
                 StandardItem {
-                    label: escape_ksni_mnemonic(self.state.show_hide_label),
+                    label: "Show Resona".to_owned(),
                     activate: Box::new(|this: &mut Self| {
                         if let Some(next) =
-                            dispatch_tray_command(TrayCommand::ToggleWindow, &this.shared)
+                            dispatch_tray_command(TrayCommand::ShowWindow, &this.shared)
                         {
                             this.state = next;
                         }
+                        this.shared.icon_visible.store(false, Ordering::SeqCst);
+                        let _ = this.tx.send(LinuxTrayMsg::HideIcon);
                     }),
                     ..Default::default()
                 }
@@ -811,88 +930,97 @@ mod linux {
         }
 
         fn watcher_offline(&self, reason: OfflineReason) -> bool {
-            self.shared.tray_available.store(false, Ordering::SeqCst);
-            tracing::info!(
+            self.shared.icon_visible.store(false, Ordering::SeqCst);
+            tracing::warn!(
                 ?reason,
-                "Linux StatusNotifierWatcher unavailable; close-to-tray disabled until a tray host appears"
+                "Linux StatusNotifierWatcher went offline while tray icon was active"
             );
-            // Keep service alive so if a tray extension/panel starts later it registers automatically.
-            true
+            // If the window is currently hidden, restore it so the user is never stranded.
+            if self.shared.window_hidden.load(Ordering::SeqCst) {
+                let _ = dispatch_tray_command(TrayCommand::ShowWindow, &self.shared);
+            }
+            let _ = self.tx.send(LinuxTrayMsg::WatcherDropped);
+            false
         }
     }
 
-    pub(super) fn spawn(
-        rt_handle: &Handle,
-        shared: TrayShared,
-        initial_state: TrayViewState,
-    ) -> TrayBackend {
+    pub(super) fn spawn(rt_handle: &Handle, shared: TrayShared) -> TrayBackend {
         if !has_linux_session_dbus() {
             tracing::info!("D-Bus session bus unavailable; Linux system tray disabled");
             return TrayBackend::Disabled;
         }
 
         let (tx, mut rx) = mpsc::unbounded_channel::<LinuxTrayMsg>();
-        let icons = build_ksni_icons();
+        let supervisor_tx = tx.clone();
+        shared.tray_available.store(true, Ordering::SeqCst);
 
         rt_handle.spawn(async move {
-            // Assume watcher is online until `watcher_offline()` or a D-Bus error says otherwise.
-            // `ksni` invokes `watcher_offline()` synchronously during `spawn()` if no watcher exists.
-            shared.tray_available.store(true, Ordering::SeqCst);
-
-            let tray = ResonaKsniTray {
-                shared: shared.clone(),
-                state: initial_state,
-                icons,
-            };
-
-            let spawn_res = tokio::time::timeout(
-                Duration::from_secs(5),
-                tray.assume_sni_available(true)
-                    .disable_dbus_name(is_linux_sandboxed())
-                    .spawn(),
-            )
-            .await;
-
-            let handle = match spawn_res {
-                Ok(Ok(handle)) => {
-                    tracing::info!(
-                        available = shared.tray_available.load(Ordering::SeqCst),
-                        "Linux ksni system tray service initialized"
-                    );
-                    handle
-                }
-                Ok(Err(err)) => {
-                    shared.tray_available.store(false, Ordering::SeqCst);
-                    tracing::warn!(
-                        error = %err,
-                        "failed to initialize Linux system tray; continuing without tray"
-                    );
-                    return;
-                }
-                Err(_) => {
-                    shared.tray_available.store(false, Ordering::SeqCst);
-                    tracing::warn!(
-                        "timed out initializing Linux system tray over D-Bus; continuing without tray"
-                    );
-                    return;
-                }
-            };
-
-            // Reconcile any state update that arrived while D-Bus registration was completing.
-            let latest = shared
-                .last_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let _ = handle.update(move |t| t.state = latest).await;
+            let mut active_handle: Option<ksni::Handle<ResonaKsniTray>> = None;
+            let mut cached_icons: Option<Vec<ksni::Icon>> = None;
 
             while let Some(msg) = rx.recv().await {
                 match msg {
+                    LinuxTrayMsg::ShowIcon { state, reply } => {
+                        if let Some(ref handle) = active_handle {
+                            let _ = handle.update(move |t| t.state = state).await;
+                            let _ = reply.send(true);
+                            continue;
+                        }
+                        let icons = cached_icons.get_or_insert_with(build_ksni_icons).clone();
+                        let tray = ResonaKsniTray {
+                            shared: shared.clone(),
+                            state,
+                            icons,
+                            tx: supervisor_tx.clone(),
+                        };
+                        let spawn_res = tokio::time::timeout(
+                            Duration::from_millis(800),
+                            tray.assume_sni_available(false)
+                                .disable_dbus_name(is_linux_sandboxed())
+                                .spawn(),
+                        )
+                        .await;
+
+                        match spawn_res {
+                            Ok(Ok(handle)) => {
+                                tracing::info!("registered on-demand Linux ksni tray icon");
+                                active_handle = Some(handle);
+                                shared.tray_available.store(true, Ordering::SeqCst);
+                                let _ = reply.send(true);
+                            }
+                            Ok(Err(err)) => {
+                                tracing::info!(
+                                    error = %err,
+                                    "no Linux StatusNotifierWatcher available on close; allowing normal exit"
+                                );
+                                shared.tray_available.store(false, Ordering::SeqCst);
+                                let _ = reply.send(false);
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    "timed out registering Linux tray icon; allowing normal exit"
+                                );
+                                let _ = reply.send(false);
+                            }
+                        }
+                    }
+                    LinuxTrayMsg::HideIcon | LinuxTrayMsg::WatcherDropped => {
+                        shared.icon_visible.store(false, Ordering::SeqCst);
+                        if let Some(handle) = active_handle.take() {
+                            handle.shutdown().await;
+                            tracing::info!("removed on-demand Linux ksni tray icon");
+                        }
+                    }
                     LinuxTrayMsg::Sync(next) => {
-                        let _ = handle.update(move |t| t.state = next).await;
+                        if let Some(ref handle) = active_handle {
+                            let _ = handle.update(move |t| t.state = next).await;
+                        }
                     }
                     LinuxTrayMsg::Shutdown => {
-                        handle.shutdown().await;
+                        shared.icon_visible.store(false, Ordering::SeqCst);
+                        if let Some(handle) = active_handle.take() {
+                            handle.shutdown().await;
+                        }
                         break;
                     }
                 }
@@ -942,9 +1070,12 @@ mod linux {
 #[cfg(target_os = "windows")]
 mod windows {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::mpsc as std_mpsc;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tray_icon::{
+        Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
@@ -960,20 +1091,36 @@ mod windows {
     const ID_PREV: &str = "resona.prev";
     const ID_QUIT: &str = "resona.quit";
 
+    pub(super) enum WinTrayCmd {
+        ShowIcon {
+            state: TrayViewState,
+            reply: std_mpsc::SyncSender<bool>,
+        },
+        HideIcon,
+        Sync(TrayViewState),
+        Shutdown,
+    }
+
+    struct WinTrayInstance {
+        tray: tray_icon::TrayIcon,
+        status_item: MenuItem,
+        play_pause_item: MenuItem,
+    }
+
     pub(super) fn wake_tray_thread(thread_id: u32) {
         unsafe {
             PostThreadMessageW(thread_id, WM_APP_TRAY_SYNC, 0, 0);
         }
     }
 
-    pub(super) fn spawn(shared: TrayShared, initial_state: TrayViewState) -> TrayBackend {
-        let pending_state: Arc<Mutex<Option<TrayViewState>>> = Arc::new(Mutex::new(None));
+    pub(super) fn spawn(shared: TrayShared) -> TrayBackend {
+        let queue: Arc<Mutex<VecDeque<WinTrayCmd>>> = Arc::new(Mutex::new(VecDeque::new()));
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let shutdown_done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<u32, String>>(1);
 
         let thread_shared = shared.clone();
-        let thread_pending = pending_state.clone();
+        let thread_queue = queue.clone();
         let thread_shutdown = shutdown_flag.clone();
         let thread_done = shutdown_done.clone();
 
@@ -982,8 +1129,7 @@ mod windows {
             .spawn(move || {
                 run_win_tray_thread(
                     thread_shared,
-                    initial_state,
-                    thread_pending,
+                    thread_queue,
                     thread_shutdown,
                     thread_done,
                     ready_tx,
@@ -998,53 +1144,31 @@ mod windows {
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(thread_id)) => {
                 shared.tray_available.store(true, Ordering::SeqCst);
-                tracing::info!("Windows system tray initialized");
+                tracing::info!("Windows on-demand system tray thread ready");
                 TrayBackend::Windows {
                     thread_id,
-                    pending_state,
+                    queue,
                     shutdown_flag,
                     shutdown_done,
                 }
             }
             Ok(Err(err)) => {
-                tracing::warn!(error = %err, "failed to initialize Windows system tray; continuing without tray");
+                tracing::warn!(error = %err, "failed to initialize Windows tray thread; continuing without tray");
                 TrayBackend::Disabled
             }
             Err(_) => {
-                tracing::warn!("timed out waiting for Windows system tray thread; continuing without tray");
+                tracing::warn!("timed out waiting for Windows tray thread; continuing without tray");
                 TrayBackend::Disabled
             }
         }
     }
 
-    fn run_win_tray_thread(
-        shared: TrayShared,
-        initial_state: TrayViewState,
-        pending_state: Arc<Mutex<Option<TrayViewState>>>,
-        shutdown_flag: Arc<AtomicBool>,
-        shutdown_done: Arc<(Mutex<bool>, std::sync::Condvar)>,
-        ready_tx: std_mpsc::SyncSender<Result<u32, String>>,
-    ) {
-        let thread_id = unsafe { GetCurrentThreadId() };
-
-        // Force Windows to materialize this thread's message queue before signaling ready_tx
-        // so subsequent PostThreadMessageW calls never race against queue creation.
-        let mut init_msg: MSG = unsafe { std::mem::zeroed() };
-        unsafe {
-            PeekMessageW(&mut init_msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
-        }
-
+    fn build_win_tray_instance(initial_state: &TrayViewState) -> Result<WinTrayInstance, String> {
         let (rgba, width, height) = decode_rgba_icon(TRAY_ICON_32_PNG);
-        let win_icon = match TrayIconImage::from_rgba(rgba, width, height) {
-            Ok(icon) => icon,
-            Err(err) => {
-                let _ = ready_tx.send(Err(format!("failed to create tray icon image: {err}")));
-                return;
-            }
-        };
+        let win_icon = TrayIconImage::from_rgba(rgba, width, height)
+            .map_err(|err| format!("failed to create tray icon image: {err}"))?;
 
-        let show_hide_item =
-            MenuItem::with_id(ID_SHOW_HIDE, initial_state.show_hide_label, true, None);
+        let show_item = MenuItem::with_id(ID_SHOW_HIDE, "Show Resona", true, None);
         let status_item = MenuItem::with_id(
             ID_STATUS,
             escape_win_mnemonic(&initial_state.status_label),
@@ -1059,8 +1183,8 @@ mod windows {
         let sep_top = PredefinedMenuItem::separator();
         let sep_bottom = PredefinedMenuItem::separator();
 
-        let menu = match Menu::with_items(&[
-            &show_hide_item,
+        let menu = Menu::with_items(&[
+            &show_item,
             &sep_top,
             &status_item,
             &play_pause_item,
@@ -1068,15 +1192,10 @@ mod windows {
             &prev_item,
             &sep_bottom,
             &quit_item,
-        ]) {
-            Ok(menu) => menu,
-            Err(err) => {
-                let _ = ready_tx.send(Err(format!("failed to build tray menu: {err}")));
-                return;
-            }
-        };
+        ])
+        .map_err(|err| format!("failed to build tray menu: {err}"))?;
 
-        let tray = match TrayIconBuilder::new()
+        let tray = TrayIconBuilder::new()
             .with_id("resona")
             .with_tooltip(&initial_state.tooltip)
             .with_icon(win_icon)
@@ -1084,21 +1203,39 @@ mod windows {
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(true)
             .build()
-        {
-            Ok(tray) => tray,
-            Err(err) => {
-                let _ = ready_tx.send(Err(format!("failed to create Windows tray icon: {err}")));
-                return;
-            }
-        };
+            .map_err(|err| format!("failed to create Windows tray icon: {err}"))?;
 
-        // Install immediate callbacks so clicks and menu selections fire directly inside WndProc
-        // even while the eframe window is hidden.
+        Ok(WinTrayInstance {
+            tray,
+            status_item,
+            play_pause_item,
+        })
+    }
+
+    fn run_win_tray_thread(
+        shared: TrayShared,
+        queue: Arc<Mutex<VecDeque<WinTrayCmd>>>,
+        shutdown_flag: Arc<AtomicBool>,
+        shutdown_done: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        ready_tx: std_mpsc::SyncSender<Result<u32, String>>,
+    ) {
+        let thread_id = unsafe { GetCurrentThreadId() };
+
+        // Force Windows to materialize this thread's message queue before signaling ready_tx.
+        let mut init_msg: MSG = unsafe { std::mem::zeroed() };
+        unsafe {
+            PeekMessageW(&mut init_msg, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        }
+
+        // Install global event handlers once (`tray-icon` uses a `OnceLock` internally), so
+        // repeated hide/show cycles continue dispatching reliably.
         let icon_shared = shared.clone();
-        let icon_pending = pending_state.clone();
+        let icon_queue = queue.clone();
         let icon_shutdown = shutdown_flag.clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if icon_shutdown.load(Ordering::SeqCst) {
+            if icon_shutdown.load(Ordering::SeqCst)
+                || !icon_shared.icon_visible.load(Ordering::SeqCst)
+            {
                 return;
             }
             let activate = matches!(
@@ -1113,46 +1250,92 @@ mod windows {
                 }
             );
             if activate {
-                if let Some(next) = dispatch_tray_command(TrayCommand::ShowWindow, &icon_shared) {
-                    *icon_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
-                    wake_tray_thread(thread_id);
-                }
+                let _ = dispatch_tray_command(TrayCommand::ShowWindow, &icon_shared);
+                icon_shared.icon_visible.store(false, Ordering::SeqCst);
+                icon_queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push_back(WinTrayCmd::HideIcon);
+                wake_tray_thread(thread_id);
             }
         }));
 
         let menu_shared = shared.clone();
-        let menu_pending = pending_state.clone();
+        let menu_queue = queue.clone();
         let menu_shutdown = shutdown_flag.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            if menu_shutdown.load(Ordering::SeqCst) {
+            if menu_shutdown.load(Ordering::SeqCst)
+                || !menu_shared.icon_visible.load(Ordering::SeqCst)
+            {
                 return;
             }
-            let cmd = match event.id.0.as_str() {
-                ID_SHOW_HIDE => TrayCommand::ToggleWindow,
-                ID_PLAY_PAUSE => TrayCommand::TogglePlayPause,
-                ID_NEXT => TrayCommand::NextTrack,
-                ID_PREV => TrayCommand::PrevTrack,
-                ID_QUIT => TrayCommand::Quit,
-                _ => return,
-            };
-            if let Some(next) = dispatch_tray_command(cmd, &menu_shared) {
-                *menu_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
-                wake_tray_thread(thread_id);
+            match event.id.0.as_str() {
+                ID_SHOW_HIDE => {
+                    let _ = dispatch_tray_command(TrayCommand::ShowWindow, &menu_shared);
+                    menu_shared.icon_visible.store(false, Ordering::SeqCst);
+                    menu_queue
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back(WinTrayCmd::HideIcon);
+                    wake_tray_thread(thread_id);
+                }
+                ID_PLAY_PAUSE => {
+                    dispatch_tray_command(TrayCommand::TogglePlayPause, &menu_shared);
+                }
+                ID_NEXT => {
+                    dispatch_tray_command(TrayCommand::NextTrack, &menu_shared);
+                }
+                ID_PREV => {
+                    dispatch_tray_command(TrayCommand::PrevTrack, &menu_shared);
+                }
+                ID_QUIT => {
+                    dispatch_tray_command(TrayCommand::Quit, &menu_shared);
+                }
+                _ => {}
             }
         })));
 
         let _ = ready_tx.send(Ok(thread_id));
 
+        let mut active: Option<WinTrayInstance> = None;
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        loop {
-            if let Some(next) = pending_state.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                apply_win_menu_state(
-                    &tray,
-                    &show_hide_item,
-                    &status_item,
-                    &play_pause_item,
-                    &next,
-                );
+        'pump: loop {
+            loop {
+                let next_cmd = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some(cmd) = next_cmd else { break };
+                match cmd {
+                    WinTrayCmd::ShowIcon { state, reply } => {
+                        if let Some(ref inst) = active {
+                            apply_win_menu_state(inst, &state);
+                            let _ = reply.send(true);
+                        } else {
+                            match build_win_tray_instance(&state) {
+                                Ok(inst) => {
+                                    active = Some(inst);
+                                    let _ = reply.send(true);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "failed creating on-demand Windows tray icon");
+                                    let _ = reply.send(false);
+                                }
+                            }
+                        }
+                    }
+                    WinTrayCmd::HideIcon => {
+                        shared.icon_visible.store(false, Ordering::SeqCst);
+                        active = None;
+                    }
+                    WinTrayCmd::Sync(state) => {
+                        if let Some(ref inst) = active {
+                            apply_win_menu_state(inst, &state);
+                        }
+                    }
+                    WinTrayCmd::Shutdown => {
+                        shared.icon_visible.store(false, Ordering::SeqCst);
+                        active = None;
+                        break 'pump;
+                    }
+                }
             }
             if shutdown_flag.load(Ordering::SeqCst) {
                 break;
@@ -1172,23 +1355,17 @@ mod windows {
         }
 
         MenuEvent::set_event_handler(None);
-        drop(tray);
+        drop(active);
         let (lock, cvar) = &*shutdown_done;
         *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
         cvar.notify_all();
     }
 
-    fn apply_win_menu_state(
-        tray: &tray_icon::TrayIcon,
-        show_hide_item: &MenuItem,
-        status_item: &MenuItem,
-        play_pause_item: &MenuItem,
-        state: &TrayViewState,
-    ) {
-        show_hide_item.set_text(state.show_hide_label);
-        status_item.set_text(escape_win_mnemonic(&state.status_label));
-        play_pause_item.set_text(state.play_pause_label);
-        let _ = tray.set_tooltip(Some(&state.tooltip));
+    fn apply_win_menu_state(inst: &WinTrayInstance, state: &TrayViewState) {
+        inst.status_item
+            .set_text(escape_win_mnemonic(&state.status_label));
+        inst.play_pause_item.set_text(state.play_pause_label);
+        let _ = inst.tray.set_tooltip(Some(&state.tooltip));
     }
 }
 
@@ -1443,15 +1620,21 @@ mod tests {
             false,
         );
         assert!(!controller.is_available());
+        assert!(!controller.is_icon_visible());
         assert!(controller.elapsed_since_hide().is_none());
 
         let snap = snap_rx.borrow().clone();
+        assert!(!controller.try_activate_for_hide(&snap));
+        assert!(!window_hidden.load(Ordering::SeqCst));
+        assert!(!controller.is_icon_visible());
+
         controller.mark_window_hidden(&snap);
         assert!(window_hidden.load(Ordering::SeqCst));
         assert!(controller.elapsed_since_hide().is_some());
 
         controller.mark_window_shown(&snap);
         assert!(!window_hidden.load(Ordering::SeqCst));
+        assert!(!controller.is_icon_visible());
         assert!(controller.elapsed_since_hide().is_none());
 
         controller.shutdown();

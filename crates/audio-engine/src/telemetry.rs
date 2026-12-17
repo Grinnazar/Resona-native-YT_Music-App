@@ -1,0 +1,458 @@
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// Cutoff frequencies (Hz) for the lightweight 3-band 1-pole IIR crossover.
+const BASS_CUTOFF_HZ: f32 = 220.0;
+const MID_CUTOFF_HZ: f32 = 2_200.0;
+/// Minimum interval (seconds) between discrete drop/peak pulse triggers.
+const DROP_COOLDOWN_SECS: f32 = 0.26;
+
+/// Lock-free snapshot of real-time normalized audio energy and peak/drop telemetry.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AudioTelemetrySnapshot {
+    /// Overall normalized loudness in `[0.0, 1.0]`.
+    pub rms: f32,
+    /// Low-frequency band (~20–220 Hz) in `[0.0, 1.0]`.
+    pub bass: f32,
+    /// Mid-frequency band (~220–2200 Hz) in `[0.0, 1.0]`.
+    pub mid: f32,
+    /// High-frequency band (~2200+ Hz) in `[0.0, 1.0]`.
+    pub high: f32,
+    /// Sustained high-intensity factor (chorus / hot sections) in `[0.0, 1.0]`.
+    pub heat: f32,
+    /// Monotonically incremented each time a strong beat/drop onset is detected.
+    pub drop_seq: u32,
+    /// Normalized strength of the latest drop event in `[0.0, 1.0]`.
+    pub drop_strength: f32,
+}
+
+/// Shared lock-free telemetry channel written by the audio output thread and read by the UI.
+///
+/// When `enabled` is `false`, the audio thread checks a single `Relaxed` atomic load and
+/// bypasses all DSP analysis completely.
+#[derive(Debug, Default)]
+pub struct AudioTelemetry {
+    enabled: AtomicBool,
+    rms_bits: AtomicU32,
+    bass_bits: AtomicU32,
+    mid_bits: AtomicU32,
+    high_bits: AtomicU32,
+    heat_bits: AtomicU32,
+    drop_seq: AtomicU32,
+    drop_strength_bits: AtomicU32,
+}
+
+impl AudioTelemetry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_enabled(&self, enabled: bool) {
+        let prev = self.enabled.swap(enabled, Ordering::Relaxed);
+        if prev && !enabled {
+            self.clear_levels();
+        }
+    }
+
+    #[inline]
+    pub fn clear_levels(&self) {
+        self.rms_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.bass_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.mid_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.high_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.heat_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.drop_strength_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn publish(
+        &self,
+        rms: f32,
+        bass: f32,
+        mid: f32,
+        high: f32,
+        heat: f32,
+        drop_strength: Option<f32>,
+    ) {
+        self.rms_bits
+            .store(rms.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.bass_bits
+            .store(bass.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.mid_bits
+            .store(mid.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.high_bits
+            .store(high.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.heat_bits
+            .store(heat.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        if let Some(strength) = drop_strength {
+            self.drop_strength_bits
+                .store(strength.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+            self.drop_seq.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn snapshot(&self) -> AudioTelemetrySnapshot {
+        let drop_seq = self.drop_seq.load(Ordering::Acquire);
+        AudioTelemetrySnapshot {
+            rms: f32::from_bits(self.rms_bits.load(Ordering::Relaxed)),
+            bass: f32::from_bits(self.bass_bits.load(Ordering::Relaxed)),
+            mid: f32::from_bits(self.mid_bits.load(Ordering::Relaxed)),
+            high: f32::from_bits(self.high_bits.load(Ordering::Relaxed)),
+            heat: f32::from_bits(self.heat_bits.load(Ordering::Relaxed)),
+            drop_seq,
+            drop_strength: f32::from_bits(self.drop_strength_bits.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// Cloneable handle exposed by `AudioEngineHandle` to the UI thread.
+#[derive(Debug, Clone, Default)]
+pub struct AudioTelemetryHandle {
+    inner: Arc<AudioTelemetry>,
+}
+
+impl AudioTelemetryHandle {
+    pub(crate) fn from_arc(inner: Arc<AudioTelemetry>) -> Self {
+        Self { inner }
+    }
+
+    /// Creates a disconnected silent telemetry handle (useful for demo/tests).
+    pub fn disabled() -> Self {
+        Self {
+            inner: Arc::new(AudioTelemetry::new()),
+        }
+    }
+
+    #[inline]
+    pub fn set_enabled(&self, enabled: bool) {
+        self.inner.set_enabled(enabled);
+    }
+
+    #[inline]
+    pub fn snapshot(&self) -> AudioTelemetrySnapshot {
+        self.inner.snapshot()
+    }
+}
+
+/// Zero-allocation audio-thread analyzer using a 3-band 1-pole IIR crossover,
+/// fast-attack/slow-release AGC normalization, and rolling-baseline drop detection.
+#[derive(Debug, Clone)]
+pub struct PcmAnalyzer {
+    sample_rate: u32,
+    a_bass: f32,
+    a_mid: f32,
+    lp_bass: f32,
+    lp_mid: f32,
+    // Per-chunk accumulators
+    frames: u32,
+    sum_rms: f32,
+    sum_bass: f32,
+    sum_mid: f32,
+    sum_high: f32,
+    // Adaptive envelopes
+    env_rms: f32,
+    env_bass: f32,
+    env_mid: f32,
+    env_high: f32,
+    // Rolling energy trackers for drop/heat detection
+    fast_energy: f32,
+    slow_energy: f32,
+    peak_ref: f32,
+    heat: f32,
+    cooldown_secs: f32,
+    cleared: bool,
+}
+
+impl PcmAnalyzer {
+    pub fn new(sample_rate: u32) -> Self {
+        let mut me = Self {
+            sample_rate: 0,
+            a_bass: 0.0,
+            a_mid: 0.0,
+            lp_bass: 0.0,
+            lp_mid: 0.0,
+            frames: 0,
+            sum_rms: 0.0,
+            sum_bass: 0.0,
+            sum_mid: 0.0,
+            sum_high: 0.0,
+            env_rms: 0.12,
+            env_bass: 0.10,
+            env_mid: 0.08,
+            env_high: 0.06,
+            fast_energy: 0.0,
+            slow_energy: 0.0,
+            peak_ref: 0.12,
+            heat: 0.0,
+            cooldown_secs: 0.0,
+            cleared: true,
+        };
+        me.configure_rate(sample_rate);
+        me
+    }
+
+    pub fn configure_rate(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8_000);
+        if sr == self.sample_rate {
+            return;
+        }
+        self.sample_rate = sr;
+        let srf = sr as f32;
+        self.a_bass = (1.0 - (-TAU * BASS_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
+        self.a_mid = (1.0 - (-TAU * MID_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
+    }
+
+    pub fn reset(&mut self) {
+        self.lp_bass = 0.0;
+        self.lp_mid = 0.0;
+        self.frames = 0;
+        self.sum_rms = 0.0;
+        self.sum_bass = 0.0;
+        self.sum_mid = 0.0;
+        self.sum_high = 0.0;
+        self.fast_energy = 0.0;
+        self.slow_energy = 0.0;
+        self.heat = 0.0;
+        self.cooldown_secs = 0.0;
+    }
+
+    /// Marks telemetry silent once when paused, muted, or disabled.
+    #[inline]
+    pub fn mark_silent(&mut self, telemetry: &AudioTelemetry) {
+        if !self.cleared {
+            telemetry.clear_levels();
+            self.reset();
+            self.cleared = true;
+        }
+    }
+
+    /// Accumulates one pre-gain stereo frame (real-time callback safe).
+    #[inline]
+    pub fn push_stereo_frame(&mut self, left: f32, right: f32) {
+        let mono = (left + right) * 0.5;
+        if !mono.is_finite() {
+            return;
+        }
+        self.lp_bass += self.a_bass * (mono - self.lp_bass);
+        self.lp_mid += self.a_mid * (mono - self.lp_mid);
+        let bass = self.lp_bass;
+        let mid = self.lp_mid - self.lp_bass;
+        let high = mono - self.lp_mid;
+
+        self.sum_rms += mono * mono;
+        self.sum_bass += bass * bass;
+        self.sum_mid += mid * mid;
+        self.sum_high += high * high;
+        self.frames += 1;
+    }
+
+    /// Finalizes accumulated frames and publishes a snapshot into `telemetry`.
+    pub fn finish_chunk(&mut self, telemetry: &AudioTelemetry) {
+        if self.frames == 0 {
+            return;
+        }
+        let inv_n = 1.0 / self.frames as f32;
+        let dt = self.frames as f32 / self.sample_rate.max(8_000) as f32;
+
+        let raw_rms = (self.sum_rms * inv_n).sqrt();
+        let raw_bass = (self.sum_bass * inv_n).sqrt();
+        let raw_mid = (self.sum_mid * inv_n).sqrt();
+        let raw_high = (self.sum_high * inv_n).sqrt();
+
+        self.frames = 0;
+        self.sum_rms = 0.0;
+        self.sum_bass = 0.0;
+        self.sum_mid = 0.0;
+        self.sum_high = 0.0;
+
+        // Fast-attack, slow-release AGC envelope with a sane noise floor.
+        let update_env = |env: &mut f32, val: f32, floor: f32| -> f32 {
+            let coeff = if val > *env {
+                smooth_coeff(dt, 0.09)
+            } else {
+                smooth_coeff(dt, 2.8)
+            };
+            *env = (*env + coeff * (val - *env)).max(floor);
+            if val < 0.0025 {
+                0.0
+            } else {
+                ((val / *env) * 0.88).clamp(0.0, 1.0)
+            }
+        };
+
+        let rms = update_env(&mut self.env_rms, raw_rms, 0.06);
+        let bass = update_env(&mut self.env_bass, raw_bass, 0.05);
+        let mid = update_env(&mut self.env_mid, raw_mid, 0.045);
+        let high = update_env(&mut self.env_high, raw_high, 0.03);
+
+        let energy = 0.60 * raw_bass + 0.40 * raw_rms;
+        self.cooldown_secs = (self.cooldown_secs - dt).max(0.0);
+
+        let prev_slow = self.slow_energy;
+        let drop_strength = if energy > 0.08
+            && self.cooldown_secs <= 0.0
+            && energy > prev_slow.max(0.032) * 1.42
+        {
+            let ratio = energy / prev_slow.max(0.032);
+            let surge = ((ratio - 1.35) / 1.10).clamp(0.28, 1.0);
+            let scale = (energy / self.peak_ref.max(0.10)).clamp(0.45, 1.0);
+            self.cooldown_secs = DROP_COOLDOWN_SECS;
+            Some((surge * scale).clamp(0.22, 1.0))
+        } else {
+            None
+        };
+
+        let fast_a = smooth_coeff(dt, 0.11);
+        let slow_a = smooth_coeff(dt, 2.1);
+        self.fast_energy += fast_a * (energy - self.fast_energy);
+        self.slow_energy += slow_a * (energy - self.slow_energy);
+
+        let peak_a = if energy > self.peak_ref {
+            smooth_coeff(dt, 0.12)
+        } else {
+            smooth_coeff(dt, 7.5)
+        };
+        self.peak_ref = (self.peak_ref + peak_a * (energy - self.peak_ref)).max(0.08);
+
+        let raw_heat = if energy < 0.008 {
+            0.0
+        } else {
+            let over_avg = (self.fast_energy / self.slow_energy.max(0.035) - 1.02) * 1.55;
+            let near_peak = (self.fast_energy / self.peak_ref.max(0.10) - 0.56) * 1.15;
+            (over_avg.max(0.0) + near_peak.max(0.0)).clamp(0.0, 1.0)
+        };
+        let heat_a = if raw_heat > self.heat {
+            smooth_coeff(dt, 0.16)
+        } else {
+            smooth_coeff(dt, 0.65)
+        };
+        self.heat = (self.heat + heat_a * (raw_heat - self.heat)).clamp(0.0, 1.0);
+
+        telemetry.publish(rms, bass, mid, high, self.heat, drop_strength);
+        self.cleared = false;
+    }
+
+    /// Convenience helper for contiguous interleaved stereo PCM slices (Linux output thread).
+    #[inline]
+    pub fn process_interleaved(
+        &mut self,
+        samples: &[f32],
+        muted: bool,
+        telemetry: &AudioTelemetry,
+    ) {
+        if muted || !telemetry.is_enabled() {
+            self.mark_silent(telemetry);
+            return;
+        }
+        for frame in samples.as_chunks::<2>().0 {
+            self.push_stereo_frame(frame[0], frame[1]);
+        }
+        self.finish_chunk(telemetry);
+    }
+}
+
+#[inline]
+fn smooth_coeff(dt: f32, tau: f32) -> f32 {
+    if tau <= 0.0 || dt <= 0.0 {
+        1.0
+    } else {
+        (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine_stereo(freq_hz: f32, amp: f32, sr: u32, frames: usize, phase_offset: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = (i + phase_offset) as f32 / sr as f32;
+            let s = (TAU * freq_hz * t).sin() * amp;
+            out.push(s);
+            out.push(s);
+        }
+        out
+    }
+
+    #[test]
+    fn disabled_or_muted_outputs_zero() {
+        let telemetry = AudioTelemetry::new();
+        let mut analyzer = PcmAnalyzer::new(48_000);
+        let chunk = sine_stereo(80.0, 0.8, 48_000, 1024, 0);
+
+        // Disabled by default -> stays silent
+        analyzer.process_interleaved(&chunk, false, &telemetry);
+        let snap = telemetry.snapshot();
+        assert_eq!(snap.rms, 0.0);
+        assert_eq!(snap.drop_seq, 0);
+
+        // Enabled + muted -> stays silent
+        telemetry.set_enabled(true);
+        analyzer.process_interleaved(&chunk, true, &telemetry);
+        assert_eq!(telemetry.snapshot().rms, 0.0);
+    }
+
+    #[test]
+    fn separates_bass_and_treble_bands() {
+        let sr = 48_000;
+        let telemetry = AudioTelemetry::new();
+        telemetry.set_enabled(true);
+
+        let mut low_a = PcmAnalyzer::new(sr);
+        for k in 0..10 {
+            let chunk = sine_stereo(65.0, 0.5, sr, 1024, k * 1024);
+            low_a.process_interleaved(&chunk, false, &telemetry);
+        }
+        let low_snap = telemetry.snapshot();
+        assert!(
+            low_snap.bass > low_snap.high * 4.0 && low_snap.bass > 0.3,
+            "expected strong bass dominance, got {low_snap:?}"
+        );
+
+        let mut hi_a = PcmAnalyzer::new(sr);
+        for k in 0..10 {
+            let chunk = sine_stereo(6_000.0, 0.5, sr, 1024, k * 1024);
+            hi_a.process_interleaved(&chunk, false, &telemetry);
+        }
+        let hi_snap = telemetry.snapshot();
+        assert!(
+            hi_snap.high > hi_snap.bass * 4.0 && hi_snap.high > 0.3,
+            "expected strong treble dominance, got {hi_snap:?}"
+        );
+    }
+
+    #[test]
+    fn detects_drop_and_respects_cooldown() {
+        let sr = 48_000;
+        let telemetry = AudioTelemetry::new();
+        telemetry.set_enabled(true);
+        let mut analyzer = PcmAnalyzer::new(sr);
+
+        // Quiet intro (~1.2s)
+        for k in 0..55 {
+            let quiet = sine_stereo(100.0, 0.05, sr, 1024, k * 1024);
+            analyzer.process_interleaved(&quiet, false, &telemetry);
+        }
+        let before = telemetry.snapshot().drop_seq;
+
+        // Sudden loud drop (~100ms = 5 chunks) -> should fire once, not 5 times
+        for k in 0..5 {
+            let loud = sine_stereo(90.0, 0.85, sr, 1024, (55 + k) * 1024);
+            analyzer.process_interleaved(&loud, false, &telemetry);
+        }
+        let after = telemetry.snapshot();
+        assert_eq!(after.drop_seq, before + 1, "expected exactly 1 drop trigger");
+        assert!(after.drop_strength > 0.2);
+        assert!(after.heat > 0.15);
+    }
+}

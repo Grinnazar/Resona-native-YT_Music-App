@@ -4,25 +4,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use audio_engine::AudioEngineHandle;
+use audio_engine::{AudioEngineHandle, AudioTelemetryHandle};
 use egui::{Align2, CornerRadius, Frame, Margin, PointerButton, RichText, Stroke, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
-use ytm_api::YtmClient;
+use ytm_api::{ExploreHistory, ExploreRequest, YtmClient};
 use ytm_core::{
-    AccountInfo, ArtistDetail, AudioCommand, AudioEvent, AudioQuality, HomeFeed, HomeItem,
-    LikeStatus, Lyrics, NextQueue, PlaybackSnapshot, PlaybackStatus, PlaylistDetail,
-    PlaylistSummary, RepeatMode, SearchFilter, SearchResults, Track,
+    AccountInfo, ArtistDetail, AudioCommand, AudioEvent, AudioOutputDevice, AudioQuality,
+    ExploreFeed, HomeFeed, HomeItem, LikeStatus, Lyrics, MoodCategory, NextQueue,
+    PlaybackSnapshot, PlaybackStatus, PlaylistDetail, PlaylistSummary, RepeatMode, SearchFilter,
+    SearchResults, Track,
 };
 
-use crate::anim::{self, SmoothProgress};
+use crate::anim::{self, ReactiveTracker, SmoothProgress};
 use crate::art_cache::ArtCache;
 use crate::demo::{DemoCover, DemoView, build_demo_seed};
 use crate::icons::{self, Icon};
 use crate::install::{self, DesktopIntegrationStatus};
 use crate::single_instance::SingleInstanceGuard;
-use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, ThemeStyle};
+use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, ReactiveLevel, ThemeStyle};
 use crate::tray::{self, CloseDecision, TrayController, WindowWakeTarget};
 use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress};
 use crate::views;
@@ -89,6 +90,8 @@ pub enum UiAction {
     SwitchDiscover(DiscoverMode),
     RefreshDiscover,
     LoadMoreDiscover,
+    SelectExploreMood(Option<MoodCategory>),
+    SetExploreCountry(Option<String>),
     RefreshLiked,
     LoadMoreLiked,
     RefreshPlaylists,
@@ -137,6 +140,12 @@ pub enum UiAction {
     SignOut,
     ToggleKaraokePanel,
     OpenFullKaraoke,
+    OpenArtworkOverlay,
+    CloseArtworkOverlay,
+    ToggleOutputPicker,
+    CloseOutputPicker,
+    RefreshOutputDevices,
+    SelectOutputDevice(Option<String>),
     ToggleQueueDrawer,
     AdjustLyricsOffset(i64),
     ResetLyricsOffset,
@@ -146,6 +155,8 @@ pub enum UiAction {
     CloseStylePicker,
     SetCloseToTray(bool),
     SetAnimationsEnabled(bool),
+    SetMusicReactiveEnabled(bool),
+    SetMusicReactiveLevel(ReactiveLevel),
     SetAutoCheckUpdates(bool),
     SetLaunchAtLogin(bool),
     SetAutoplayRadio(bool),
@@ -167,10 +178,14 @@ enum AsyncResult {
     SignedIn(Result<AccountInfo, String>),
     SignedOut(Result<(), String>),
     HomeLoaded {
-        mode: DiscoverMode,
         append: bool,
         result: Result<HomeFeed, String>,
     },
+    ExploreLoaded {
+        request_id: u64,
+        result: Result<ExploreFeed, String>,
+    },
+    OutputDevicesLoaded(Vec<AudioOutputDevice>),
     LikedLoaded {
         append: bool,
         result: Result<PlaylistDetail, String>,
@@ -347,7 +362,14 @@ pub struct YtMusicApp {
     pub theme_style: ThemeStyle,
     pub show_style_picker: bool,
     pub style_button_rect: Option<egui::Rect>,
+    pub show_output_picker: bool,
+    pub output_button_rect: Option<egui::Rect>,
+    pub output_devices: Vec<AudioOutputDevice>,
+    pub output_devices_loading: bool,
+    pub show_artwork_overlay: bool,
     pub snapshot: PlaybackSnapshot,
+    telemetry: AudioTelemetryHandle,
+    reactive_tracker: ReactiveTracker,
     smooth_progress: SmoothProgress,
     cached_position_ms: f64,
     view_transition_started: Option<Instant>,
@@ -386,9 +408,14 @@ pub struct YtMusicApp {
     pub home_loading_more: bool,
     pub home_error: Option<String>,
 
-    pub explore_feed: HomeFeed,
+    pub explore_feed: ExploreFeed,
     pub explore_loading: bool,
     pub explore_error: Option<String>,
+    pub explore_moods_cache: Vec<MoodCategory>,
+    pub explore_selected_mood: Option<MoodCategory>,
+    pub explore_show_all_moods: bool,
+    explore_history: ExploreHistory,
+    explore_request_id: u64,
 
     // Liked songs
     pub liked_songs: Option<PlaylistDetail>,
@@ -494,8 +521,15 @@ impl YtMusicApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_zoom_factor(saved_settings.ui_scale);
 
-        // Apply saved audio quality preference immediately to the stream resolver client.
+        // Apply saved audio quality & region preferences immediately to the client.
         client.set_audio_quality(saved_settings.audio_quality);
+        if !demo_mode {
+            client.set_country_override(saved_settings.explore_country.as_deref());
+            if let Some(ref dev_id) = saved_settings.output_device {
+                engine.send(AudioCommand::SetOutputDevice(Some(dev_id.clone())));
+                initial_snapshot.output_device_id = Some(dev_id.clone());
+            }
+        }
 
         // Restore saved volume & mute state when enabled (never mutates engine in demo mode).
         if !demo_mode && saved_settings.remember_volume {
@@ -537,6 +571,13 @@ impl YtMusicApp {
             Instant::now(),
         );
 
+        let telemetry = engine.telemetry();
+        let explore_history = if demo_mode {
+            ExploreHistory::default()
+        } else {
+            ExploreHistory::load()
+        };
+
         let mut app = Self {
             rt_handle,
             client,
@@ -552,7 +593,14 @@ impl YtMusicApp {
             theme_style: initial_theme_style,
             show_style_picker: false,
             style_button_rect: None,
+            show_output_picker: false,
+            output_button_rect: None,
+            output_devices: Vec::new(),
+            output_devices_loading: false,
+            show_artwork_overlay: false,
             snapshot: initial_snapshot,
+            telemetry,
+            reactive_tracker: ReactiveTracker::default(),
             smooth_progress,
             cached_position_ms: initial_pos_ms as f64,
             view_transition_started: None,
@@ -582,9 +630,14 @@ impl YtMusicApp {
             home_loading: false,
             home_loading_more: false,
             home_error: None,
-            explore_feed: HomeFeed::default(),
+            explore_feed: ExploreFeed::default(),
             explore_loading: false,
             explore_error: None,
+            explore_moods_cache: Vec::new(),
+            explore_selected_mood: None,
+            explore_show_all_moods: false,
+            explore_history,
+            explore_request_id: 0,
             liked_songs: None,
             liked_loading: false,
             liked_loading_more: false,
@@ -619,6 +672,7 @@ impl YtMusicApp {
             app.spawn_load_home(ctx, DiscoverMode::Home, false);
             if !app.screenshot.is_active() {
                 app.spawn_warmup_playback();
+                app.spawn_refresh_output_devices(ctx);
                 if app.settings.auto_check_updates {
                     app.spawn_check_updates(ctx, false);
                 }
@@ -632,6 +686,18 @@ impl YtMusicApp {
     #[inline]
     pub fn palette(&self) -> AlbumPalette {
         self.dynamic_theme.current
+    }
+
+    /// Human-readable label for the currently active audio output device.
+    pub fn active_output_device_label(&self) -> String {
+        let Some(id) = self.snapshot.output_device_id.as_deref() else {
+            return "System Default".to_owned();
+        };
+        self.output_devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| id.to_owned())
     }
 
     /// True if browser-style Back navigation is available.
@@ -655,7 +721,25 @@ impl YtMusicApp {
         let seed = build_demo_seed();
         self.account = Some(seed.account);
         self.home_feed = seed.home_feed;
+        self.explore_moods_cache = seed.explore_feed.moods.clone();
         self.explore_feed = seed.explore_feed;
+        self.output_devices = vec![
+            AudioOutputDevice {
+                id: "demo-headset".to_owned(),
+                name: "G435 Wireless Gaming Headset".to_owned(),
+                is_default: true,
+            },
+            AudioOutputDevice {
+                id: "demo-speaker".to_owned(),
+                name: "Built-in Stereo Speakers".to_owned(),
+                is_default: false,
+            },
+            AudioOutputDevice {
+                id: "demo-hdmi".to_owned(),
+                name: "Studio Monitor HDMI Output".to_owned(),
+                is_default: false,
+            },
+        ];
         self.liked_songs = Some(seed.liked_songs);
         self.playlists = seed.playlists;
         self.search_results = Some(seed.search_results);
@@ -679,6 +763,11 @@ impl YtMusicApp {
                 self.discover_mode = DiscoverMode::Home;
                 set_active_demo_track(0, 62_000); // Cobalt / Indigo
             }
+            DemoView::Explore => {
+                self.active_tab = NavTab::Discover;
+                self.discover_mode = DiscoverMode::Explore;
+                set_active_demo_track(1, 54_000);
+            }
             DemoView::Liked => {
                 self.active_tab = NavTab::LikedSongs;
                 set_active_demo_track(4, 84_000); // Shibuya Rain -> Emerald Synth
@@ -695,7 +784,17 @@ impl YtMusicApp {
             }
             DemoView::Karaoke => {
                 self.active_tab = NavTab::Karaoke;
+                self.settings.music_reactive_enabled = true;
+                self.settings.music_reactive_level = ReactiveLevel::Dynamic;
                 // Mid-line inside active lyric line (46_500..51_800) for Midnight Horizon
+                set_active_demo_track(0, 49_050);
+            }
+            DemoView::Artwork => {
+                self.active_tab = NavTab::Discover;
+                self.discover_mode = DiscoverMode::Home;
+                self.show_artwork_overlay = true;
+                self.settings.music_reactive_enabled = true;
+                self.settings.music_reactive_level = ReactiveLevel::Vivid;
                 set_active_demo_track(0, 49_050);
             }
             DemoView::Artist => {
@@ -775,12 +874,16 @@ impl YtMusicApp {
                 }
             }
             if let Some(vid) = active_vid {
-                for section in self
-                    .home_feed
-                    .sections
-                    .iter_mut()
-                    .chain(self.explore_feed.sections.iter_mut())
-                {
+                for section in self.home_feed.sections.iter_mut() {
+                    for item in &mut section.items {
+                        if let HomeItem::Track(t) = item {
+                            if t.video_id == vid {
+                                t.thumbnail_url = Some(url.clone());
+                            }
+                        }
+                    }
+                }
+                for section in self.explore_feed.sections.iter_mut() {
                     for item in &mut section.items {
                         if let HomeItem::Track(t) = item {
                             if t.video_id == vid {
@@ -1001,10 +1104,10 @@ impl YtMusicApp {
             self.back_stack.push(current);
             self.forward_stack.clear();
         }
-        self.apply_destination(ctx, dest);
+        self.apply_destination(ctx, dest, false);
     }
 
-    fn apply_destination(&mut self, ctx: &egui::Context, dest: NavDestination) {
+    fn apply_destination(&mut self, ctx: &egui::Context, dest: NavDestination, is_history_nav: bool) {
         self.begin_view_transition();
         match dest {
             NavDestination::Discover(mode) => {
@@ -1018,10 +1121,18 @@ impl YtMusicApp {
                         {
                             self.spawn_load_home(ctx, DiscoverMode::Home, false);
                         }
-                        DiscoverMode::Explore
-                            if self.explore_feed.sections.is_empty() && !self.explore_loading =>
-                        {
-                            self.spawn_load_home(ctx, DiscoverMode::Explore, false);
+                        DiscoverMode::Explore => {
+                            let is_empty = self.explore_feed.sections.is_empty()
+                                && self.explore_feed.spotlight.is_none();
+                            // Auto-roll a fresh Explore mix when explicitly entering Explore
+                            // from another tab/mode (but keep the current roll on Back/Forward).
+                            if (!is_history_nav || is_empty) && !self.explore_loading {
+                                if !is_history_nav {
+                                    self.explore_selected_mood = None;
+                                }
+                                let mood = self.explore_selected_mood.clone();
+                                self.spawn_load_explore(ctx, mood);
+                            }
                         }
                         _ => {}
                     }
@@ -1117,6 +1228,10 @@ impl YtMusicApp {
             NavDestination::Settings => {
                 self.active_tab = NavTab::Settings;
                 self.playlist_detail.browse_id = None;
+                if !self.demo_mode && self.output_devices.is_empty() && !self.output_devices_loading
+                {
+                    self.spawn_refresh_output_devices(ctx);
+                }
             }
         }
     }
@@ -1228,15 +1343,31 @@ impl YtMusicApp {
         }
 
         while let Ok(evt) = self.event_rx.try_recv() {
-            if let AudioEvent::Error(msg) = evt {
-                let needs_auth = msg.contains("authentication required")
-                    || msg.contains("LOGIN_REQUIRED")
-                    || msg.contains("sign in");
-                let display = msg
-                    .strip_prefix("authentication required: ")
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("Playback error: {msg}"));
-                self.show_toast(display, true, needs_auth);
+            match evt {
+                AudioEvent::Error(msg) => {
+                    let needs_auth = msg.contains("authentication required")
+                        || msg.contains("LOGIN_REQUIRED")
+                        || msg.contains("sign in");
+                    let display = msg
+                        .strip_prefix("authentication required: ")
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Playback error: {msg}"));
+                    self.show_toast(display, true, needs_auth);
+                }
+                AudioEvent::OutputDeviceFallback { requested_id, .. } => {
+                    let label = self
+                        .output_devices
+                        .iter()
+                        .find(|d| d.id == requested_id)
+                        .map(|d| d.name.as_str())
+                        .unwrap_or("Saved audio output");
+                    self.show_toast(
+                        format!("{label} is unavailable — using System Default"),
+                        false,
+                        false,
+                    );
+                }
+                _ => {}
             }
         }
 
@@ -1374,38 +1505,48 @@ impl YtMusicApp {
                     }
                     self.spawn_load_home(ctx, DiscoverMode::Home, false);
                 }
-                AsyncResult::HomeLoaded {
-                    mode,
-                    append,
-                    result,
-                } => match mode {
-                    DiscoverMode::Home => {
-                        self.home_loading = false;
-                        self.home_loading_more = false;
-                        match result {
-                            Ok(feed) => {
-                                self.home_error = None;
-                                if append {
-                                    self.home_feed.sections.extend(feed.sections);
-                                    self.home_feed.continuation = feed.continuation;
-                                } else {
-                                    self.home_feed = feed;
-                                }
+                AsyncResult::HomeLoaded { append, result } => {
+                    self.home_loading = false;
+                    self.home_loading_more = false;
+                    match result {
+                        Ok(feed) => {
+                            self.home_error = None;
+                            if append {
+                                self.home_feed.sections.extend(feed.sections);
+                                self.home_feed.continuation = feed.continuation;
+                            } else {
+                                self.home_feed = feed;
                             }
-                            Err(err) => self.home_error = Some(err),
                         }
+                        Err(err) => self.home_error = Some(err),
                     }
-                    DiscoverMode::Explore => {
-                        self.explore_loading = false;
-                        match result {
-                            Ok(feed) => {
-                                self.explore_error = None;
-                                self.explore_feed = feed;
+                }
+                AsyncResult::ExploreLoaded { request_id, result } => {
+                    if request_id != self.explore_request_id {
+                        continue;
+                    }
+                    self.explore_loading = false;
+                    match result {
+                        Ok(feed) => {
+                            self.explore_error = None;
+                            if !feed.moods.is_empty() {
+                                self.explore_moods_cache = feed.moods.clone();
                             }
-                            Err(err) => self.explore_error = Some(err),
+                            if !self.demo_mode {
+                                self.explore_history
+                                    .record_roll(&feed.surfaced_ids, &feed.rolled_genres);
+                                let hist_snapshot = self.explore_history.clone();
+                                self.rt_handle.spawn_blocking(move || hist_snapshot.save());
+                            }
+                            self.explore_feed = feed;
                         }
+                        Err(err) => self.explore_error = Some(err),
                     }
-                },
+                }
+                AsyncResult::OutputDevicesLoaded(devices) => {
+                    self.output_devices_loading = false;
+                    self.output_devices = devices;
+                }
                 AsyncResult::LikedLoaded { append, result } => {
                     self.liked_loading = false;
                     self.liked_loading_more = false;
@@ -1753,41 +1894,91 @@ impl YtMusicApp {
     }
 
     fn spawn_load_home(&mut self, ctx: &egui::Context, mode: DiscoverMode, append: bool) {
-        let continuation = match mode {
-            DiscoverMode::Home => {
-                if append {
-                    let Some(c) = self.home_feed.continuation.clone() else {
-                        return;
-                    };
-                    self.home_loading_more = true;
-                    Some(c)
-                } else {
-                    self.home_loading = true;
-                    self.home_error = None;
-                    None
-                }
-            }
-            DiscoverMode::Explore => {
-                self.explore_loading = true;
-                self.explore_error = None;
-                None
-            }
+        if mode == DiscoverMode::Explore {
+            let mood = self.explore_selected_mood.clone();
+            self.spawn_load_explore(ctx, mood);
+            return;
+        }
+        let continuation = if append {
+            let Some(c) = self.home_feed.continuation.clone() else {
+                return;
+            };
+            self.home_loading_more = true;
+            Some(c)
+        } else {
+            self.home_loading = true;
+            self.home_error = None;
+            None
         };
 
         let client = self.client.clone();
         let tx = self.async_tx.clone();
         let ctx = ctx.clone();
         self.rt_handle.spawn(async move {
-            let res = match mode {
-                DiscoverMode::Home => client.get_home(continuation.as_deref()).await,
-                DiscoverMode::Explore => client.get_explore().await,
-            }
-            .map_err(|e| e.to_string());
+            let res = client
+                .get_home(continuation.as_deref())
+                .await
+                .map_err(|e| e.to_string());
             let _ = tx.send(AsyncResult::HomeLoaded {
-                mode,
                 append,
                 result: res,
             });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_load_explore(&mut self, ctx: &egui::Context, selected_mood: Option<MoodCategory>) {
+        self.explore_request_id = self.explore_request_id.wrapping_add(1);
+        let request_id = self.explore_request_id;
+        self.explore_loading = true;
+        self.explore_error = None;
+
+        let liked_seeds: Vec<Track> = self
+            .liked_songs
+            .as_ref()
+            .map(|l| l.tracks.iter().take(60).cloned().collect())
+            .unwrap_or_default();
+        let liked_ids: HashSet<String> = self
+            .liked_songs
+            .as_ref()
+            .map(|l| l.tracks.iter().map(|t| t.video_id.clone()).collect())
+            .unwrap_or_default();
+
+        let req = ExploreRequest {
+            selected_mood,
+            cached_moods: self.explore_moods_cache.clone(),
+            liked_seeds,
+            liked_ids,
+            recently_seen: self.explore_history.seen_set(),
+            recent_genres: self.explore_history.recent_genres_vec(),
+        };
+
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        let ctx = ctx.clone();
+        self.rt_handle.spawn(async move {
+            let res = client
+                .build_explore_feed(req)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AsyncResult::ExploreLoaded {
+                request_id,
+                result: res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_refresh_output_devices(&mut self, ctx: &egui::Context) {
+        if self.demo_mode || self.output_devices_loading {
+            return;
+        }
+        self.output_devices_loading = true;
+        let tx = self.async_tx.clone();
+        let ctx = ctx.clone();
+        self.rt_handle.spawn_blocking(move || {
+            let devices = audio_engine::list_output_devices();
+            let _ = tx.send(AsyncResult::OutputDevicesLoaded(devices));
             ctx.request_repaint();
         });
     }
@@ -2167,14 +2358,14 @@ impl YtMusicApp {
                     if let Some(prev) = self.back_stack.pop() {
                         let current = self.current_destination();
                         self.forward_stack.push(current);
-                        self.apply_destination(ctx, prev);
+                        self.apply_destination(ctx, prev, true);
                     }
                 }
                 UiAction::NavForward => {
                     if let Some(next) = self.forward_stack.pop() {
                         let current = self.current_destination();
                         self.back_stack.push(current);
-                        self.apply_destination(ctx, next);
+                        self.apply_destination(ctx, next, true);
                     }
                 }
                 UiAction::SwitchDiscover(mode) => {
@@ -2188,6 +2379,27 @@ impl YtMusicApp {
                 UiAction::LoadMoreDiscover => {
                     if !self.demo_mode && self.discover_mode == DiscoverMode::Home {
                         self.spawn_load_home(ctx, DiscoverMode::Home, true);
+                    }
+                }
+                UiAction::SelectExploreMood(mood) => {
+                    self.explore_selected_mood = mood.clone();
+                    if self.demo_mode {
+                        self.explore_feed.active_mood = mood.map(|m| m.title);
+                    } else {
+                        self.spawn_load_explore(ctx, mood);
+                    }
+                }
+                UiAction::SetExploreCountry(code) => {
+                    let normalized = code.and_then(|c| ytm_api::client::normalize_country_code(&c));
+                    if self.settings.explore_country != normalized {
+                        self.settings.explore_country = normalized.clone();
+                        self.client.set_country_override(normalized.as_deref());
+                        self.explore_moods_cache.clear();
+                        self.explore_feed = ExploreFeed::default();
+                        self.explore_selected_mood = None;
+                        self.persist_settings();
+                        let label = theme::explore_country_label(normalized.as_deref());
+                        self.show_toast(format!("Explore region set to {label}"), false, false);
                     }
                 }
                 UiAction::RefreshLiked => {
@@ -2222,7 +2434,7 @@ impl YtMusicApp {
                         if let Some(prev) = self.back_stack.pop() {
                             let current = self.current_destination();
                             self.forward_stack.push(current);
-                            self.apply_destination(ctx, prev);
+                            self.apply_destination(ctx, prev, true);
                         }
                     } else {
                         let dest = self.playlist_detail.return_to.unwrap_or(NavTab::Playlists);
@@ -2582,6 +2794,38 @@ impl YtMusicApp {
                     self.show_karaoke_panel = false;
                     self.navigate_to(ctx, NavDestination::Karaoke, true);
                 }
+                UiAction::OpenArtworkOverlay => {
+                    if self.snapshot.current_track.is_some() {
+                        self.show_artwork_overlay = true;
+                        self.show_style_picker = false;
+                        self.show_output_picker = false;
+                    }
+                }
+                UiAction::CloseArtworkOverlay => {
+                    self.show_artwork_overlay = false;
+                }
+                UiAction::ToggleOutputPicker => {
+                    self.show_output_picker = !self.show_output_picker;
+                    if self.show_output_picker {
+                        self.show_style_picker = false;
+                        self.spawn_refresh_output_devices(ctx);
+                    }
+                }
+                UiAction::CloseOutputPicker => {
+                    self.show_output_picker = false;
+                }
+                UiAction::RefreshOutputDevices => {
+                    self.spawn_refresh_output_devices(ctx);
+                }
+                UiAction::SelectOutputDevice(target) => {
+                    let normalized = target.filter(|s| !s.trim().is_empty());
+                    self.settings.output_device = normalized.clone();
+                    self.snapshot.output_device_id = normalized.clone();
+                    if !self.demo_mode {
+                        self.engine.send(AudioCommand::SetOutputDevice(normalized));
+                        self.persist_settings();
+                    }
+                }
                 UiAction::ToggleQueueDrawer => {
                     self.show_queue_drawer = !self.show_queue_drawer;
                     if self.show_queue_drawer {
@@ -2631,6 +2875,17 @@ impl YtMusicApp {
                     if !enabled {
                         self.view_transition_started = None;
                     }
+                    self.persist_settings();
+                }
+                UiAction::SetMusicReactiveEnabled(enabled) => {
+                    self.settings.music_reactive_enabled = enabled;
+                    if !enabled {
+                        self.telemetry.set_enabled(false);
+                    }
+                    self.persist_settings();
+                }
+                UiAction::SetMusicReactiveLevel(level) => {
+                    self.settings.music_reactive_level = level;
                     self.persist_settings();
                 }
                 UiAction::SetAutoCheckUpdates(enabled) => {
@@ -2802,12 +3057,21 @@ impl YtMusicApp {
                 return Some(t.like_status);
             }
         }
-        for section in self
-            .home_feed
-            .sections
-            .iter()
-            .chain(self.explore_feed.sections.iter())
-        {
+        for section in self.home_feed.sections.iter() {
+            for item in &section.items {
+                if let HomeItem::Track(t) = item {
+                    if t.video_id == video_id {
+                        return Some(t.like_status);
+                    }
+                }
+            }
+        }
+        if let Some(HomeItem::Track(t)) = &self.explore_feed.spotlight {
+            if t.video_id == video_id {
+                return Some(t.like_status);
+            }
+        }
+        for section in self.explore_feed.sections.iter() {
             for item in &section.items {
                 if let HomeItem::Track(t) = item {
                     if t.video_id == video_id {
@@ -2868,12 +3132,21 @@ impl YtMusicApp {
                 }
             }
         }
-        for section in self
-            .home_feed
-            .sections
-            .iter_mut()
-            .chain(self.explore_feed.sections.iter_mut())
-        {
+        for section in self.home_feed.sections.iter_mut() {
+            for item in &mut section.items {
+                if let HomeItem::Track(t) = item {
+                    if t.video_id == video_id {
+                        t.like_status = status;
+                    }
+                }
+            }
+        }
+        if let Some(HomeItem::Track(t)) = self.explore_feed.spotlight.as_mut() {
+            if t.video_id == video_id {
+                t.like_status = status;
+            }
+        }
+        for section in self.explore_feed.sections.iter_mut() {
             for item in &mut section.items {
                 if let HomeItem::Track(t) = item {
                     if t.video_id == video_id {
@@ -2967,6 +3240,16 @@ impl YtMusicApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 actions.push(UiAction::CloseAuthModal);
             }
+            return;
+        }
+
+        if self.show_artwork_overlay && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            actions.push(UiAction::CloseArtworkOverlay);
+            return;
+        }
+
+        if self.show_output_picker && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            actions.push(UiAction::CloseOutputPicker);
             return;
         }
 
@@ -3207,10 +3490,19 @@ impl YtMusicApp {
             return;
         }
 
-        // 2. Bounded continuous playback animation (~42 FPS):
+        // 2. Bounded continuous playback animation (42–60 FPS):
         //    STRICTLY pauses (zero continuous repaints) when unfocused, paused, hidden, or disabled.
-        if anim::should_schedule_playing_repaint(ctx, is_playing, animations_enabled) {
-            ctx.request_repaint_after(anim::PLAYING_REPAINT_INTERVAL);
+        let reactive_enabled = self.settings.music_reactive_enabled;
+        if anim::should_schedule_playing_repaint_any(
+            ctx,
+            is_playing,
+            animations_enabled,
+            reactive_enabled,
+        ) {
+            ctx.request_repaint_after(anim::playing_repaint_interval(
+                reactive_enabled,
+                self.settings.music_reactive_level,
+            ));
             return;
         }
 
@@ -3290,14 +3582,15 @@ impl eframe::App for YtMusicApp {
         } else if close_requested {
             match tray::evaluate_close_request(
                 self.settings.close_to_tray,
-                self.tray.is_available(),
+                true,
                 false,
                 self.screenshot.is_active(),
             ) {
                 CloseDecision::HideToTray => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    self.tray.mark_window_hidden(&self.snapshot);
-                    self.tray.wake_target().hide_window();
+                    if self.tray.try_activate_for_hide(&self.snapshot) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        self.tray.wake_target().hide_window();
+                    }
                 }
                 CloseDecision::AllowClose => {}
             }
@@ -3331,6 +3624,28 @@ impl eframe::App for YtMusicApp {
             self.screenshot.is_active(),
             window_visible,
         );
+
+        // Update lock-free audio telemetry gate & sample per-frame music-reactive state.
+        let reactive_live = !self.demo_mode
+            && self.settings.music_reactive_enabled
+            && focused
+            && window_visible
+            && is_playing
+            && !self.snapshot.muted;
+        self.telemetry.set_enabled(reactive_live);
+        let reactive_frame = if self.screenshot.is_active() && self.settings.music_reactive_enabled
+        {
+            ReactiveTracker::screenshot_frame(self.settings.music_reactive_level)
+        } else {
+            self.reactive_tracker.step(
+                self.settings.music_reactive_enabled,
+                reactive_live,
+                self.settings.music_reactive_level,
+                self.telemetry.snapshot(),
+                Instant::now(),
+            )
+        };
+        anim::sync_reactive_frame(ctx, reactive_frame);
 
         let smooth_progress_active = !self.demo_mode
             && anim::should_animate_playing(ctx, is_playing, self.settings.animations_enabled);
@@ -3367,7 +3682,24 @@ impl eframe::App for YtMusicApp {
             .frame(Frame::new().fill(palette.bg_canvas).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 let full_rect = ui.max_rect();
-                theme::paint_canvas_ambient_wash(ui.painter(), full_rect, &palette);
+                let (wash_boost, wash_heat) = if reactive_frame.active {
+                    (
+                        (reactive_frame.bass * 0.55
+                            + reactive_frame.rms * 0.30
+                            + reactive_frame.drop_flash * 0.35)
+                            * reactive_frame.intensity,
+                        reactive_frame.heat * reactive_frame.intensity,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                theme::paint_canvas_ambient_wash_reactive(
+                    ui.painter(),
+                    full_rect,
+                    &palette,
+                    wash_boost,
+                    wash_heat,
+                );
 
                 let (view_opacity, view_offset_y, transition_active) =
                     if let Some(started) = self.view_transition_started {
@@ -3400,7 +3732,17 @@ impl eframe::App for YtMusicApp {
             views::sidebar::render_style_picker_popover(self, ctx, &mut actions);
         }
 
-        // 6. Auth modal overlay (if open)
+        // 6. Floating Audio Output device picker popover (if open)
+        if self.show_output_picker {
+            views::output_picker::render_popover(self, ctx, &mut actions);
+        }
+
+        // 7. Full-screen immersive song artwork overlay (if open)
+        if self.show_artwork_overlay {
+            views::artwork_overlay::render(self, ctx, &mut actions);
+        }
+
+        // 8. Auth modal overlay (if open)
         if self.auth_modal.open {
             views::auth_modal::render(self, ctx, &mut actions);
         }

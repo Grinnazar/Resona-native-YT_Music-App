@@ -3,6 +3,10 @@ pub mod engine;
 pub mod media_controls;
 pub mod output;
 pub mod stream;
+pub mod telemetry;
+
+pub use output::list_output_devices;
+pub use telemetry::{AudioTelemetryHandle, AudioTelemetrySnapshot};
 
 use std::sync::Arc;
 
@@ -13,12 +17,14 @@ use ytm_core::{AudioCommand, AudioEvent, PlaybackSnapshot, StreamResolver, YtmEr
 
 use crate::engine::EngineActor;
 use crate::media_controls::OsMediaControls;
+use crate::telemetry::AudioTelemetry;
 
 /// Cloneable handle to the background audio playback engine actor.
 #[derive(Clone)]
 pub struct AudioEngineHandle {
     cmd_tx: mpsc::UnboundedSender<AudioCommand>,
     snapshot_rx: watch::Receiver<PlaybackSnapshot>,
+    telemetry: AudioTelemetryHandle,
 }
 
 impl AudioEngineHandle {
@@ -42,6 +48,7 @@ impl AudioEngineHandle {
         let media_controls =
             OsMediaControls::new(window_handle, cmd_tx.clone(), snapshot_rx.clone());
 
+        let telemetry_arc = Arc::new(AudioTelemetry::new());
         let actor = EngineActor::new(
             rt_handle.clone(),
             resolver,
@@ -49,6 +56,7 @@ impl AudioEngineHandle {
             snapshot_tx,
             event_tx,
             media_controls,
+            Arc::clone(&telemetry_arc),
         );
 
         rt_handle.spawn(actor.run());
@@ -56,6 +64,7 @@ impl AudioEngineHandle {
         let handle = Self {
             cmd_tx,
             snapshot_rx: snapshot_rx.clone(),
+            telemetry: AudioTelemetryHandle::from_arc(telemetry_arc),
         };
         Ok((handle, snapshot_rx, event_rx))
     }
@@ -66,6 +75,10 @@ impl AudioEngineHandle {
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
         self.snapshot_rx.borrow().clone()
+    }
+
+    pub fn telemetry(&self) -> AudioTelemetryHandle {
+        self.telemetry.clone()
     }
 }
 
