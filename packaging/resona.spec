@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.4.1
+Version:        0.4.2
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,12 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Mon Dec 21 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.2-1
+- Add full-screen artwork overlay volume controls (Mute toggle, -/+ 5% buttons, interactive slider, live % readout, scroll-wheel support) and prominent circular Previous/Next skip-track buttons inside a sculpted glass control deck
+- Fix Windows tray restore occasionally opening a tiny few-pixel or off-screen window by snapshotting healthy Win32 placement bounds, repairing collapsed/off-screen coordinates on restore, and enforcing a minimum 480x120 findable floor
+- Redesign the Liked Songs heart vector icon with a symmetrical smooth cubic-Bezier silhouette for both outlined and filled states
+- Add multi-layer Obsidian Studio depth across the UI (feathered drop shadows, directional vertical surface gradients, top specular catchlights, recessed control wells, etched dividers, cast panel edge shadows, and artwork sheen borders) with zero idle CPU overhead
+
 * Fri Dec 18 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.1-1
 - Fix full-screen song artwork overlay clipping the bottom transport controls on scaled/shorter Linux viewports by zeroing vertical item spacing, measuring actual rendered text heights, and reserving adaptive top/bottom margins and reactive bounce clearance
 - Center the artwork overlay artist line, scrub bar timestamps/rail, and transport button row accurately across Latin and Cyrillic/fallback fonts, and expand the opaque backdrop by 1 px to avoid fractional-DPI edge seams
