@@ -1,7 +1,7 @@
 use egui::load::SizedTexture;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Image, Layout, Margin, Rect,
-    Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use ytm_core::{AudioQuality, PlaybackStatus};
 
@@ -291,15 +291,19 @@ fn reset_scale_pill(ui: &mut Ui, palette: &AlbumPalette) -> Response {
 
     if ui.is_rect_visible(rect) {
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("reset_scale_h"), resp.hovered());
-        let fill = theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t);
+        let (top_fill, bot_fill) = theme::elevated_surface_tones(palette, hover_t);
         let border = theme::blend_rgb(palette.border_subtle, palette.primary, hover_t);
         let fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(10),
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
+            10.0,
+            top_fill,
+            bot_fill,
+            border,
+            1.0,
+            (22.0 + hover_t * 16.0).round() as u8,
+            1.8 + hover_t * 1.2,
         );
         let text_pos = pos2(
             rect.center().x - galley.size().x * 0.5,
@@ -328,12 +332,12 @@ fn ui_scale_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
+        theme::paint_recessed_well(
+            ui.painter(),
             rail_rect,
-            CornerRadius::same(9),
+            9.0,
             palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
+            palette.border_subtle,
         );
     }
 
@@ -363,20 +367,24 @@ fn ui_scale_segmented_control(
                     CornerRadius::same(7),
                     theme::with_alpha(
                         palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
+                        (hover_t * (1.0 - active_t) * 235.0).round() as u8,
                     ),
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let a = (active_t * 255.0).round() as u8;
+                let top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.09);
+                let bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.24);
+                theme::paint_elevated_surface(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
-                    Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-                    ),
-                    StrokeKind::Inside,
+                    7.0,
+                    theme::with_alpha(top, a),
+                    theme::with_alpha(bot, a),
+                    theme::with_alpha(palette.primary, a),
+                    1.0,
+                    (active_t * 34.0).round() as u8,
+                    active_t * 2.4,
                 );
             }
             let fg = theme::lerp_rgba(
@@ -433,19 +441,37 @@ fn render_theme_preset_grid(
                 if ui.is_rect_visible(rect) {
                     let hover_t = anim::hover_t(ui.ctx(), resp.id.with("preset_h"), resp.hovered());
                     let active_t = anim::active_t(ui.ctx(), resp.id.with("preset_a"), selected);
-                    let base_fill = theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t);
-                    let fill = theme::blend_rgb(base_fill, palette.primary_soft, active_t);
+                    let rest_top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.04);
+                    let rest_bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_canvas, 0.35);
+                    let hov_top = theme::blend_rgb(palette.bg_hover, Color32::WHITE, 0.06);
+                    let hov_bot = theme::blend_rgb(palette.bg_hover, palette.bg_sidebar, 0.40);
+                    let act_top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.09);
+                    let act_bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.28);
+                    let top_fill = theme::blend_rgb(
+                        theme::blend_rgb(rest_top, hov_top, hover_t),
+                        act_top,
+                        active_t,
+                    );
+                    let bot_fill = theme::blend_rgb(
+                        theme::blend_rgb(rest_bot, hov_bot, hover_t),
+                        act_bot,
+                        active_t,
+                    );
                     let base_border =
                         theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
                     let border = theme::blend_rgb(base_border, palette.primary, active_t);
                     let stroke_w: f32 = 1.0 + 0.4 * active_t;
 
-                    ui.painter().rect(
+                    theme::paint_elevated_surface(
+                        ui.painter(),
                         rect,
-                        CornerRadius::same(9),
-                        fill,
-                        Stroke::new(stroke_w, border),
-                        StrokeKind::Inside,
+                        9.0,
+                        top_fill,
+                        bot_fill,
+                        border,
+                        stroke_w,
+                        (20.0 + hover_t.max(active_t) * 24.0).round() as u8,
+                        2.8 + hover_t * 2.0 + active_t * 1.4,
                     );
 
                     // Top strip: crisp swatch dot + optional checkmark
@@ -458,7 +484,7 @@ fn render_theme_preset_grid(
                         palette,
                     );
 
-                    // Mini accent preview bar beside swatch
+                    // Recessed mini accent preview bar beside swatch
                     let (swatch_bg, swatch_accent) = if style == ThemeStyle::AutoAlbum {
                         (palette.bg_canvas, palette.primary)
                     } else {
@@ -468,8 +494,13 @@ fn render_theme_preset_grid(
                         pos2(rect.min.x + 32.0, rect.min.y + 13.0),
                         vec2((tile_w - 60.0).clamp(24.0, 62.0), 10.0),
                     );
-                    ui.painter()
-                        .rect_filled(bar_rect, CornerRadius::same(4), swatch_bg);
+                    theme::paint_recessed_well(
+                        ui.painter(),
+                        bar_rect,
+                        4.0,
+                        swatch_bg,
+                        Color32::from_white_alpha(18),
+                    );
                     let accent_pill = Rect::from_min_size(
                         pos2(bar_rect.min.x + 2.0, bar_rect.min.y + 2.0),
                         vec2(bar_rect.width() * 0.45, 6.0),
@@ -1103,12 +1134,13 @@ fn render_shortcuts_card(ui: &mut Ui, palette: &AlbumPalette) {
 }
 
 fn render_shortcut_row(ui: &mut Ui, palette: &AlbumPalette, action_label: &str, keys: &str) {
-    Frame::new()
-        .fill(palette.bg_sidebar)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(11, 6))
-        .show(ui, |ui| {
+    theme::recessed_well_frame(
+        ui,
+        7.0,
+        Margin::symmetric(11, 6),
+        palette.bg_sidebar,
+        palette.border_subtle,
+        |ui| {
             ui.set_width(ui.available_width());
             let font_id = FontId::monospace(11.0);
             let galley = ui
@@ -1134,12 +1166,19 @@ fn render_shortcut_row(ui: &mut Ui, palette: &AlbumPalette, action_label: &str, 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (rect, _) = ui.allocate_exact_size(key_size, Sense::hover());
                     if ui.is_rect_visible(rect) {
-                        ui.painter().rect(
+                        // Tactile keycap bevel (slightly raised over the recessed row)
+                        let key_top = theme::blend_rgb(palette.bg_surface, Color32::WHITE, 0.07);
+                        let key_bot = theme::blend_rgb(palette.bg_canvas, Color32::BLACK, 0.20);
+                        theme::paint_elevated_surface(
+                            ui.painter(),
                             rect,
-                            CornerRadius::same(5),
-                            palette.bg_canvas,
-                            Stroke::new(1.0_f32, palette.border_strong),
-                            StrokeKind::Inside,
+                            5.0,
+                            key_top,
+                            key_bot,
+                            palette.border_strong,
+                            1.0,
+                            28,
+                            1.8,
                         );
                         let pos = pos2(
                             rect.center().x - galley.size().x * 0.5,
@@ -1150,7 +1189,8 @@ fn render_shortcut_row(ui: &mut Ui, palette: &AlbumPalette, action_label: &str, 
                     }
                 });
             });
-        });
+        },
+    );
 }
 
 // ============================================================================
@@ -1163,12 +1203,18 @@ fn render_about_card(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .inner_margin(Margin::symmetric(20, 18))
-        .show(ui, |ui| {
+    let (card_top, card_bot) = theme::elevated_surface_tones(palette, 0.0);
+    theme::elevated_card_frame(
+        ui,
+        theme::PANEL_RADIUS as f32,
+        Margin::symmetric(20, 18),
+        card_top,
+        card_bot,
+        palette.border_subtle,
+        1.0,
+        30,
+        6.5,
+        |ui| {
             ui.set_width(ui.available_width());
             let about_w = ui.available_width();
             let stacked_actions = about_w < 610.0;
@@ -1258,8 +1304,9 @@ fn render_about_card(
             };
 
             ui.horizontal(|ui| {
-                // Brand icon with subtle accent halo
+                // Brand icon with soft shadow and subtle accent halo
                 let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                theme::paint_soft_shadow(ui.painter(), logo_rect, 10.0, 5.5, 1.0);
                 ui.painter().rect_filled(
                     logo_rect.expand(2.0),
                     CornerRadius::same(12),
@@ -1269,6 +1316,7 @@ fn render_about_card(
                     Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
                         .corner_radius(CornerRadius::same(10))
                         .paint_at(ui, logo_rect);
+                    theme::paint_artwork_sheen_border(ui.painter(), logo_rect, 10.0);
                 } else {
                     ui.painter()
                         .rect_filled(logo_rect, CornerRadius::same(10), palette.primary);
@@ -1327,7 +1375,8 @@ fn render_about_card(
                     render_about_actions(ui, actions);
                 });
             }
-        });
+        },
+    );
 }
 
 // ============================================================================
@@ -1341,12 +1390,18 @@ fn settings_card(
     subtitle: &str,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .inner_margin(Margin::symmetric(20, 15))
-        .show(ui, |ui| {
+    let (card_top, card_bot) = theme::elevated_surface_tones(palette, 0.0);
+    theme::elevated_card_frame(
+        ui,
+        theme::PANEL_RADIUS as f32,
+        Margin::symmetric(20, 15),
+        card_top,
+        card_bot,
+        palette.border_subtle,
+        1.0,
+        30,
+        6.5,
+        |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -1361,20 +1416,15 @@ fn settings_card(
             ui.add_space(12.0);
 
             add_contents(ui);
-        });
+        },
+    );
 }
 
 fn row_divider(ui: &mut Ui, palette: &AlbumPalette) {
     ui.add_space(9.0);
     let avail_w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            pos2(rect.min.x, rect.center().y),
-            pos2(rect.max.x, rect.center().y),
-        ],
-        Stroke::new(1.0_f32, palette.border_subtle),
-    );
+    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 2.0), Sense::hover());
+    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.min.y, palette);
     ui.add_space(9.0);
 }
 
@@ -1436,32 +1486,60 @@ fn studio_toggle(
         let t = anim::toggle_t(ui.ctx(), ui.id().with(id_salt), checked);
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("tog_h"), resp.hovered());
 
-        let track_fill = theme::blend_rgb(palette.bg_hover, palette.primary, t);
         let rest_stroke = theme::blend_rgb(palette.border_strong, palette.primary, t);
         let hover_stroke =
             theme::blend_rgb(palette.border_strong, palette.primary_hover, t.max(0.35));
         let stroke_color = theme::blend_rgb(rest_stroke, hover_stroke, hover_t);
-        let radius = CornerRadius::same((size.y * 0.5).round() as u8);
-        ui.painter().rect(
-            rect,
-            radius,
-            track_fill,
-            Stroke::new(1.0_f32, stroke_color),
-            StrokeKind::Inside,
-        );
+        let radius = size.y * 0.5;
 
-        let knob_r = 8.0 * anim::press_scale(ui.ctx(), resp.id.with("tog_p"), resp.is_pointer_button_down_on());
+        let off_fill = theme::blend_rgb(palette.bg_canvas, palette.bg_hover, 0.35);
+        let track_base = theme::blend_rgb(off_fill, palette.primary, t);
+        if t < 0.5 {
+            theme::paint_recessed_well(ui.painter(), rect, radius, track_base, stroke_color);
+        } else {
+            let top = theme::blend_rgb(track_base, Color32::WHITE, 0.12);
+            let bot = theme::blend_rgb(track_base, Color32::BLACK, 0.16);
+            theme::paint_elevated_surface(
+                ui.painter(),
+                rect,
+                radius,
+                top,
+                bot,
+                stroke_color,
+                1.0,
+                46,
+                2.0,
+            );
+        }
+
+        let knob_r = 8.0
+            * anim::press_scale(
+                ui.ctx(),
+                resp.id.with("tog_p"),
+                resp.is_pointer_button_down_on(),
+            );
         let x_off = rect.min.x + 8.0 + 3.5;
         let x_on = rect.max.x - 8.0 - 3.5;
         let knob_center = pos2(x_off + (x_on - x_off) * t, rect.center().y);
         let knob_color = theme::blend_rgb(theme::TEXT_SECONDARY, palette.on_primary, t);
+        // Subtle contact shadow + lit knob rim
+        ui.painter().circle_filled(
+            knob_center + vec2(0.0, 1.4),
+            knob_r + 0.5,
+            Color32::from_black_alpha(115),
+        );
         ui.painter().circle_filled(knob_center, knob_r, knob_color);
+        ui.painter().circle_stroke(
+            knob_center,
+            knob_r - 0.5,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(60)),
+        );
     }
 
     resp.clicked()
 }
 
-/// Obsidian segmented pill selector for `AudioQuality` (fixed height & strict left-to-right order).
+/// Obsidian segmented pill selector for `ReactiveLevel` (fixed height & strict left-to-right order).
 fn reactive_level_segmented_control(
     ui: &mut Ui,
     palette: &AlbumPalette,
@@ -1478,12 +1556,12 @@ fn reactive_level_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
+        theme::paint_recessed_well(
+            ui.painter(),
             rail_rect,
-            CornerRadius::same(9),
+            9.0,
             palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
+            palette.border_subtle,
         );
     }
 
@@ -1506,20 +1584,24 @@ fn reactive_level_segmented_control(
                     CornerRadius::same(7),
                     theme::with_alpha(
                         palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
+                        (hover_t * (1.0 - active_t) * 235.0).round() as u8,
                     ),
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let a = (active_t * 255.0).round() as u8;
+                let top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.09);
+                let bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.24);
+                theme::paint_elevated_surface(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
-                    Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-                    ),
-                    StrokeKind::Inside,
+                    7.0,
+                    theme::with_alpha(top, a),
+                    theme::with_alpha(bot, a),
+                    theme::with_alpha(palette.primary, a),
+                    1.0,
+                    (active_t * 34.0).round() as u8,
+                    active_t * 2.4,
                 );
             }
             let fg = theme::lerp_rgba(
@@ -1560,12 +1642,12 @@ fn quality_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
+        theme::paint_recessed_well(
+            ui.painter(),
             rail_rect,
-            CornerRadius::same(9),
+            9.0,
             palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
+            palette.border_subtle,
         );
     }
 
@@ -1588,20 +1670,24 @@ fn quality_segmented_control(
                     CornerRadius::same(7),
                     theme::with_alpha(
                         palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
+                        (hover_t * (1.0 - active_t) * 235.0).round() as u8,
                     ),
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let a = (active_t * 255.0).round() as u8;
+                let top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.09);
+                let bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.24);
+                theme::paint_elevated_surface(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
-                    Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-                    ),
-                    StrokeKind::Inside,
+                    7.0,
+                    theme::with_alpha(top, a),
+                    theme::with_alpha(bot, a),
+                    theme::with_alpha(palette.primary, a),
+                    1.0,
+                    (active_t * 34.0).round() as u8,
+                    active_t * 2.4,
                 );
             }
             let fg = theme::lerp_rgba(
@@ -1646,26 +1732,38 @@ fn action_button_with_icon(
 
     if ui.is_rect_visible(rect) {
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("act_btn_h"), resp.hovered());
-        let (fill, border, fg) = if accent {
+        let (top_fill, bot_fill, border, fg, rim_a, elev) = if accent {
+            let base = theme::blend_rgb(palette.primary, palette.primary_hover, hover_t);
             (
-                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t),
-                palette.primary_hover,
+                theme::blend_rgb(base, Color32::WHITE, 0.14),
+                theme::blend_rgb(base, Color32::BLACK, 0.16),
+                Color32::from_white_alpha(48),
                 palette.on_primary,
+                60u8,
+                3.5 + hover_t * 1.8,
             )
         } else {
+            let (t, b) = theme::elevated_surface_tones(palette, hover_t);
             (
-                theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t),
+                t,
+                b,
                 theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t),
                 theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t),
+                (24.0 + hover_t * 16.0).round() as u8,
+                2.2 + hover_t * 1.5,
             )
         };
 
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(8),
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
+            8.0,
+            top_fill,
+            bot_fill,
+            border,
+            1.0,
+            rim_a,
+            elev,
         );
 
         let icon_rect = Rect::from_center_size(
@@ -1684,13 +1782,21 @@ fn action_button_with_icon(
 
 /// Fixed-height pill badge that never stretches vertically inside `right_to_left` rows.
 fn compact_badge(ui: &mut Ui, palette: &AlbumPalette, text: &str, accent: bool) {
-    let (fill, stroke_color, fg) = if accent {
-        (palette.primary_soft, palette.primary, palette.primary_hover)
+    let (top, bot, stroke_color, fg, rim_a) = if accent {
+        (
+            theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.08),
+            theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.25),
+            palette.primary,
+            palette.primary_hover,
+            28u8,
+        )
     } else {
         (
-            palette.bg_hover,
+            theme::blend_rgb(palette.bg_hover, Color32::WHITE, 0.04),
+            theme::blend_rgb(palette.bg_surface, palette.bg_canvas, 0.30),
             palette.border_subtle,
             theme::TEXT_SECONDARY,
+            18u8,
         )
     };
     let font_id = FontId::proportional(11.2);
@@ -1700,12 +1806,16 @@ fn compact_badge(ui: &mut Ui, palette: &AlbumPalette, text: &str, accent: bool) 
     let size = vec2((galley.size().x + 20.0).max(48.0), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(11),
-            fill,
-            Stroke::new(1.0_f32, stroke_color),
-            StrokeKind::Inside,
+            11.0,
+            top,
+            bot,
+            stroke_color,
+            1.0,
+            rim_a,
+            0.0,
         );
         let text_pos = pos2(
             rect.center().x - galley.size().x * 0.5,

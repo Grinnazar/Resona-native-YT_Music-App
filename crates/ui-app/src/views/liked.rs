@@ -84,6 +84,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                 // Emblem square tile in dynamic album accent
                                 let (tile_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(114.0), Sense::hover());
+                                theme::paint_soft_shadow(ui.painter(), tile_rect, 12.0, 7.5, 1.1);
                                 theme::paint_rounded_gradient_rect(
                                     ui.painter(),
                                     tile_rect,
@@ -91,10 +92,22 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                     palette.primary_hover,
                                     palette.secondary,
                                     palette.primary,
-                                    Stroke::new(1.0_f32, palette.primary_alpha(120)),
+                                    Stroke::new(1.0_f32, palette.primary_alpha(135)),
+                                );
+                                theme::paint_top_specular_rim(
+                                    ui.painter(),
+                                    tile_rect,
+                                    12.0,
+                                    Color32::from_white_alpha(68),
                                 );
                                 let hr =
                                     Rect::from_center_size(tile_rect.center(), Vec2::splat(48.0));
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    hr.translate(vec2(0.0, 2.0)),
+                                    Icon::HeartFilled,
+                                    Color32::from_black_alpha(72),
+                                );
                                 icons::paint_icon(
                                     ui.painter(),
                                     hr,
@@ -221,13 +234,7 @@ pub fn render_table_header(ui: &mut Ui, palette: &AlbumPalette, show_album: bool
     let avail_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 24.0), Sense::hover());
 
-    ui.painter().line_segment(
-        [
-            egui::pos2(rect.min.x, rect.max.y),
-            egui::pos2(rect.max.x, rect.max.y),
-        ],
-        Stroke::new(1.0_f32, palette.border_subtle),
-    );
+    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.max.y - 1.0, palette);
 
     ui.painter().text(
         egui::pos2(rect.min.x + 22.0, rect.center().y),

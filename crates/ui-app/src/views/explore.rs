@@ -201,11 +201,11 @@ fn mood_chip(
     if ui.is_rect_visible(rect) {
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("mc_h", label)), resp.hovered());
         let sel_t = anim::active_t(ui.ctx(), resp.id.with(("mc_s", label)), selected);
-        let fill = if sel_t > 0.01 {
-            theme::blend_rgb(palette.bg_surface, palette.primary_soft, sel_t)
-        } else {
-            theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t)
-        };
+        let (base_top, base_bot) = theme::elevated_surface_tones(palette, hover_t);
+        let sel_top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.08);
+        let sel_bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.25);
+        let top_fill = theme::blend_rgb(base_top, sel_top, sel_t);
+        let bot_fill = theme::blend_rgb(base_bot, sel_bot, sel_t);
         let border_col = if sel_t > 0.01 {
             palette.primary
         } else if let Some(dot) = accent_dot {
@@ -213,12 +213,16 @@ fn mood_chip(
         } else {
             theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
         };
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(14),
-            fill,
-            Stroke::new(1.0 + sel_t * 0.3, border_col),
-            StrokeKind::Inside,
+            14.0,
+            top_fill,
+            bot_fill,
+            border_col,
+            1.0 + sel_t * 0.3,
+            (22.0 + sel_t.max(hover_t) * 20.0).round() as u8,
+            2.2 + hover_t * 1.4,
         );
         let mut text_x = rect.min.x + 11.0;
         if let Some(dot) = accent_dot {
@@ -277,8 +281,10 @@ fn render_spotlight_card(
         HomeItem::Track(t) => t.video_id.as_str(),
         HomeItem::Playlist(p) => p.browse_id.as_str(),
     };
+    theme::paint_soft_shadow(ui.painter(), art_rect, 10.0, 7.5, 1.1);
     app.art_cache
         .paint_thumbnail(ui, art_rect, thumb_url, CornerRadius::same(10), seed);
+    theme::paint_artwork_sheen_border(ui.painter(), art_rect, 10.0);
     ui.painter().rect_stroke(
         art_rect,
         CornerRadius::same(10),
@@ -413,7 +419,7 @@ fn render_section(
                         );
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         }
         ExploreSectionKind::Shelf => {
@@ -421,24 +427,30 @@ fn render_section(
                 .id_salt(("explore_shelf_v2", sec_idx))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        for item in &section.items {
-                            match item {
-                                HomeItem::Track(track) => {
-                                    views::render_track_card(app, ui, track, actions);
-                                }
-                                HomeItem::Playlist(pl) => {
-                                    views::render_playlist_card(
-                                        app,
-                                        ui,
-                                        pl,
-                                        NavTab::Discover,
-                                        actions,
-                                    );
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(2.0);
+                            ui.spacing_mut().item_spacing.x = 14.0;
+                            for item in &section.items {
+                                match item {
+                                    HomeItem::Track(track) => {
+                                        views::render_track_card(app, ui, track, actions);
+                                    }
+                                    HomeItem::Playlist(pl) => {
+                                        views::render_playlist_card(
+                                            app,
+                                            ui,
+                                            pl,
+                                            NavTab::Discover,
+                                            actions,
+                                        );
+                                    }
                                 }
                             }
-                        }
+                            ui.add_space(4.0);
+                        });
+                        ui.add_space(10.0);
                     });
                 });
         }
@@ -470,25 +482,30 @@ fn render_quick_pick_tile(
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("qp_h", salt)), hovered);
         let active_t = anim::active_t(ui.ctx(), resp.id.with(("qp_a", salt)), is_current);
 
-        let bg = if active_t > 0.01 {
-            theme::blend_rgb(palette.bg_surface, palette.primary_soft, active_t)
-        } else {
-            theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t)
-        };
+        let (base_top, base_bot) = theme::elevated_surface_tones(palette, hover_t);
+        let act_top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.06);
+        let act_bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.25);
+        let top_fill = theme::blend_rgb(base_top, act_top, active_t);
+        let bot_fill = theme::blend_rgb(base_bot, act_bot, active_t);
         let border = if active_t > 0.01 {
             palette.primary
         } else {
             theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
         };
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(10),
-            bg,
-            Stroke::new(1.0 + active_t * 0.25, border),
-            StrokeKind::Inside,
+            10.0,
+            top_fill,
+            bot_fill,
+            border,
+            1.0 + active_t * 0.25,
+            (22.0 + hover_t.max(active_t) * 20.0).round() as u8,
+            3.5 + hover_t * 2.5,
         );
 
         let art_rect = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
+        theme::paint_soft_shadow(ui.painter(), art_rect, 7.0, 3.0, 0.9);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -496,6 +513,7 @@ fn render_quick_pick_tile(
             CornerRadius::same(7),
             &track.video_id,
         );
+        theme::paint_artwork_sheen_border(ui.painter(), art_rect, 7.0);
         if hover_t > 0.02 || is_current {
             let scrim_a = if hover_t > 0.02 {
                 (hover_t * 145.0).round() as u8

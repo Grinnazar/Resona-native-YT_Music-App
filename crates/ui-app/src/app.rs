@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audio_engine::{AudioEngineHandle, AudioTelemetryHandle};
-use egui::{Align2, CornerRadius, Frame, Margin, PointerButton, RichText, Stroke, Vec2};
+use egui::{Align2, Frame, Margin, PointerButton, RichText, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -3340,12 +3340,18 @@ impl YtMusicApp {
             .fade_in(false)
             .show(ctx, |ui| {
                 ui.multiply_opacity(alpha);
-                Frame::new()
-                    .fill(palette.bg_hover)
-                    .stroke(Stroke::new(1.2_f32, border))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
+                let (toast_top, toast_bot) = theme::elevated_surface_tones(&palette, 0.85);
+                theme::elevated_card_frame(
+                    ui,
+                    12.0,
+                    Margin::symmetric(14, 10),
+                    toast_top,
+                    toast_bot,
+                    border,
+                    1.2,
+                    40,
+                    10.0,
+                    |ui| {
                         ui.set_max_width(max_toast_width);
                         ui.horizontal(|ui| {
                             let reserve = if suggest_sign_in { 112.0 } else { 32.0 };
@@ -3383,7 +3389,8 @@ impl YtMusicApp {
                                 actions.push(UiAction::DismissToast);
                             }
                         });
-                    });
+                    },
+                );
             });
     }
 
@@ -3614,6 +3621,9 @@ impl eframe::App for YtMusicApp {
         }
 
         let window_visible = !minimized && !self.window_hidden.load(Ordering::Relaxed);
+        if window_visible && !self.screenshot.is_active() {
+            self.tray.wake_target().verify_visible_window_size(ctx);
+        }
         let suppress_anim = !window_visible;
         self.flush_debounced_volume_save(suppress_anim);
         self.sync_audio_state(ctx);

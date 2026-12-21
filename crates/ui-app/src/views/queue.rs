@@ -26,6 +26,19 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 .inner_margin(Margin::symmetric(16, 16)),
         )
         .show(ctx, |ui| {
+            // Subtle vertical brushed-obsidian drawer chrome + left-edge bevel highlight
+            let drawer_rect = ui.max_rect();
+            let top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.028);
+            let bot = theme::blend_rgb(palette.bg_sidebar, Color32::BLACK, 0.22);
+            theme::paint_vertical_gradient(ui.painter(), drawer_rect, top, bot);
+            ui.painter().line_segment(
+                [
+                    pos2(drawer_rect.min.x + 1.5, drawer_rect.min.y),
+                    pos2(drawer_rect.min.x + 1.5, drawer_rect.max.y),
+                ],
+                Stroke::new(1.0_f32, Color32::from_white_alpha(12)),
+            );
+
             // Drawer header
             ui.horizontal(|ui| {
                 ui.label(
@@ -65,8 +78,9 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 });
             });
 
-            ui.add_space(12.0);
-            ui.separator();
+            ui.add_space(10.0);
+            let (div_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+            theme::paint_etched_divider(ui.painter(), div_r.min.x, div_r.max.x, div_r.min.y, &palette);
             ui.add_space(8.0);
 
             if app.snapshot.queue.is_empty() {
@@ -125,11 +139,18 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 );
                             }
                             if active_t > 0.01 {
-                                ui.painter().rect_filled(
+                                let act_top = palette.primary_alpha(((34.0 + hover_t * 14.0) * active_t).round() as u8);
+                                let act_bot = palette.primary_alpha(((16.0 + hover_t * 10.0) * active_t).round() as u8);
+                                theme::paint_rounded_gradient_rect(
+                                    ui.painter(),
                                     rect,
-                                    CornerRadius::same(8),
-                                    palette.primary_alpha(
-                                        ((26.0 + hover_t * 14.0) * active_t).round() as u8,
+                                    8.0,
+                                    act_top,
+                                    act_top,
+                                    act_bot,
+                                    Stroke::new(
+                                        1.0_f32,
+                                        palette.primary_alpha((active_t * 60.0).round() as u8),
                                     ),
                                 );
                                 let bar_h = (row_h - 20.0) * active_t;
@@ -151,6 +172,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 pos2(rect.min.x + 8.0, rect.min.y + 8.0),
                                 Vec2::splat(38.0),
                             );
+                            theme::paint_soft_shadow(ui.painter(), art_rect, 6.0, 2.8, 0.9);
                             app.art_cache.paint_thumbnail(
                                 ui,
                                 art_rect,
@@ -158,6 +180,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 CornerRadius::same(6),
                                 &track.video_id,
                             );
+                            theme::paint_artwork_sheen_border(ui.painter(), art_rect, 6.0);
 
                             // Focus-gated equalizer overlay on active queue track artwork
                             if active_t > 0.02 {

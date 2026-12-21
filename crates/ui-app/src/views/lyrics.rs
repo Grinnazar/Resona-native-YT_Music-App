@@ -133,13 +133,23 @@ pub fn render_side_panel(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mu
                 .inner_margin(Margin::symmetric(16, 16)),
         )
         .show(ctx, |ui| {
-            // Subtle top ambient accent glow inside side panel
+            // Subtle vertical brushed-obsidian drawer chrome + left-edge bevel + top album wash
             let rect = ui.max_rect();
+            let top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.028);
+            let bot = theme::blend_rgb(palette.bg_sidebar, Color32::BLACK, 0.22);
+            theme::paint_vertical_gradient(ui.painter(), rect, top, bot);
             theme::paint_vertical_gradient(
                 ui.painter(),
                 Rect::from_min_size(rect.min, vec2(rect.width(), 120.0)),
                 palette.primary_alpha(26),
                 Color32::TRANSPARENT,
+            );
+            ui.painter().line_segment(
+                [
+                    pos2(rect.min.x + 1.5, rect.min.y),
+                    pos2(rect.min.x + 1.5, rect.max.y),
+                ],
+                Stroke::new(1.0_f32, Color32::from_white_alpha(12)),
             );
 
             ui.horizontal(|ui| {
@@ -187,8 +197,9 @@ pub fn render_side_panel(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mu
             });
             ui.add_space(8.0);
             render_offset_controls(ui, &palette, app.lyrics_state.offset_ms, actions);
-            ui.add_space(12.0);
-            ui.separator();
+            ui.add_space(10.0);
+            let (div_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+            theme::paint_etched_divider(ui.painter(), div_r.min.x, div_r.max.x, div_r.min.y, &palette);
             ui.add_space(8.0);
 
             render_lyrics_stage(app, ui, &palette, true, actions);
@@ -201,13 +212,19 @@ fn render_now_playing_focus_card(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
+    let (card_top, card_bot) = theme::elevated_surface_tones(palette, 0.15);
     let Some(track) = app.snapshot.current_track.clone() else {
-        Frame::new()
-            .fill(palette.bg_surface)
-            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(20))
-            .show(ui, |ui| {
+        theme::elevated_card_frame(
+            ui,
+            14.0,
+            Margin::same(20),
+            card_top,
+            card_bot,
+            palette.border_subtle,
+            1.0,
+            30,
+            7.0,
+            |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
                     RichText::new("Nothing Playing")
@@ -221,19 +238,22 @@ fn render_now_playing_focus_card(
                         .size(12.5)
                         .color(theme::TEXT_MUTED),
                 );
-            });
+            },
+        );
         return;
     };
 
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(
-            1.0_f32,
-            theme::blend_rgb(palette.border_subtle, palette.primary, 0.30),
-        ))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
+    theme::elevated_card_frame(
+        ui,
+        14.0,
+        Margin::same(14),
+        card_top,
+        card_bot,
+        theme::blend_rgb(palette.border_subtle, palette.primary, 0.32),
+        1.0,
+        36,
+        8.5,
+        |ui| {
             ui.set_width(ui.available_width());
             let art_side = (ui.available_width()).min(194.0);
             let (art_rect, art_resp) =
@@ -268,6 +288,7 @@ fn render_now_playing_focus_card(
                 palette.primary_alpha((44.0 + breath * 36.0).min(140.0).round() as u8),
                 Color32::TRANSPARENT,
             );
+            theme::paint_soft_shadow(ui.painter(), art_rect, 10.0, 7.5, 1.1);
             ui.painter().rect_filled(
                 art_rect.expand(2.5 + if reactive.active { reactive.bass * 1.6 } else { 0.0 }),
                 CornerRadius::same(13),
@@ -280,6 +301,7 @@ fn render_now_playing_focus_card(
                 CornerRadius::same(10),
                 &track.video_id,
             );
+            theme::paint_artwork_sheen_border(ui.painter(), art_rect, 10.0);
             ui.painter().rect_stroke(
                 art_rect,
                 CornerRadius::same(10),

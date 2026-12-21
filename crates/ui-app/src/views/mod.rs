@@ -14,8 +14,8 @@ pub mod settings;
 pub mod sidebar;
 
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Margin, Rect, RichText, Sense,
+    Stroke, Ui, Vec2, pos2, vec2,
 };
 use ytm_core::{ArtistRef, ArtistSummary, LikeStatus, PlaybackStatus, PlaylistSummary, Track};
 
@@ -268,7 +268,10 @@ pub fn render_track_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
+        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
+        let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
         let border = if is_current {
             card_pal.primary
         } else if hover_t > 0.01 {
@@ -277,18 +280,24 @@ pub fn render_track_card(
             global_pal.border_subtle
         };
         let border_w = if is_current { 1.4 } else { 1.0 + hover_t * 0.35 };
+        let highlight_a = (24.0 + hover_t * 22.0 + if is_current { 10.0 } else { 0.0 }).round() as u8;
+        let shadow_elev = 4.5 + hover_t * 3.5 + if is_current { 1.5 } else { 0.0 };
 
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(theme::CARD_RADIUS),
-            fill,
-            Stroke::new(border_w, border),
-            StrokeKind::Inside,
+            theme::CARD_RADIUS as f32,
+            top_fill,
+            bottom_fill,
+            border,
+            border_w,
+            highlight_a,
+            shadow_elev,
         );
 
         // Subtle per-card top tint on hover
         if hover_t > 0.02 || is_current {
-            let glow_a = ((if is_current { 22.0 } else { 0.0 }) + hover_t * 28.0).round() as u8;
+            let glow_a = ((if is_current { 24.0 } else { 0.0 }) + hover_t * 30.0).round() as u8;
             theme::paint_radial_glow(
                 ui.painter(),
                 rect,
@@ -300,6 +309,7 @@ pub fn render_track_card(
             );
         }
 
+        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 4.5 + hover_t * 1.8, 0.95);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -307,6 +317,7 @@ pub fn render_track_card(
             CornerRadius::same(8),
             &track.video_id,
         );
+        theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
 
         // Smooth Play / focus-gated equalizer badge in bottom-right of cover art
         let badge_t = if is_current { 1.0 } else { hover_t };
@@ -316,17 +327,27 @@ pub fn render_track_card(
             let badge_center = pos2(art_rect.max.x - 22.0, art_rect.max.y - 22.0 + slide_y);
             let alpha = (badge_t * 255.0).round() as u8;
 
-            // Soft drop shadow
+            // Soft feathered drop shadow
             ui.painter().circle_filled(
-                badge_center + vec2(0.0, 2.0),
-                radius + 2.0,
-                Color32::from_black_alpha((badge_t * 105.0).round() as u8),
+                badge_center + vec2(0.0, 3.0),
+                radius + 3.0,
+                Color32::from_black_alpha((badge_t * 68.0).round() as u8),
+            );
+            ui.painter().circle_filled(
+                badge_center + vec2(0.0, 1.5),
+                radius + 1.0,
+                Color32::from_black_alpha((badge_t * 110.0).round() as u8),
             );
             let badge_fill = theme::with_alpha(
                 theme::blend_rgb(card_pal.primary, card_pal.primary_hover, hover_t),
                 alpha,
             );
             ui.painter().circle_filled(badge_center, radius, badge_fill);
+            ui.painter().circle_stroke(
+                badge_center,
+                radius - 0.5,
+                Stroke::new(1.0_f32, Color32::from_white_alpha((badge_t * 48.0).round() as u8)),
+            );
 
             if is_current {
                 let eq_alpha = ((1.0 - hover_t) * 255.0).round() as u8;
@@ -441,19 +462,26 @@ pub fn render_playlist_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
+        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
+        let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
         let border = if hover_t > 0.01 {
             theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85)
         } else {
             global_pal.border_subtle
         };
 
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(theme::CARD_RADIUS),
-            fill,
-            Stroke::new(1.0 + hover_t * 0.35, border),
-            StrokeKind::Inside,
+            theme::CARD_RADIUS as f32,
+            top_fill,
+            bottom_fill,
+            border,
+            1.0 + hover_t * 0.35,
+            (24.0 + hover_t * 22.0).round() as u8,
+            4.5 + hover_t * 3.5,
         );
 
         if hover_t > 0.02 {
@@ -463,12 +491,13 @@ pub fn render_playlist_card(
                 pos2(rect.center().x, rect.min.y + 42.0),
                 card_w * 0.72,
                 92.0,
-                card_pal.primary_alpha((hover_t * 30.0).round() as u8),
+                card_pal.primary_alpha((hover_t * 32.0).round() as u8),
                 Color32::TRANSPARENT,
             );
         }
 
         let art_rect = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
+        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 4.5 + hover_t * 1.8, 0.95);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -476,6 +505,7 @@ pub fn render_playlist_card(
             CornerRadius::same(8),
             &playlist.browse_id,
         );
+        theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
 
         if hover_t > 0.02 {
             let radius = 16.0 * (0.86 + 0.14 * hover_t);
@@ -483,14 +513,24 @@ pub fn render_playlist_card(
             let badge_center = pos2(art_rect.max.x - 22.0, art_rect.max.y - 22.0 + slide_y);
             let alpha = (hover_t * 255.0).round() as u8;
             ui.painter().circle_filled(
-                badge_center + vec2(0.0, 2.0),
-                radius + 2.0,
-                Color32::from_black_alpha((hover_t * 105.0).round() as u8),
+                badge_center + vec2(0.0, 3.0),
+                radius + 3.0,
+                Color32::from_black_alpha((hover_t * 68.0).round() as u8),
+            );
+            ui.painter().circle_filled(
+                badge_center + vec2(0.0, 1.5),
+                radius + 1.0,
+                Color32::from_black_alpha((hover_t * 110.0).round() as u8),
             );
             ui.painter().circle_filled(
                 badge_center,
                 radius,
                 theme::with_alpha(card_pal.primary, alpha),
+            );
+            ui.painter().circle_stroke(
+                badge_center,
+                radius - 0.5,
+                Stroke::new(1.0_f32, Color32::from_white_alpha((hover_t * 48.0).round() as u8)),
             );
             let icon_rect = Rect::from_center_size(
                 badge_center + vec2(1.0, 0.0),
@@ -573,15 +613,22 @@ pub fn render_artist_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
+        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
+        let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
         let border = theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85);
 
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(theme::CARD_RADIUS + 2),
-            fill,
-            Stroke::new(1.0 + hover_t * 0.4, border),
-            StrokeKind::Inside,
+            (theme::CARD_RADIUS + 2) as f32,
+            top_fill,
+            bottom_fill,
+            border,
+            1.0 + hover_t * 0.4,
+            (24.0 + hover_t * 22.0).round() as u8,
+            4.5 + hover_t * 3.5,
         );
 
         if hover_t > 0.02 {
@@ -599,6 +646,18 @@ pub fn render_artist_card(
         let avatar_rect = Rect::from_center_size(
             pos2(rect.center().x, rect.min.y + 14.0 + avatar_size * 0.5),
             Vec2::splat(avatar_size),
+        );
+
+        // Soft circular drop shadow beneath artist avatar
+        ui.painter().circle_filled(
+            avatar_rect.center() + vec2(0.0, 5.0),
+            avatar_size * 0.5 + 3.0,
+            Color32::from_black_alpha(64),
+        );
+        ui.painter().circle_filled(
+            avatar_rect.center() + vec2(0.0, 2.0),
+            avatar_size * 0.5 + 1.0,
+            Color32::from_black_alpha(96),
         );
 
         // Circular avatar with dominant-color hover ring
@@ -710,9 +769,26 @@ pub fn render_track_row(
             );
         }
         if active_t > 0.01 {
-            let active_bg = palette.primary_alpha(((24.0 + hover_t * 14.0) * active_t).round() as u8);
-            ui.painter()
-                .rect_filled(row_rect, CornerRadius::same(8), active_bg);
+            let active_top = palette.primary_alpha(((34.0 + hover_t * 14.0) * active_t).round() as u8);
+            let active_bot = palette.primary_alpha(((16.0 + hover_t * 10.0) * active_t).round() as u8);
+            theme::paint_rounded_gradient_rect(
+                ui.painter(),
+                row_rect,
+                8.0,
+                active_top,
+                active_top,
+                active_bot,
+                Stroke::new(
+                    1.0_f32,
+                    palette.primary_alpha((active_t * 58.0).round() as u8),
+                ),
+            );
+            theme::paint_top_specular_rim(
+                ui.painter(),
+                row_rect,
+                8.0,
+                Color32::from_white_alpha((active_t * 20.0).round() as u8),
+            );
             let bar_h = (row_height - 20.0) * active_t;
             let bar = Rect::from_center_size(
                 pos2(row_rect.min.x + 1.5, row_rect.center().y),
@@ -771,11 +847,12 @@ pub fn render_track_row(
             );
         }
 
-        // 40x40 rounded mini artwork
+        // 40x40 rounded mini artwork with subtle contact shadow and glass rim
         let art_rect = Rect::from_min_size(
             pos2(row_rect.min.x + 42.0, row_rect.min.y + 7.0),
             Vec2::splat(40.0),
         );
+        theme::paint_soft_shadow(ui.painter(), art_rect, 6.0, 2.8, 0.85);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -783,6 +860,7 @@ pub fn render_track_row(
             CornerRadius::same(6),
             &track.video_id,
         );
+        theme::paint_artwork_sheen_border(ui.painter(), art_rect, 6.0);
 
         // Right-aligned action cluster + duration
         let right_cluster_w = 186.0;
@@ -1003,18 +1081,37 @@ pub fn render_sign_in_prompt(
 ) {
     ui.add_space(48.0);
     ui.vertical_centered(|ui| {
-        Frame::new()
-            .fill(palette.bg_surface)
-            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(36, 32))
-            .show(ui, |ui| {
+        let (card_top, card_bot) = theme::elevated_surface_tones(palette, 0.15);
+        theme::elevated_card_frame(
+            ui,
+            14.0,
+            Margin::symmetric(36, 32),
+            card_top,
+            card_bot,
+            palette.border_subtle,
+            1.0,
+            34,
+            9.0,
+            |ui| {
                 ui.set_max_width(420.0);
                 ui.vertical_centered(|ui| {
                     let (emblem_rect, _) =
                         ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(emblem_rect.center(), 28.0, palette.primary_soft);
+                    ui.painter().circle_filled(
+                        emblem_rect.center() + vec2(0.0, 3.0),
+                        29.0,
+                        Color32::from_black_alpha(68),
+                    );
+                    ui.painter().circle_filled(
+                        emblem_rect.center(),
+                        28.0,
+                        palette.primary_soft,
+                    );
+                    ui.painter().circle_stroke(
+                        emblem_rect.center(),
+                        27.5,
+                        Stroke::new(1.0_f32, palette.primary_alpha(120)),
+                    );
                     let icon_rect =
                         Rect::from_center_size(emblem_rect.center(), Vec2::splat(26.0));
                     icons::paint_icon(ui.painter(), icon_rect, icon, palette.primary);
@@ -1037,7 +1134,8 @@ pub fn render_sign_in_prompt(
                         actions.push(UiAction::OpenAuthModal);
                     }
                 });
-            });
+            },
+        );
     });
 }
 
@@ -1048,12 +1146,17 @@ pub fn render_error_banner(
     message: &str,
     on_retry: impl FnOnce(),
 ) {
-    Frame::new()
-        .fill(Color32::from_rgb(0x26, 0x16, 0x1A))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5C, 0x26, 0x30)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
+    theme::elevated_card_frame(
+        ui,
+        10.0,
+        Margin::symmetric(16, 12),
+        Color32::from_rgb(0x2D, 0x19, 0x1E),
+        Color32::from_rgb(0x20, 0x11, 0x15),
+        Color32::from_rgb(0x5C, 0x26, 0x30),
+        1.0,
+        24,
+        5.0,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(message)
@@ -1066,5 +1169,6 @@ pub fn render_error_banner(
                     }
                 });
             });
-        });
+        },
+    );
 }

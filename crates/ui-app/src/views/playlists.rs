@@ -249,6 +249,7 @@ fn render_detail(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>)
                             ui.horizontal(|ui| {
                                 let (art_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(138.0), Sense::hover());
+                                theme::paint_soft_shadow(ui.painter(), art_rect, 10.0, 8.0, 1.1);
                                 ui.painter().rect_filled(
                                     art_rect.expand(3.0),
                                     CornerRadius::same(13),
@@ -261,6 +262,7 @@ fn render_detail(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>)
                                     CornerRadius::same(10),
                                     &browse_seed,
                                 );
+                                theme::paint_artwork_sheen_border(ui.painter(), art_rect, 10.0);
 
                                 ui.add_space(18.0);
                                 ui.vertical(|ui| {

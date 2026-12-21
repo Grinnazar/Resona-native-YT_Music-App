@@ -32,12 +32,18 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
         .order(Order::Foreground)
         .fade_in(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.bg_surface)
-                .stroke(Stroke::new(1.0_f32, palette.border_strong))
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::symmetric(22, 18))
-                .show(ui, |ui| {
+            let (mod_top, mod_bot) = theme::elevated_surface_tones(&palette, 0.3);
+            theme::elevated_card_frame(
+                ui,
+                16.0,
+                Margin::symmetric(22, 18),
+                mod_top,
+                mod_bot,
+                palette.border_strong,
+                1.0,
+                44,
+                16.0,
+                |ui| {
                     ui.set_min_width(modal_w);
                     ui.set_max_width(modal_w);
 
@@ -153,7 +159,8 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         ui.add_space(10.0);
                         render_manual_disclosure(app, ui, &palette, modal_w, inner_card_w, actions);
                     }
-                });
+                },
+            );
         });
 }
 
@@ -167,12 +174,13 @@ fn render_one_click_browser_card(
     let browsers = &app.auth_modal.detected_browsers;
     let primary = &browsers[0];
 
-    Frame::new()
-        .fill(palette.bg_sidebar)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
+    theme::recessed_well_frame(
+        ui,
+        12.0,
+        Margin::same(14),
+        palette.bg_sidebar,
+        palette.border_subtle,
+        |ui| {
             ui.set_min_width(inner_w);
             ui.set_max_width(inner_w);
 
@@ -194,8 +202,19 @@ fn render_one_click_browser_card(
             };
             let draw_rect =
                 egui::Rect::from_center_size(btn_rect.0.center(), btn_rect.0.size() * press_scale);
-            ui.painter()
-                .rect_filled(draw_rect, CornerRadius::same(21), fill);
+            let top_col = theme::blend_rgb(fill, Color32::WHITE, 0.14);
+            let bot_col = theme::blend_rgb(fill, Color32::BLACK, 0.16);
+            theme::paint_elevated_surface(
+                ui.painter(),
+                draw_rect,
+                21.0,
+                top_col,
+                bot_col,
+                Color32::from_white_alpha(48),
+                1.0,
+                64,
+                5.5 + hover_t * 2.5,
+            );
 
             // Center icon + bold text
             let galley = ui.painter().layout_no_wrap(

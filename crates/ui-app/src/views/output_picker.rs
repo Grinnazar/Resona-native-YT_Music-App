@@ -1,6 +1,6 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Order,
-    Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Align, Align2, CornerRadius, CursorIcon, FontId, Id, Layout, Margin, Order, Rect, RichText,
+    Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
 use crate::anim;
@@ -45,18 +45,18 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
         .order(Order::Foreground)
         .fade_in(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.bg_surface)
-                .stroke(Stroke::new(1.0_f32, palette.border_strong))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(12, 11))
-                .shadow(egui::Shadow {
-                    offset: [0, 8],
-                    blur: 24,
-                    spread: 2,
-                    color: Color32::from_black_alpha(150),
-                })
-                .show(ui, |ui| {
+            let (pop_top, pop_bot) = theme::elevated_surface_tones(&palette, 0.35);
+            theme::elevated_card_frame(
+                ui,
+                12.0,
+                Margin::symmetric(12, 11),
+                pop_top,
+                pop_bot,
+                palette.border_strong,
+                1.0,
+                40,
+                12.0,
+                |ui| {
                     ui.set_min_width(pop_w - 24.0);
                     ui.set_max_width(pop_w - 24.0);
 
@@ -165,7 +165,8 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
                                 }
                             }
                         });
-                });
+                },
+            );
         });
 
     let clicked_outside = ctx.input(|i| {

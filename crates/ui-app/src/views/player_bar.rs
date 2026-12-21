@@ -21,14 +21,27 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
         .resizable(false)
         .frame(Frame::new().fill(palette.bg_sidebar).inner_margin(Margin::ZERO))
         .show(ctx, |ui| {
-            // Subtle ambient album-color wash along the top edge of the player bar
+            // Sculpted brushed-obsidian dock gradient + subtle top specular bevel + album wash
             let full_rect = ui.max_rect();
-            let wash_rect = Rect::from_min_size(full_rect.min, vec2(full_rect.width(), 32.0));
+            let dock_top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.036);
+            let dock_bottom = theme::blend_rgb(palette.bg_sidebar, Color32::BLACK, 0.28);
+            theme::paint_vertical_gradient(ui.painter(), full_rect, dock_top, dock_bottom);
+
+            let wash_rect = Rect::from_min_size(full_rect.min, vec2(full_rect.width(), 38.0));
             theme::paint_vertical_gradient(
                 ui.painter(),
                 wash_rect,
-                palette.primary_alpha(26),
+                palette.primary_alpha(28),
                 Color32::TRANSPARENT,
+            );
+
+            // Faint overhead catchlight right beneath the scrub groove
+            ui.painter().line_segment(
+                [
+                    pos2(full_rect.min.x, full_rect.min.y + 3.5),
+                    pos2(full_rect.max.x, full_rect.min.y + 3.5),
+                ],
+                Stroke::new(1.0_f32, Color32::from_white_alpha(16)),
             );
 
             // 1. Full-width top-edge interactive scrub bar
@@ -121,8 +134,10 @@ fn render_scrub_bar(
         let bar_rect = Rect::from_min_size(hit_rect.min, vec2(hit_rect.width(), bar_h));
         let painter = ui.painter();
 
-        // Rail background
-        painter.rect_filled(bar_rect, CornerRadius::ZERO, palette.border_subtle);
+        // Recessed groove rail background
+        let rail_top = theme::blend_rgb(palette.bg_canvas, Color32::BLACK, 0.48);
+        let rail_bot = theme::blend_rgb(palette.border_subtle, palette.bg_sidebar, 0.35);
+        theme::paint_vertical_gradient(painter, bar_rect, rail_top, rail_bot);
 
         let progress = if dur_ms > 0 {
             (pos_ms_f64 / dur_ms as f64).clamp(0.0, 1.0) as f32
@@ -140,15 +155,13 @@ fn render_scrub_bar(
             painter.rect_filled(buf_rect, CornerRadius::ZERO, palette.border_strong);
         }
 
-        // Dynamic album-accent played progress bar (glides smoothly at ~42fps when focused)
+        // Dynamic album-accent played progress bar with subtle horizontal luminance sheen
         let fill_w = bar_rect.width() * progress;
         if fill_w > 0.0 {
             let played_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
-            painter.rect_filled(
-                played_rect,
-                CornerRadius::ZERO,
-                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t * 0.5),
-            );
+            let left_col = theme::blend_rgb(palette.primary, palette.secondary, 0.25);
+            let right_col = theme::blend_rgb(palette.primary, palette.primary_hover, 0.45 + hover_t * 0.45);
+            theme::paint_horizontal_gradient(painter, played_rect, left_col, right_col);
         }
 
         // Paint playhead dot, expanding hover/drag thumb, and fading timestamp preview on
@@ -180,6 +193,11 @@ fn render_scrub_bar(
 
                 if hover_t > 0.02 {
                     let halo_a = (hover_t * (88.0 + drag_t * 32.0)).round() as u8;
+                    overlay.circle_filled(
+                        thumb_center + vec2(0.0, 1.5),
+                        r + 1.0,
+                        Color32::from_black_alpha((hover_t * 120.0).round() as u8),
+                    );
                     overlay.circle_filled(
                         thumb_center,
                         r + 4.0 + drag_t * 1.5,
@@ -222,16 +240,17 @@ fn render_scrub_bar(
                             vec2(52.0, 22.0),
                         );
                         let a_u8 = (tip_alpha * 255.0).round() as u8;
-                        overlay.rect_filled(
+                        let (tip_top, tip_bot) = theme::elevated_surface_tones(palette, 1.0);
+                        theme::paint_elevated_surface(
+                            &overlay,
                             tip_rect,
-                            CornerRadius::same(7),
-                            theme::with_alpha(palette.bg_hover, a_u8),
-                        );
-                        overlay.rect_stroke(
-                            tip_rect,
-                            CornerRadius::same(7),
-                            Stroke::new(1.0_f32, theme::with_alpha(palette.primary, a_u8)),
-                            egui::StrokeKind::Inside,
+                            7.0,
+                            theme::with_alpha(tip_top, a_u8),
+                            theme::with_alpha(tip_bot, a_u8),
+                            theme::with_alpha(palette.primary, a_u8),
+                            1.0,
+                            (tip_alpha * 38.0).round() as u8,
+                            tip_alpha * 5.0,
                         );
                         overlay.text(
                             tip_rect.center(),
@@ -301,6 +320,7 @@ fn render_left_track_cluster(
                 &reactive,
             );
         }
+        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 4.5 + art_hover_t * 1.5, 1.0);
         ui.painter().rect_filled(
             art_rect.expand(1.5 + breath * 1.1),
             CornerRadius::same(10),
@@ -313,6 +333,7 @@ fn render_left_track_cluster(
             CornerRadius::same(8),
             &track.video_id,
         );
+        theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
         let border_alpha = (38.0 + breath * 78.0 + art_hover_t * 50.0).min(210.0).round() as u8;
         ui.painter().rect_stroke(
             art_rect,
@@ -699,20 +720,34 @@ fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Opti
         let hover_t = anim::hover_t_with_duration(ui.ctx(), resp.id.with("vol_hover"), active, 0.13);
         let drag_t =
             anim::active_t_with_duration(ui.ctx(), resp.id.with("vol_drag"), resp.dragged(), 0.10);
-        let track_h = 4.0 + hover_t * 1.5;
+        let track_h = 4.5 + hover_t * 1.5;
         let track = Rect::from_center_size(rect.center(), vec2(slider_w, track_h));
-        let cr = CornerRadius::same((track_h * 0.5).round() as u8);
+        let r_f = track_h * 0.5;
+        let cr = CornerRadius::same(r_f.round() as u8);
 
-        ui.painter().rect_filled(track, cr, palette.border_strong);
+        theme::paint_recessed_well(
+            ui.painter(),
+            track,
+            r_f,
+            palette.bg_canvas,
+            palette.border_subtle,
+        );
 
         let fill_w = slider_w * display;
-        let fill_rect = Rect::from_min_size(track.min, vec2(fill_w, track_h));
-        let fill_color = theme::blend_rgb(theme::TEXT_PRIMARY, palette.primary, hover_t);
-        ui.painter().rect_filled(fill_rect, cr, fill_color);
+        if fill_w > 0.5 {
+            let fill_rect = Rect::from_min_size(track.min, vec2(fill_w, track_h));
+            let fill_color = theme::blend_rgb(theme::TEXT_PRIMARY, palette.primary, hover_t);
+            ui.painter().rect_filled(fill_rect, cr, fill_color);
+        }
 
         if hover_t > 0.02 {
             let thumb_pos = pos2(track.min.x + fill_w, track.center().y);
             let r = (5.8 + drag_t * 0.9) * hover_t;
+            ui.painter().circle_filled(
+                thumb_pos + vec2(0.0, 1.5),
+                r + 1.0,
+                Color32::from_black_alpha((hover_t * 115.0).round() as u8),
+            );
             ui.painter().circle_filled(
                 thumb_pos,
                 r + 2.8 + drag_t * 1.2,
@@ -736,16 +771,17 @@ fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Opti
                 egui::Order::Tooltip,
                 egui::Id::new("volume_hover_tip"),
             ));
-            overlay.rect_filled(
+            let (tip_top, tip_bot) = theme::elevated_surface_tones(palette, 1.0);
+            theme::paint_elevated_surface(
+                &overlay,
                 tip_rect,
-                CornerRadius::same(6),
-                theme::with_alpha(palette.bg_hover, a_u8),
-            );
-            overlay.rect_stroke(
-                tip_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0_f32, theme::with_alpha(palette.primary, a_u8)),
-                egui::StrokeKind::Inside,
+                6.0,
+                theme::with_alpha(tip_top, a_u8),
+                theme::with_alpha(tip_bot, a_u8),
+                theme::with_alpha(palette.primary, a_u8),
+                1.0,
+                (tip_alpha * 34.0).round() as u8,
+                tip_alpha * 4.5,
             );
             overlay.text(
                 tip_rect.center(),

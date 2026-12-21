@@ -1,7 +1,7 @@
 use egui::load::SizedTexture;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Id, Image, Layout, Margin, Order,
-    Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 
 use crate::anim;
@@ -24,9 +24,24 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 .inner_margin(Margin::symmetric(10, 10)),
         )
         .show(ctx, |ui| {
+            // Subtle vertical brushed-obsidian material gradient across the sidebar rail
+            let rail_rect = ui.max_rect();
+            let rail_top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.028);
+            let rail_bottom = theme::blend_rgb(palette.bg_sidebar, Color32::BLACK, 0.22);
+            theme::paint_vertical_gradient(ui.painter(), rail_rect, rail_top, rail_bottom);
+            // Faint vertical inner-edge highlight beside the right seam
+            ui.painter().line_segment(
+                [
+                    pos2(rail_rect.max.x - 1.5, rail_rect.min.y),
+                    pos2(rail_rect.max.x - 1.5, rail_rect.max.y),
+                ],
+                Stroke::new(1.0_f32, Color32::from_white_alpha(10)),
+            );
+
             // Brand header with embedded Resona app icon
             ui.horizontal(|ui| {
                 let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                theme::paint_soft_shadow(ui.painter(), logo_rect, 7.0, 4.0, 0.95);
                 ui.painter().rect_filled(
                     logo_rect.expand(1.5),
                     CornerRadius::same(9),
@@ -36,6 +51,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                     Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
                         .corner_radius(CornerRadius::same(7))
                         .paint_at(ui, logo_rect);
+                    theme::paint_artwork_sheen_border(ui.painter(), logo_rect, 7.0);
                 } else {
                     ui.painter()
                         .rect_filled(logo_rect, CornerRadius::same(7), palette.primary);
@@ -268,18 +284,18 @@ pub fn render_style_picker_popover(
         .order(Order::Foreground)
         .fade_in(false)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.bg_surface)
-                .stroke(Stroke::new(1.0_f32, palette.border_strong))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(12, 11))
-                .shadow(egui::Shadow {
-                    offset: [0, 8],
-                    blur: 24,
-                    spread: 2,
-                    color: Color32::from_black_alpha(150),
-                })
-                .show(ui, |ui| {
+            let (pop_top, pop_bot) = theme::elevated_surface_tones(&palette, 0.35);
+            theme::elevated_card_frame(
+                ui,
+                12.0,
+                Margin::symmetric(12, 11),
+                pop_top,
+                pop_bot,
+                palette.border_strong,
+                1.0,
+                40,
+                12.0,
+                |ui| {
                     ui.set_min_width(pop_w - 24.0);
                     ui.set_max_width(pop_w - 24.0);
 
@@ -340,21 +356,27 @@ pub fn render_style_picker_popover(
                                         anim::active_t(ui.ctx(), resp.id.with("sty_s"), selected);
 
                                     if sel_t > 0.01 {
-                                        ui.painter().rect(
+                                        let sel_top = theme::blend_rgb(
+                                            palette.primary_soft,
+                                            Color32::WHITE,
+                                            0.05,
+                                        );
+                                        let sel_bot = theme::blend_rgb(
+                                            palette.primary_soft,
+                                            palette.bg_canvas,
+                                            0.26,
+                                        );
+                                        let a = (sel_t * 255.0).round() as u8;
+                                        theme::paint_elevated_surface(
+                                            ui.painter(),
                                             row_rect,
-                                            CornerRadius::same(8),
-                                            theme::with_alpha(
-                                                palette.primary_soft,
-                                                (sel_t * 255.0).round() as u8,
-                                            ),
-                                            Stroke::new(
-                                                1.0_f32,
-                                                theme::with_alpha(
-                                                    palette.primary,
-                                                    (sel_t * 255.0).round() as u8,
-                                                ),
-                                            ),
-                                            StrokeKind::Inside,
+                                            8.0,
+                                            theme::with_alpha(sel_top, a),
+                                            theme::with_alpha(sel_bot, a),
+                                            theme::with_alpha(palette.primary, a),
+                                            1.0,
+                                            (sel_t * 26.0).round() as u8,
+                                            0.0,
                                         );
                                     }
                                     if hover_t > 0.01 && sel_t < 0.99 {
@@ -413,7 +435,8 @@ pub fn render_style_picker_popover(
                                 }
                             }
                         });
-                });
+                },
+            );
         });
 
     // Dismiss popover when user clicks anywhere outside both the popover and its toggle button.
@@ -450,14 +473,24 @@ fn render_install_app_button(
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered() && !app.installing_app;
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("inst_h"), hovered);
-        let bg = theme::blend_rgb(palette.bg_surface, palette.primary_soft, hover_t);
+        let (base_top, base_bot) = theme::elevated_surface_tones(palette, hover_t * 0.4);
+        let top_fill = theme::blend_rgb(base_top, palette.primary_soft, hover_t * 0.85);
+        let bot_fill = theme::blend_rgb(
+            base_bot,
+            theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.25),
+            hover_t * 0.85,
+        );
         let border = theme::blend_rgb(palette.border_subtle, palette.primary, hover_t);
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             rect,
-            CornerRadius::same(8),
-            bg,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
+            8.0,
+            top_fill,
+            bot_fill,
+            border,
+            1.0,
+            (24.0 + hover_t * 18.0).round() as u8,
+            2.5 + hover_t * 1.5,
         );
 
         let icon_rect = Rect::from_center_size(
@@ -509,16 +542,29 @@ fn render_sidebar_footer(
         let hovered = style_resp.hovered();
         let active_t = anim::active_t(ui.ctx(), style_resp.id.with("st_a"), active);
         let hover_t = anim::hover_t(ui.ctx(), style_resp.id.with("st_h"), hovered);
-        let base_bg = theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t);
-        let bg = theme::blend_rgb(base_bg, palette.primary_soft, active_t);
+        let (base_top, base_bot) = theme::elevated_surface_tones(palette, hover_t);
+        let top_fill = theme::blend_rgb(
+            base_top,
+            theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.06),
+            active_t,
+        );
+        let bot_fill = theme::blend_rgb(
+            base_bot,
+            theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.28),
+            active_t,
+        );
         let base_border = theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
         let border = theme::blend_rgb(base_border, palette.primary, active_t);
-        ui.painter().rect(
+        theme::paint_elevated_surface(
+            ui.painter(),
             style_rect,
-            CornerRadius::same(8),
-            bg,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
+            8.0,
+            top_fill,
+            bot_fill,
+            border,
+            1.0,
+            (22.0 + hover_t.max(active_t) * 18.0).round() as u8,
+            2.2 + hover_t * 1.2,
         );
 
         let swatch_center = pos2(style_rect.min.x + 16.0, style_rect.center().y);
@@ -570,13 +616,21 @@ fn render_sidebar_footer(
                     release.version
                 ));
             if ui.is_rect_visible(btn_rect) {
-                let fill = if btn_resp.hovered() {
-                    palette.primary_hover
-                } else {
-                    palette.primary
-                };
-                ui.painter()
-                    .rect_filled(btn_rect, CornerRadius::same(8), fill);
+                let hover_t = anim::hover_t(ui.ctx(), btn_resp.id.with("upd_h"), btn_resp.hovered());
+                let base_col = theme::blend_rgb(palette.primary, palette.primary_hover, hover_t);
+                let top_col = theme::blend_rgb(base_col, Color32::WHITE, 0.14);
+                let bot_col = theme::blend_rgb(base_col, Color32::BLACK, 0.18);
+                theme::paint_elevated_surface(
+                    ui.painter(),
+                    btn_rect,
+                    8.0,
+                    top_col,
+                    bot_col,
+                    Color32::from_white_alpha(44),
+                    1.0,
+                    58,
+                    3.2 + hover_t * 1.6,
+                );
                 let ir = Rect::from_center_size(
                     pos2(btn_rect.min.x + 18.0, btn_rect.center().y),
                     Vec2::splat(12.5),
@@ -759,7 +813,7 @@ fn nav_item(
         let hover_t = anim::hover_t(ui.ctx(), response.id.with("nav_h"), hovered);
         let active_t = anim::active_t(ui.ctx(), response.id.with("nav_a"), active);
 
-        // Smooth hover fill crossfading seamlessly into active pill fill
+        // Smooth hover fill crossfading seamlessly into sculpted active pill fill
         if hover_t > 0.01 && active_t < 0.99 {
             ui.painter().rect_filled(
                 rect,
@@ -771,20 +825,35 @@ fn nav_item(
             );
         }
         if active_t > 0.01 {
-            ui.painter().rect_filled(
+            let a = (active_t * 255.0).round() as u8;
+            let top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.06);
+            let bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.28);
+            theme::paint_elevated_surface(
+                ui.painter(),
                 rect,
-                CornerRadius::same(7),
-                theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                7.0,
+                theme::with_alpha(top, a),
+                theme::with_alpha(bot, a),
+                theme::with_alpha(palette.primary_alpha(120), a),
+                1.0,
+                (active_t * 28.0).round() as u8,
+                active_t * 2.2,
             );
             let pill_h = (h - 12.0) * active_t;
             let pill = Rect::from_center_size(
                 pos2(rect.min.x + 1.5, rect.center().y),
                 vec2(3.0, pill_h.max(2.0)),
             );
+            // Soft indicator bloom
+            ui.painter().rect_filled(
+                pill.expand2(vec2(2.5, 1.5)),
+                CornerRadius::same(4),
+                palette.primary_alpha((active_t * 72.0).round() as u8),
+            );
             ui.painter().rect_filled(
                 pill,
                 CornerRadius::same(2),
-                theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
+                theme::with_alpha(palette.primary, a),
             );
         }
 
@@ -841,17 +910,28 @@ fn render_account_card(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(8, 7))
-        .show(ui, |ui| {
+    let (card_top, card_bot) = theme::elevated_surface_tones(palette, 0.0);
+    theme::elevated_card_frame(
+        ui,
+        9.0,
+        Margin::symmetric(8, 7),
+        card_top,
+        card_bot,
+        palette.border_subtle,
+        1.0,
+        24,
+        3.0,
+        |ui| {
             ui.set_width(ui.available_width());
             if let Some(account) = app.account.clone() {
                 ui.horizontal(|ui| {
                     let (avatar_rect, _) =
                         ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        avatar_rect.center() + vec2(0.0, 1.5),
+                        15.5,
+                        Color32::from_black_alpha(68),
+                    );
                     if let Some(url) = account.avatar_url.as_deref() {
                         app.art_cache.paint_thumbnail(
                             ui,
@@ -918,7 +998,7 @@ fn render_account_card(
                 });
             } else {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = 5.0;
                     ui.horizontal(|ui| {
                         let (icon_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
@@ -933,24 +1013,40 @@ fn render_account_card(
                                 .color(theme::TEXT_PRIMARY),
                         );
                     });
-                    let btn = egui::Button::new(
-                        RichText::new("Sign in with Google")
-                            .size(12.0)
-                            .strong()
-                            .color(palette.on_primary),
-                    )
-                    .fill(palette.primary)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(7))
-                    .min_size(vec2(ui.available_width(), 26.0));
-                    if ui
-                        .add(btn)
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
+                    let btn_w = ui.available_width();
+                    let (btn_rect, btn_resp) =
+                        ui.allocate_exact_size(vec2(btn_w, 26.0), Sense::click());
+                    let btn_resp = btn_resp.on_hover_cursor(CursorIcon::PointingHand);
+                    if ui.is_rect_visible(btn_rect) {
+                        let hover_t =
+                            anim::hover_t(ui.ctx(), btn_resp.id.with("guest_si_h"), btn_resp.hovered());
+                        let base = theme::blend_rgb(palette.primary, palette.primary_hover, hover_t);
+                        let top = theme::blend_rgb(base, Color32::WHITE, 0.14);
+                        let bot = theme::blend_rgb(base, Color32::BLACK, 0.16);
+                        theme::paint_elevated_surface(
+                            ui.painter(),
+                            btn_rect,
+                            7.0,
+                            top,
+                            bot,
+                            Color32::from_white_alpha(44),
+                            1.0,
+                            56,
+                            3.0 + hover_t * 1.5,
+                        );
+                        ui.painter().text(
+                            btn_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "Sign in with Google",
+                            egui::FontId::proportional(12.0),
+                            palette.on_primary,
+                        );
+                    }
+                    if btn_resp.clicked() {
                         actions.push(UiAction::OpenAuthModal);
                     }
                 });
             }
-        });
+        },
+    );
 }

@@ -29,14 +29,15 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
             });
             ui.add_space(12.0);
 
-            // Sleek rounded search bar
+            // Recessed Obsidian Studio search well
             let mut trigger_search = false;
-            Frame::new()
-                .fill(palette.bg_surface)
-                .stroke(Stroke::new(1.0_f32, palette.border_strong))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(14, 8))
-                .show(ui, |ui| {
+            theme::recessed_well_frame(
+                ui,
+                12.0,
+                Margin::symmetric(14, 8),
+                palette.bg_sidebar,
+                palette.border_strong,
+                |ui| {
                     ui.set_width(ui.available_width().min(700.0));
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
@@ -89,7 +90,8 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             trigger_search = true;
                         }
                     });
-                });
+                },
+            );
 
             if trigger_search {
                 actions.push(UiAction::SubmitSearch);
@@ -206,14 +208,20 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .id_salt("search_artists_shelf")
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for artist in &results.artists {
-                                        views::render_artist_card(app, ui, artist, actions);
-                                    }
+                                ui.vertical(|ui| {
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(2.0);
+                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        for artist in &results.artists {
+                                            views::render_artist_card(app, ui, artist, actions);
+                                        }
+                                        ui.add_space(4.0);
+                                    });
+                                    ui.add_space(10.0);
                                 });
                             });
-                        ui.add_space(24.0);
+                        ui.add_space(16.0);
                     }
 
                     // Songs list (with clickable artists on every row!)
@@ -258,7 +266,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                     );
                                 }
                             });
-                            ui.add_space(14.0);
+                            ui.add_space(16.0);
                         }
                     }
                 });
@@ -297,6 +305,11 @@ fn render_top_artist(
                 let (avatar_rect, av_resp) =
                     ui.allocate_exact_size(Vec2::splat(92.0), Sense::click());
                 let av_resp = av_resp.on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().circle_filled(
+                    avatar_rect.center() + vec2(0.0, 4.0),
+                    49.0,
+                    Color32::from_black_alpha(72),
+                );
                 ui.painter().circle_filled(
                     avatar_rect.center(),
                     48.0,
@@ -394,16 +407,23 @@ fn render_top_result(
             .unwrap_or(*palette),
     };
 
-    Frame::new()
-        .fill(card_pal.bg_surface)
-        .stroke(Stroke::new(1.0_f32, card_pal.border_strong))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
+    let (top_fill, bot_fill) = theme::elevated_surface_tones(&card_pal, 0.2);
+    theme::elevated_card_frame(
+        ui,
+        12.0,
+        Margin::same(16),
+        top_fill,
+        bot_fill,
+        card_pal.border_strong,
+        1.0,
+        36,
+        7.5,
+        |ui| {
             ui.set_max_width(560.0);
             ui.horizontal(|ui| match item {
                 HomeItem::Track(track) => {
                     let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                    theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 5.5, 1.0);
                     app.art_cache.paint_thumbnail(
                         ui,
                         art_rect,
@@ -411,6 +431,7 @@ fn render_top_result(
                         CornerRadius::same(8),
                         &track.video_id,
                     );
+                    theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         theme::badge(ui, &card_pal, "SONG", true);
@@ -453,6 +474,7 @@ fn render_top_result(
                 }
                 HomeItem::Playlist(pl) => {
                     let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
+                    theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 5.5, 1.0);
                     app.art_cache.paint_thumbnail(
                         ui,
                         art_rect,
@@ -460,6 +482,7 @@ fn render_top_result(
                         CornerRadius::same(8),
                         &pl.browse_id,
                     );
+                    theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
                         theme::badge(ui, &card_pal, "COLLECTION", false);
@@ -490,5 +513,6 @@ fn render_top_result(
                     });
                 }
             });
-        });
+        },
+    );
 }

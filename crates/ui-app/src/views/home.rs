@@ -136,28 +136,36 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .id_salt(("discover_shelf", app.discover_mode as u8, sec_idx))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for item in &section.items {
-                                        match item {
-                                            HomeItem::Track(track) => {
-                                                views::render_track_card(app, ui, track, actions);
-                                            }
-                                            HomeItem::Playlist(pl) => {
-                                                views::render_playlist_card(
-                                                    app,
-                                                    ui,
-                                                    pl,
-                                                    NavTab::Discover,
-                                                    actions,
-                                                );
+                                ui.vertical(|ui| {
+                                    ui.add_space(2.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(2.0);
+                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        for item in &section.items {
+                                            match item {
+                                                HomeItem::Track(track) => {
+                                                    views::render_track_card(
+                                                        app, ui, track, actions,
+                                                    );
+                                                }
+                                                HomeItem::Playlist(pl) => {
+                                                    views::render_playlist_card(
+                                                        app,
+                                                        ui,
+                                                        pl,
+                                                        NavTab::Discover,
+                                                        actions,
+                                                    );
+                                                }
                                             }
                                         }
-                                    }
+                                        ui.add_space(4.0);
+                                    });
+                                    ui.add_space(10.0);
                                 });
                             });
 
-                        ui.add_space(24.0);
+                        ui.add_space(16.0);
                     }
 
                     if has_more {
