@@ -7,7 +7,6 @@ use ytm_core::{ArtistRef, LikeStatus, PlaybackStatus, format_ms};
 use crate::anim;
 use crate::app::{UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
-use crate::progress_bar::{self, ProgressBarPaintParams};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
@@ -384,8 +383,39 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                     StrokeKind::Inside,
                 );
 
-                // Symmetric reactive spectrum bar stage
-                if show_spectrum {
+                // Subtle queue carousel dot indicator matching Stitch (`• • • ● • • •`)
+                if !show_spectrum {
+                    ui.add_space(10.0);
+                    let dot_row_h = 8.0;
+                    let (dots_rect, _) = ui.allocate_exact_size(vec2(120.0, dot_row_h), Sense::hover());
+                    let total_dots = 7usize;
+                    let active_dot = app
+                        .snapshot
+                        .queue_index
+                        .map(|idx| idx % total_dots)
+                        .unwrap_or(3);
+                    let dot_gap = 6.0;
+                    let total_w = (total_dots as f32) * 8.0 + ((total_dots - 1) as f32) * dot_gap;
+                    let mut dx = dots_rect.center().x - total_w * 0.5;
+                    for i in 0..total_dots {
+                        let is_cur = i == active_dot;
+                        let dw = if is_cur { 10.0 } else { 7.0 };
+                        let dh = if is_cur { 7.0 } else { 3.5 };
+                        let dr = Rect::from_center_size(
+                            pos2(dx + dw * 0.5, dots_rect.center().y),
+                            vec2(dw, dh),
+                        );
+                        let col = if is_cur {
+                            theme::ACTION_BRIGHT
+                        } else {
+                            palette.border_strong
+                        };
+                        ui.painter()
+                            .rect_filled(dr, CornerRadius::same(4), col);
+                        dx += dw + dot_gap;
+                    }
+                    ui.add_space((layout.gap_art_to_title - 18.0).max(4.0));
+                } else {
                     ui.add_space(layout.gap_art_to_spec);
                     let spec_w = base_side.min(360.0);
                     let (spec_rect, _) =
@@ -399,8 +429,6 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         24,
                     );
                     ui.add_space(layout.gap_spec_to_title);
-                } else {
-                    ui.add_space(layout.gap_art_to_title);
                 }
 
                 // Title
@@ -680,47 +708,30 @@ fn render_compact_scrub(
                 resp.hovered() || resp.dragged(),
             );
             let drag_t = anim::active_t(ui.ctx(), resp.id.with("ov_scrub_d"), resp.dragged());
-            let reactive = anim::reactive_frame(ui.ctx());
-            let vibe = progress_bar::classify_track(
-                app.snapshot.current_track.as_ref(),
-                app.explore_feed.active_mood.as_deref(),
-                &reactive,
-            );
-            let line_rect = Rect::from_center_size(rect.center(), vec2(bar_w, 4.0));
-            progress_bar::paint_genre_progress_bar(
-                ui.painter(),
-                line_rect,
-                &ProgressBarPaintParams {
-                    style: vibe.style,
-                    bpm: vibe.bpm,
-                    progress,
-                    buffered_frac: progress,
-                    hover_t,
-                    drag_t,
-                    is_playing: matches!(app.snapshot.status, PlaybackStatus::Playing),
-                    animations_enabled: app.settings.animations_enabled,
-                    time_secs: anim::anim_time(ui.ctx()),
-                    palette,
-                    reactive: &reactive,
-                    visual_scale: 1.05,
-                },
-            );
-            if dur_ms > 0 && hover_t > 0.02 {
-                let ptr_x = ui
-                    .input(|i| i.pointer.hover_pos())
-                    .filter(|p| rect.expand(6.0).contains(*p))
-                    .map(|p| p.x)
-                    .unwrap_or(line_rect.min.x + bar_w * progress);
-                let frac = ((ptr_x - line_rect.min.x) / bar_w.max(1.0)).clamp(0.0, 1.0);
-                let hover_ms = (frac as f64 * dur_ms as f64).round() as u64;
-                progress_bar::paint_scrub_timestamp_pill(
+            let track_h = 6.5;
+            let rail = Rect::from_center_size(rect.center(), vec2(bar_w, track_h));
+            let r = track_h * 0.5;
+            let cr = CornerRadius::same(r.round() as u8);
+            theme::paint_studio_well(ui.painter(), rail, r, palette);
+            let fill_w = (bar_w * progress).clamp(0.0, bar_w);
+            if fill_w > 1.5 {
+                let fill_rect = Rect::from_min_size(
+                    rail.min + vec2(1.0, 1.5),
+                    vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(62));
+                ui.painter().rect_filled(fill_rect, cr, palette.primary);
+            }
+            if dur_ms > 0 {
+                let cap_x = (rail.min.x + fill_w).clamp(rail.min.x + 3.0, rail.max.x - 3.0);
+                theme::paint_fader_cap(
                     ui.painter(),
-                    line_rect,
-                    ptr_x,
-                    &format_ms(hover_ms),
-                    hover_t,
-                    vibe.style.glow_color(),
+                    pos2(cap_x, rail.center().y),
+                    13.5,
                     palette,
+                    palette.primary,
+                    (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
                 );
             }
 

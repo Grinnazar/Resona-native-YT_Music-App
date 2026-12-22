@@ -9,7 +9,6 @@ mod art_cache;
 mod demo;
 mod icons;
 mod install;
-mod progress_bar;
 mod single_instance;
 mod theme;
 mod tray;

@@ -362,15 +362,19 @@ fn ui_scale_segmented_control(
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
+                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
+                theme::paint_rounded_gradient_rect(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                    7.0,
+                    top,
+                    top,
+                    bot,
                     Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
+                        1.1_f32,
+                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
                     ),
-                    StrokeKind::Inside,
                 );
             }
             let fg = theme::lerp_rgba(
@@ -427,19 +431,27 @@ fn render_theme_preset_grid(
                 if ui.is_rect_visible(rect) {
                     let hover_t = anim::hover_t(ui.ctx(), resp.id.with("preset_h"), resp.hovered());
                     let active_t = anim::active_t(ui.ctx(), resp.id.with("preset_a"), selected);
-                    let base_fill = theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t);
-                    let fill = theme::blend_rgb(base_fill, palette.primary_soft, active_t);
+                    let top_col = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t.max(hover_t * 0.7));
+                    let bot_col = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t * 0.6);
                     let base_border =
-                        theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
-                    let border = theme::blend_rgb(base_border, palette.primary, active_t);
-                    let stroke_w: f32 = 1.0 + 0.4 * active_t;
+                        theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.35);
+                    let border = theme::blend_rgb(base_border, theme::ACTION_BRIGHT, active_t);
+                    let stroke_w: f32 = 1.0 + 0.45 * active_t;
 
-                    ui.painter().rect(
+                    theme::paint_rounded_gradient_rect(
+                        ui.painter(),
                         rect,
-                        CornerRadius::same(9),
-                        fill,
+                        9.0,
+                        top_col,
+                        top_col,
+                        bot_col,
                         Stroke::new(stroke_w, border),
-                        StrokeKind::Inside,
+                    );
+                    theme::paint_top_specular_line(
+                        ui.painter(),
+                        rect,
+                        9.0,
+                        (44.0 + active_t * 36.0).round() as u8,
                     );
 
                     // Top strip: crisp swatch dot + optional checkmark
@@ -480,7 +492,7 @@ fn render_theme_preset_grid(
                             ui.painter(),
                             check_rect,
                             Icon::Check,
-                            palette.primary_hover,
+                            theme::ACTION_BRIGHT,
                         );
                     }
 
@@ -1436,20 +1448,13 @@ fn studio_toggle(
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("tog_h"), resp.hovered());
         let r = size.y * 0.5;
 
-        // Recessed hardware toggle well
+        // Recessed dark obsidian hardware toggle well (Stitch)
         theme::paint_studio_well(ui.painter(), rect, r, palette);
-        if t > 0.01 {
-            ui.painter().rect_filled(
-                rect.shrink(1.0),
-                CornerRadius::same((r - 1.0).round() as u8),
-                palette.primary_alpha((t * 165.0).round() as u8),
-            );
-        }
         if hover_t > 0.01 {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(r.round() as u8),
-                Stroke::new(1.0_f32, palette.primary_alpha((hover_t * 145.0).round() as u8)),
+                Stroke::new(1.0_f32, theme::with_alpha(theme::ACTION_BRIGHT, (hover_t * 120.0).round() as u8)),
                 StrokeKind::Inside,
             );
         }
@@ -1522,15 +1527,19 @@ fn reactive_level_segmented_control(
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
+                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
+                theme::paint_rounded_gradient_rect(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                    7.0,
+                    top,
+                    top,
+                    bot,
                     Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
+                        1.1_f32,
+                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
                     ),
-                    StrokeKind::Inside,
                 );
             }
             let fg = theme::lerp_rgba(
@@ -1598,15 +1607,19 @@ fn quality_segmented_control(
                 );
             }
             if active_t > 0.01 {
-                ui.painter().rect(
+                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
+                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
+                theme::paint_rounded_gradient_rect(
+                    ui.painter(),
                     seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                    7.0,
+                    top,
+                    top,
+                    bot,
                     Stroke::new(
-                        1.0_f32,
-                        theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
+                        1.1_f32,
+                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
                     ),
-                    StrokeKind::Inside,
                 );
             }
             let fg = theme::lerp_rgba(

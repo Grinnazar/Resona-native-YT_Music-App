@@ -7,11 +7,10 @@ use ytm_core::{LikeStatus, PlaybackStatus, RepeatMode, format_ms};
 use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
-use crate::progress_bar::{self, ProgressBarPaintParams};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
-/// Floating 3D Obsidian Studio bottom player dock with unclipped genre-adaptive 2.5D scrub bar,
+/// Floating 3D Obsidian Studio bottom player dock with recessed glowing scrub fader,
 /// clickable track artists, clean borderless Like/Dislike, machined squircle keycaps,
 /// rotary Play/Pause dial, and recessed glowing volume fader.
 pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
@@ -101,7 +100,6 @@ fn render_scrub_bar(
     let dur_ms = app.snapshot.duration_ms;
     let pos_ms_f64 = app.effective_position_ms_f64();
     let pos_ms = pos_ms_f64.round().max(0.0) as u64;
-    let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
     let forced_hover = app.demo_scrub_hover && !app.auth_modal.open;
     let hovered = response.hovered() || response.dragged() || forced_hover;
 
@@ -132,10 +130,12 @@ fn render_scrub_bar(
         let drag_t =
             anim::active_t_with_duration(ui.ctx(), response.id.with("scrub_d"), response.dragged(), 0.10);
 
+        let bar_h = 5.5 + hover_t * 1.8;
         let bar_rect = Rect::from_min_max(
-            pos2(hit_rect.min.x + 12.0, hit_rect.min.y + 1.0),
-            pos2(hit_rect.max.x - 12.0, hit_rect.min.y + 5.0),
+            pos2(hit_rect.min.x + 8.0, hit_rect.min.y + 1.0),
+            pos2(hit_rect.max.x - 8.0, hit_rect.min.y + 1.0 + bar_h),
         );
+        let cr = CornerRadius::same((bar_h * 0.5).round() as u8);
 
         let progress = if dur_ms > 0 {
             (pos_ms_f64 / dur_ms as f64).clamp(0.0, 1.0) as f32
@@ -149,43 +149,51 @@ fn render_scrub_bar(
             progress
         };
 
-        // Paint living genre-adaptive 2.5D progress bar onto unclipped Foreground layer
-        // (skipped while fullscreen artwork overlay covers the window).
-        if !app.show_artwork_overlay {
-            let reactive = anim::reactive_frame(ui.ctx());
-            let vibe = progress_bar::classify_track(
-                app.snapshot.current_track.as_ref(),
-                app.explore_feed.active_mood.as_deref(),
-                &reactive,
+        let painter = ui.painter();
+        // Stitch recessed dark groove along top edge of dock
+        theme::paint_studio_well(painter, bar_rect, bar_h * 0.5, palette);
+
+        if buffered_frac > progress + 0.005 {
+            let buf_w = (bar_rect.width() * buffered_frac).clamp(0.0, bar_rect.width());
+            let buf_rect = Rect::from_min_size(bar_rect.min, vec2(buf_w, bar_h));
+            painter.rect_filled(buf_rect, cr, theme::with_alpha(palette.border_strong, 110));
+        }
+
+        // Glowing primary fill
+        let fill_w = (bar_rect.width() * progress).clamp(0.0, bar_rect.width());
+        if fill_w > 1.0 {
+            let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
+            painter.rect_filled(
+                fill_rect.expand(1.5),
+                cr,
+                palette.primary_alpha((52.0 + hover_t * 44.0).round() as u8),
             );
+            painter.rect_filled(
+                fill_rect,
+                cr,
+                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t * 0.35),
+            );
+        }
+
+        // Machined vertical metallic fader cap + hover timestamp pill on Foreground layer
+        if dur_ms > 0 && !app.show_artwork_overlay {
             let overlay = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("player_bar_scrub_overlay"),
             ));
-
-            progress_bar::paint_genre_progress_bar(
+            let cap_x = (bar_rect.min.x + fill_w).clamp(bar_rect.min.x + 3.0, bar_rect.max.x - 3.0);
+            let cap_center = pos2(cap_x, bar_rect.center().y);
+            theme::paint_fader_cap(
                 &overlay,
-                bar_rect,
-                &ProgressBarPaintParams {
-                    style: vibe.style,
-                    bpm: vibe.bpm,
-                    progress,
-                    buffered_frac,
-                    hover_t,
-                    drag_t,
-                    is_playing,
-                    animations_enabled: app.settings.animations_enabled,
-                    time_secs: anim::anim_time(ui.ctx()),
-                    palette,
-                    reactive: &reactive,
-                    visual_scale: 0.92,
-                },
+                cap_center,
+                12.5,
+                palette,
+                palette.primary,
+                (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
             );
 
-            // Smoothly fading floating timestamp preview pill above the scrub bar on hover/drag
-            if dur_ms > 0 && (hover_t > 0.015 || hovered) {
+            if hover_t > 0.02 || hovered {
                 let tip_mem_id = response.id.with("scrub_tip_mem");
-                let fill_w = bar_rect.width() * progress;
                 let tip_state = if hovered {
                     let pointer_x = ui
                         .input(|i| i.pointer.hover_pos())
@@ -197,7 +205,7 @@ fn render_scrub_bar(
                         let hover_ms = (hover_frac as f64 * dur_ms as f64).round() as u64;
                         (px, hover_ms)
                     } else {
-                        (bar_rect.min.x + fill_w, pos_ms)
+                        (cap_x, pos_ms)
                     };
                     ui.ctx().data_mut(|d| d.insert_temp(tip_mem_id, (px, pms)));
                     Some((px, pms))
@@ -206,16 +214,36 @@ fn render_scrub_bar(
                 };
 
                 if let Some((preview_x, preview_ms)) = tip_state {
-                    let tip_text = format_ms(preview_ms);
-                    progress_bar::paint_scrub_timestamp_pill(
-                        &overlay,
-                        bar_rect,
-                        preview_x,
-                        &tip_text,
-                        hover_t,
-                        vibe.style.glow_color(),
-                        palette,
-                    );
+                    let tip_alpha = hover_t.clamp(0.0, 1.0);
+                    if tip_alpha > 0.02 {
+                        let tip_text = format_ms(preview_ms);
+                        let tip_x =
+                            preview_x.clamp(bar_rect.left() + 30.0, bar_rect.right() - 30.0);
+                        let slide_y = (1.0 - tip_alpha) * 3.0;
+                        let tip_rect = Rect::from_center_size(
+                            pos2(tip_x, bar_rect.center().y - 24.0 + slide_y),
+                            vec2(52.0, 22.0),
+                        );
+                        let a_u8 = (tip_alpha * 255.0).round() as u8;
+                        overlay.rect_filled(
+                            tip_rect,
+                            CornerRadius::same(7),
+                            theme::with_alpha(palette.bg_hover, a_u8),
+                        );
+                        overlay.rect_stroke(
+                            tip_rect,
+                            CornerRadius::same(7),
+                            Stroke::new(1.0_f32, theme::with_alpha(palette.primary, a_u8)),
+                            egui::StrokeKind::Inside,
+                        );
+                        overlay.text(
+                            tip_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            tip_text,
+                            egui::FontId::monospace(11.0),
+                            theme::with_alpha(theme::TEXT_PRIMARY, a_u8),
+                        );
+                    }
                 }
             }
         }

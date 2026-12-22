@@ -307,19 +307,21 @@ impl AlbumPalette {
         let (ph, ps, pl) = rgb_to_hsl(primary.r(), primary.g(), primary.b());
         let primary_hover = hsl_to_rgb(ph, (ps + 0.04).min(0.95), (pl + 0.075).min(0.78));
 
-        let base_canvas = blend_rgb(BG_CANVAS, Color32::from_rgb(0x06, 0x07, 0x0A), d * 0.72);
-        let base_chrome = blend_rgb(BG_CHROME, Color32::from_rgb(0x0B, 0x0C, 0x10), d * 0.65);
-        let base_surface = blend_rgb(BG_SURFACE, Color32::from_rgb(0x12, 0x14, 0x1B), d * 0.55);
-        let base_elevated = blend_rgb(BG_ELEVATED, Color32::from_rgb(0x1A, 0x1D, 0x26), d * 0.45);
+        let base_canvas = blend_rgb(BG_CANVAS, Color32::from_rgb(0x09, 0x0A, 0x0E), d * 0.45);
+        let base_chrome = blend_rgb(BG_CHROME, Color32::from_rgb(0x10, 0x12, 0x18), d * 0.40);
+        let base_surface = blend_rgb(BG_SURFACE, Color32::from_rgb(0x16, 0x19, 0x22), d * 0.35);
+        let base_elevated = blend_rgb(BG_ELEVATED, Color32::from_rgb(0x1E, 0x22, 0x2E), d * 0.30);
 
-        let bg_canvas = blend_rgb(base_canvas, primary, 0.12 + d * 0.035);
-        let bg_sidebar = blend_rgb(base_chrome, primary, 0.09 + d * 0.02);
-        let bg_surface = blend_rgb(base_surface, primary, 0.085 + d * 0.015);
-        let bg_hover = blend_rgb(base_elevated, primary, 0.125 + d * 0.015);
-        let border_subtle = blend_rgb(BORDER_SUBTLE, primary, 0.16);
-        let border_strong = blend_rgb(BORDER_STRONG, primary, 0.24);
-        let primary_soft = blend_rgb(bg_canvas, primary, 0.24);
-        let glow = with_alpha(primary, 52);
+        // Restrained Obsidian Studio tinting: keeps obsidian canvas, panels, and cards crisp and
+        // dark so specular edges, borders, and accents pop instead of washing out the UI.
+        let bg_canvas = blend_rgb(base_canvas, primary, 0.025 + d * 0.01);
+        let bg_sidebar = blend_rgb(base_chrome, primary, 0.022 + d * 0.008);
+        let bg_surface = blend_rgb(base_surface, primary, 0.024 + d * 0.008);
+        let bg_hover = blend_rgb(base_elevated, primary, 0.035 + d * 0.01);
+        let border_subtle = blend_rgb(BORDER_SUBTLE, primary, 0.045);
+        let border_strong = blend_rgb(BORDER_STRONG, primary, 0.065);
+        let primary_soft = blend_rgb(bg_canvas, primary, 0.22);
+        let glow = with_alpha(primary, 40);
         let on_primary = contrast_foreground(primary);
 
         Self {
@@ -1149,6 +1151,7 @@ pub fn elevated_surface_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32,
 /// so they visually separate onto a higher Z-plane above the recessed canvas (even on dark
 /// monochrome/AMOLED palettes) rather than merging into the background.
 #[inline]
+#[allow(dead_code)]
 pub fn floating_card_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
     let is_pitch_black =
         palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
@@ -1179,6 +1182,7 @@ pub fn floating_card_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Co
 /// - Lit vertical studio surface gradient clearly separated from the canvas
 /// - Crisp Fluent rim border + bright overhead specular catchlight
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn paint_floating_card_surface(
     painter: &Painter,
     rect: Rect,
@@ -1471,6 +1475,7 @@ fn build_recessed_well_shapes(rect: Rect, radius: f32, fill: Color32, border: Co
 
 /// Paints a recessed dark control well (for segmented controls, search inputs, toggle tracks,
 /// and shortcut badges) with subtle top inner shadow and faint lower lip rim.
+#[allow(dead_code)]
 pub fn paint_recessed_well(
     painter: &Painter,
     rect: Rect,
@@ -1664,11 +1669,11 @@ pub fn paint_canvas_ambient_wash_reactive(
     let is_pitch_black =
         palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
     let (base_top, base_left, base_right) = if is_pitch_black {
-        (9.0_f32, 16.0_f32, 10.0_f32)
+        (6.0_f32, 10.0_f32, 6.0_f32)
     } else if sat < 0.14 {
-        (18.0_f32, 26.0_f32, 16.0_f32)
+        (10.0_f32, 14.0_f32, 9.0_f32)
     } else {
-        (36.0_f32, 54.0_f32, 32.0_f32)
+        (16.0_f32, 24.0_f32, 14.0_f32)
     };
     let amp = if is_pitch_black { 0.45 } else { 1.0 };
     let top_a = (base_top + (boost * 14.0 + heat * 10.0) * amp)
@@ -2214,18 +2219,18 @@ fn install_system_fonts(ctx: &egui::Context) {
 // Reusable Palette-Aware Styled Components
 // ============================================================================
 
-/// Bright tactile action pill (e.g., Play All) with dark ink and clean no-dark-box presentation.
+/// Bright tactile action pill (e.g., Play All) with dark ink matching Stitch (`r=8`).
 pub fn bright_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
     let btn = egui::Button::new(
         RichText::new(label)
             .color(INK_DARK)
             .strong()
-            .size(13.5),
+            .size(13.0),
     )
     .fill(ACTION_BRIGHT)
     .stroke(Stroke::new(1.0_f32, Color32::WHITE))
-    .corner_radius(CornerRadius::same(PILL_RADIUS))
-    .min_size(Vec2::new(0.0, 34.0));
+    .corner_radius(CornerRadius::same(8))
+    .min_size(Vec2::new(78.0, 32.0));
     let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
     let hover_t = crate::anim::hover_t(
         ui.ctx(),
@@ -2234,10 +2239,10 @@ pub fn bright_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> R
     );
     if hover_t > 0.01 {
         ui.painter().rect_stroke(
-            resp.rect.expand(1.5),
-            CornerRadius::same(PILL_RADIUS + 1),
+            resp.rect.expand(1.2),
+            CornerRadius::same(9),
             Stroke::new(
-                1.4_f32,
+                1.3_f32,
                 palette.primary_alpha((hover_t * 115.0).round() as u8),
             ),
             StrokeKind::Outside,
@@ -2246,18 +2251,18 @@ pub fn bright_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> R
     resp
 }
 
-/// Clean borderless/light-outline pill button (e.g., Shuffle Play) without a dark background box.
+/// Clean subtle-outline action button (e.g., Shuffle Play / Shuffle) without heavy dark box (`r=8`).
 pub fn clean_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
     let btn = egui::Button::new(
         RichText::new(label)
             .color(TEXT_PRIMARY)
             .strong()
-            .size(13.2),
+            .size(12.8),
     )
     .fill(Color32::TRANSPARENT)
-    .stroke(Stroke::new(1.0_f32, with_alpha(TEXT_SECONDARY, 110)))
-    .corner_radius(CornerRadius::same(PILL_RADIUS))
-    .min_size(Vec2::new(0.0, 34.0));
+    .stroke(Stroke::new(1.0_f32, with_alpha(BORDER_STRONG, 210)))
+    .corner_radius(CornerRadius::same(8))
+    .min_size(Vec2::new(68.0, 32.0));
     let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
     let hover_t = crate::anim::hover_t(
         ui.ctx(),
@@ -2267,7 +2272,7 @@ pub fn clean_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Re
     if hover_t > 0.01 {
         ui.painter().rect_stroke(
             resp.rect,
-            CornerRadius::same(PILL_RADIUS),
+            CornerRadius::same(8),
             Stroke::new(1.1_f32, palette.primary_alpha((hover_t * 210.0).round() as u8)),
             StrokeKind::Inside,
         );
@@ -2656,8 +2661,8 @@ mod tests {
     fn palette_infuses_obsidian_surfaces_subtly() {
         let cobalt = Color32::from_rgb(0x4B, 0x76, 0xFF);
         let pal = AlbumPalette::from_primary(cobalt, Color32::from_rgb(0x88, 0x62, 0xFF));
-        // Canvas stays dark (blue channel boosted noticeably over neutral #12, never blinding)
-        assert!(pal.bg_canvas.b() > BG_CANVAS.b() + 15);
+        // Canvas stays crisp dark obsidian (subtle tint over neutral #12, never washing out the UI)
+        assert!(pal.bg_canvas.b() > BG_CANVAS.b() + 3);
         assert!(pal.bg_canvas.r() < 55 && pal.bg_canvas.g() < 55 && pal.bg_canvas.b() < 65);
         // Lerp endpoints match cleanly
         assert_eq!(

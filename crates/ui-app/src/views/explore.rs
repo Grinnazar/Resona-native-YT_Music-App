@@ -193,7 +193,7 @@ fn mood_chip(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, theme::TEXT_PRIMARY);
-    let dot_space = if accent_dot.is_some() { 13.0 } else { 0.0 };
+    let dot_space = if accent_dot.is_some() || selected { 13.0 } else { 0.0 };
     let size = vec2(galley.size().x + 22.0 + dot_space, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -201,30 +201,30 @@ fn mood_chip(
     if ui.is_rect_visible(rect) {
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("mc_h", label)), resp.hovered());
         let sel_t = anim::active_t(ui.ctx(), resp.id.with(("mc_s", label)), selected);
-        let fill = if sel_t > 0.01 {
-            theme::blend_rgb(palette.bg_surface, palette.primary_soft, sel_t)
-        } else {
-            theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t)
-        };
+        let top_col = theme::blend_rgb(palette.bg_surface, palette.bg_hover, sel_t.max(hover_t * 0.7));
+        let bot_col = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, sel_t.max(hover_t * 0.5));
         let border_col = if sel_t > 0.01 {
-            palette.primary
-        } else if let Some(dot) = accent_dot {
-            theme::blend_rgb(palette.border_subtle, dot, 0.25 + hover_t * 0.45)
+            theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, sel_t * 0.9)
         } else {
-            theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
+            theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.4)
         };
-        ui.painter().rect(
+        theme::paint_rounded_gradient_rect(
+            ui.painter(),
             rect,
-            CornerRadius::same(14),
-            fill,
+            8.0,
+            top_col,
+            top_col,
+            bot_col,
             Stroke::new(1.0 + sel_t * 0.3, border_col),
-            StrokeKind::Inside,
         );
+        theme::paint_top_specular_line(ui.painter(), rect, 8.0, (42.0 + sel_t * 28.0).round() as u8);
+
         let mut text_x = rect.min.x + 11.0;
-        if let Some(dot) = accent_dot {
-            ui.painter()
-                .circle_filled(pos2(text_x + 3.5, rect.center().y), 3.5, dot);
-            text_x += dot_space;
+        let sq_color = accent_dot.or_else(|| selected.then_some(palette.primary));
+        if let Some(dot) = sq_color {
+            let sq = Rect::from_center_size(pos2(text_x + 3.5, rect.center().y), vec2(6.5, 6.5));
+            ui.painter().rect_filled(sq, CornerRadius::same(2), dot);
+            text_x += 13.0;
         }
         let fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, sel_t.max(hover_t));
         ui.painter().galley_with_override_text_color(

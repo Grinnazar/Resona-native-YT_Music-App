@@ -838,7 +838,7 @@ fn nav_item(
         }
 
         let base_icon = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
-        let icon_color = theme::lerp_rgba(base_icon, palette.primary_hover, active_t);
+        let icon_color = theme::lerp_rgba(base_icon, theme::ACTION_BRIGHT, active_t);
         let icon_rect = Rect::from_center_size(
             pos2(rect.min.x + 20.0, rect.center().y),
             Vec2::splat(14.5),

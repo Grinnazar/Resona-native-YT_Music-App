@@ -81,17 +81,22 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                         .show(ui, |ui| {
                             ui.set_width((avail_w - 44.0).max(200.0));
                             ui.horizontal(|ui| {
-                                // Emblem square tile in dynamic album accent
+                                // Brushed light-silver metallic square emblem with dark obsidian heart (Stitch)
                                 let (tile_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(114.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    tile_rect.translate(vec2(0.0, 6.0)),
+                                    CornerRadius::same(12),
+                                    Color32::from_black_alpha(120),
+                                );
                                 theme::paint_rounded_gradient_rect(
                                     ui.painter(),
                                     tile_rect,
                                     12.0,
-                                    palette.primary_hover,
-                                    palette.secondary,
-                                    palette.primary,
-                                    Stroke::new(1.0_f32, palette.primary_alpha(120)),
+                                    theme::ACTION_BRIGHT,
+                                    Color32::from_rgb(0xE2, 0xE6, 0xEE),
+                                    theme::TEXT_SECONDARY,
+                                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 175)),
                                 );
                                 let hr =
                                     Rect::from_center_size(tile_rect.center(), Vec2::splat(48.0));
@@ -99,12 +104,12 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                     ui.painter(),
                                     hr,
                                     Icon::HeartFilled,
-                                    palette.on_primary,
+                                    theme::INK_DARK,
                                 );
 
                                 ui.add_space(18.0);
                                 ui.vertical(|ui| {
-                                    theme::badge(ui, &palette, "LIBRARY PLAYLIST", true);
+                                    theme::badge(ui, &palette, "LIBRARY PLAYLIST", false);
                                     ui.add_space(6.0);
                                     ui.label(
                                         RichText::new("Liked Songs")

@@ -1082,7 +1082,6 @@ pub fn play_circle_button(
         );
 
         let r = diameter * 0.5 * (1.0 + hover_t * 0.04) * press_scale;
-        let circle_rect = Rect::from_center_size(rect.center(), Vec2::splat(r * 2.0));
 
         // Grounded soft drop shadow beneath the primary button
         painter.circle_filled(
