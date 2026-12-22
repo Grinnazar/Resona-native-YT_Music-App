@@ -1138,6 +1138,133 @@ pub fn elevated_surface_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32,
     )
 }
 
+/// Computes distinctly lifted top/bottom surface tones for 3D floating media cards and tiles
+/// so they visually separate onto a higher Z-plane above the recessed canvas (even on dark
+/// monochrome/AMOLED palettes) rather than merging into the background.
+#[inline]
+pub fn floating_card_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
+    let is_pitch_black =
+        palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
+    let base_top = if is_pitch_black {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.085)
+    } else {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.095)
+    };
+    let base_bottom = if is_pitch_black {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.015)
+    } else {
+        blend_rgb(palette.bg_surface, palette.bg_canvas, 0.14)
+    };
+    if hover_t <= 0.005 {
+        return (base_top, base_bottom);
+    }
+    let hov_top = blend_rgb(palette.bg_hover, Color32::WHITE, 0.125);
+    let hov_bottom = blend_rgb(palette.bg_hover, palette.bg_surface, 0.24);
+    (
+        blend_rgb(base_top, hov_top, hover_t),
+        blend_rgb(base_bottom, hov_bottom, hover_t),
+    )
+}
+
+/// Paints a 3D Windows-style floating card surface with:
+/// - Deep 4-pass feathered floating shadow grounded below the card (expands as the card lifts)
+/// - Subtle 3D underside slab lip for physical thickness
+/// - Lit vertical studio surface gradient clearly separated from the canvas
+/// - Crisp Fluent rim border + bright overhead specular catchlight
+#[allow(clippy::too_many_arguments)]
+pub fn paint_floating_card_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    top_fill: Color32,
+    bottom_fill: Color32,
+    border: Color32,
+    border_width: f32,
+    highlight_alpha: u8,
+    elevation: f32,
+    lift_px: f32,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+
+    let mut shapes = Vec::with_capacity(10);
+
+    // 1. Deep 4-pass floating shadow anchored to the canvas plane below the lifted card.
+    // As `lift_px` increases (card rises upward), the shadow drops further below `rect` and
+    // feathers wider so the card visibly hovers in 3D space.
+    if elevation > 0.05 {
+        let shadow_base = rect.translate(Vec2::new(0.0, lift_px * 0.85));
+        let layers = [
+            (elevation * 1.45, elevation * 0.88, 34u8),
+            (elevation * 0.98, elevation * 0.50, 56u8),
+            (elevation * 0.56, elevation * 0.22, 86u8),
+            (elevation * 0.22, 0.6_f32, 128u8),
+        ];
+        for (dy, expand, alpha) in layers {
+            let sh_rect = shadow_base.translate(Vec2::new(0.0, dy)).expand(expand);
+            let cr = (radius + expand * 0.65).round().clamp(0.0, 255.0) as u8;
+            shapes.push(Shape::rect_filled(
+                sh_rect,
+                CornerRadius::same(cr),
+                Color32::from_black_alpha(alpha),
+            ));
+        }
+
+        // Subtle 3D slab underside thickness lip right beneath the card's bottom edge
+        let lip_rect = rect.translate(Vec2::new(0.0, 2.0));
+        shapes.push(Shape::rect_filled(
+            lip_rect,
+            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+            Color32::from_black_alpha(150),
+        ));
+    }
+
+    // 2. Sculpted floating card body with vertical studio lighting gradient & crisp rim
+    build_rounded_gradient_shapes(
+        &mut shapes,
+        rect,
+        radius,
+        top_fill,
+        top_fill,
+        bottom_fill,
+        Stroke::new(border_width, border),
+    );
+
+    // 3. Subtle inner bottom bevel shadow to reinforce overhead light direction
+    let bot_inset = (radius * 0.7).clamp(4.0, rect.width() * 0.25);
+    if rect.max.x - bot_inset > rect.min.x + bot_inset + 2.0 {
+        let y = rect.max.y - 1.25;
+        shapes.push(Shape::line_segment(
+            [pos2(rect.min.x + bot_inset, y), pos2(rect.max.x - bot_inset, y)],
+            Stroke::new(1.0_f32, Color32::from_black_alpha(72)),
+        ));
+    }
+
+    // 4. Crisp overhead specular catchlight along the top beveled edge
+    if highlight_alpha > 0 {
+        if let Some(rim) =
+            build_top_specular_rim_shape(rect, radius, Color32::from_white_alpha(highlight_alpha))
+        {
+            shapes.push(rim);
+        }
+        // Secondary softer upper sheen band (top 2px) for tactile glass/acrylic depth
+        let sheen_a = (highlight_alpha as f32 * 0.34).round().clamp(0.0, 255.0) as u8;
+        if sheen_a > 0 {
+            let sheen_rect = rect.translate(Vec2::new(0.0, 1.0));
+            if let Some(rim2) = build_top_specular_rim_shape(
+                sheen_rect,
+                radius,
+                Color32::from_white_alpha(sheen_a),
+            ) {
+                shapes.push(rim2);
+            }
+        }
+    }
+
+    painter.add(Shape::Vec(shapes));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_rounded_gradient_shapes(
     out: &mut Vec<Shape>,

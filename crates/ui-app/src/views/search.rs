@@ -209,19 +209,19 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.add_space(2.0);
+                                    ui.add_space(7.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(2.0);
-                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
                                         for artist in &results.artists {
                                             views::render_artist_card(app, ui, artist, actions);
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(10.0);
                                     });
-                                    ui.add_space(10.0);
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(16.0);
+                        ui.add_space(14.0);
                     }
 
                     // Songs list (with clickable artists on every row!)
@@ -251,11 +251,13 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                         theme::section_header(ui, "Playlists & Albums", Some(&count));
                         ui.add_space(10.0);
 
-                        let card_stride = 182.0;
-                        let cols = ((ui.available_width() / card_stride).floor() as usize).max(1);
+                        let card_stride = 186.0;
+                        let cols = (((ui.available_width() - 16.0) / card_stride).floor() as usize).max(1);
+                        ui.add_space(4.0);
                         for row in results.playlists.chunks(cols) {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 14.0;
+                                ui.add_space(8.0);
+                                ui.spacing_mut().item_spacing.x = 16.0;
                                 for pl in row {
                                     views::render_playlist_card(
                                         app,
@@ -266,7 +268,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                     );
                                 }
                             });
-                            ui.add_space(16.0);
+                            ui.add_space(18.0);
                         }
                     }
                 });

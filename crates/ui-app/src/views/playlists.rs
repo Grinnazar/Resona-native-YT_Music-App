@@ -113,16 +113,18 @@ fn render_grid(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
             }
 
             let playlists = app.playlists.clone();
-            let card_stride = 182.0;
-            let cols = ((ui.available_width() / card_stride).floor() as usize).max(1);
+            let card_stride = 186.0;
+            let cols = (((ui.available_width() - 16.0) / card_stride).floor() as usize).max(1);
 
             ScrollArea::vertical()
                 .id_salt("playlists_grid_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.add_space(7.0);
                     for row in playlists.chunks(cols) {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 14.0;
+                            ui.add_space(8.0);
+                            ui.spacing_mut().item_spacing.x = 16.0;
                             for pl in row {
                                 views::render_playlist_card(
                                     app,
@@ -133,7 +135,7 @@ fn render_grid(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                 );
                             }
                         });
-                        ui.add_space(14.0);
+                        ui.add_space(18.0);
                     }
                 });
         });

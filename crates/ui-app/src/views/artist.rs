@@ -173,10 +173,10 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.add_space(2.0);
+                                    ui.add_space(7.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(2.0);
-                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
                                         for album in &artist.albums {
                                             views::render_playlist_card(
                                                 app,
@@ -186,12 +186,12 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                                 actions,
                                             );
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(10.0);
                                     });
-                                    ui.add_space(10.0);
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(18.0);
+                        ui.add_space(14.0);
                     }
 
                     // 4. Singles & EPs Shelf
@@ -205,10 +205,10 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.add_space(2.0);
+                                    ui.add_space(7.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(2.0);
-                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
                                         for single in &artist.singles {
                                             views::render_playlist_card(
                                                 app,
@@ -218,12 +218,12 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                                 actions,
                                             );
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(10.0);
                                     });
-                                    ui.add_space(10.0);
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(18.0);
+                        ui.add_space(14.0);
                     }
 
                     // 5. Fans Might Also Like (Related Artists)
@@ -237,19 +237,19 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    ui.add_space(2.0);
+                                    ui.add_space(7.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(2.0);
-                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
                                         for rel in &artist.related_artists {
                                             views::render_artist_card(app, ui, rel, actions);
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(10.0);
                                     });
-                                    ui.add_space(10.0);
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(18.0);
+                        ui.add_space(14.0);
                     }
                 });
         });

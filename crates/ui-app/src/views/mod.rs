@@ -257,51 +257,60 @@ pub fn render_track_card(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = response.is_pointer_button_down_on();
         let hover_t =
             anim::hover_t_with_duration(ui.ctx(), response.id.with("card_hover"), hovered, 0.14);
+        let press_t =
+            anim::active_t_with_duration(ui.ctx(), response.id.with("card_press"), pressed, 0.08);
+        let lift_px = (hover_t * 4.5 - press_t * 2.2).max(0.0);
+        let draw_rect = rect.translate(vec2(0.0, -lift_px + press_t * 1.4));
 
         // Paint artwork first so its per-card palette is cached immediately
-        let art_rect = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
+        let art_rect = Rect::from_min_size(draw_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
         let card_pal = track
             .thumbnail_url
             .as_deref()
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
-        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let (base_top, base_bot) = theme::floating_card_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::floating_card_tones(&card_pal, 1.0);
         let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
         let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
+        let rest_border = theme::blend_rgb(global_pal.border_strong, Color32::WHITE, 0.06);
         let border = if is_current {
             card_pal.primary
         } else if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85)
+            theme::blend_rgb(rest_border, card_pal.primary, hover_t * 0.88)
         } else {
-            global_pal.border_subtle
+            rest_border
         };
         let border_w = if is_current { 1.4 } else { 1.0 + hover_t * 0.35 };
-        let highlight_a = (24.0 + hover_t * 22.0 + if is_current { 10.0 } else { 0.0 }).round() as u8;
-        let shadow_elev = 4.5 + hover_t * 3.5 + if is_current { 1.5 } else { 0.0 };
+        let highlight_a =
+            (54.0 + hover_t * 38.0 + if is_current { 14.0 } else { 0.0 }).min(125.0).round() as u8;
+        let shadow_elev =
+            (8.0 + hover_t * 4.5 - press_t * 3.0 + if is_current { 1.5 } else { 0.0 }).max(3.5);
 
-        theme::paint_elevated_surface(
+        theme::paint_floating_card_surface(
             ui.painter(),
-            rect,
-            theme::CARD_RADIUS as f32,
+            draw_rect,
+            (theme::CARD_RADIUS + 2) as f32,
             top_fill,
             bottom_fill,
             border,
             border_w,
             highlight_a,
             shadow_elev,
+            lift_px,
         );
 
         // Subtle per-card top tint on hover
         if hover_t > 0.02 || is_current {
-            let glow_a = ((if is_current { 24.0 } else { 0.0 }) + hover_t * 30.0).round() as u8;
+            let glow_a = ((if is_current { 26.0 } else { 0.0 }) + hover_t * 34.0).round() as u8;
             theme::paint_radial_glow(
                 ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 42.0),
+                draw_rect,
+                pos2(draw_rect.center().x, draw_rect.min.y + 42.0),
                 card_w * 0.72,
                 92.0,
                 card_pal.primary_alpha(glow_a),
@@ -309,7 +318,7 @@ pub fn render_track_card(
             );
         }
 
-        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 4.5 + hover_t * 1.8, 0.95);
+        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 6.0 + hover_t * 2.2, 1.2);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -390,10 +399,10 @@ pub fn render_track_card(
             }
         }
 
-        // Title & clickable artist links clipped inside card bounds
+        // Title & clickable artist links clipped inside lifted card bounds
         let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, art_rect.max.y + 10.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
+            pos2(draw_rect.min.x + 10.0, art_rect.max.y + 10.0),
+            pos2(draw_rect.max.x - 10.0, draw_rect.max.y - 8.0),
         );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -453,8 +462,13 @@ pub fn render_playlist_card(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = response.is_pointer_button_down_on();
         let hover_t =
             anim::hover_t_with_duration(ui.ctx(), response.id.with("pl_hover"), hovered, 0.14);
+        let press_t =
+            anim::active_t_with_duration(ui.ctx(), response.id.with("pl_press"), pressed, 0.08);
+        let lift_px = (hover_t * 4.5 - press_t * 2.2).max(0.0);
+        let draw_rect = rect.translate(vec2(0.0, -lift_px + press_t * 1.4));
 
         let card_pal = playlist
             .thumbnail_url
@@ -462,42 +476,44 @@ pub fn render_playlist_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
-        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let (base_top, base_bot) = theme::floating_card_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::floating_card_tones(&card_pal, 1.0);
         let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
         let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
+        let rest_border = theme::blend_rgb(global_pal.border_strong, Color32::WHITE, 0.06);
         let border = if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85)
+            theme::blend_rgb(rest_border, card_pal.primary, hover_t * 0.88)
         } else {
-            global_pal.border_subtle
+            rest_border
         };
 
-        theme::paint_elevated_surface(
+        theme::paint_floating_card_surface(
             ui.painter(),
-            rect,
-            theme::CARD_RADIUS as f32,
+            draw_rect,
+            (theme::CARD_RADIUS + 2) as f32,
             top_fill,
             bottom_fill,
             border,
             1.0 + hover_t * 0.35,
-            (24.0 + hover_t * 22.0).round() as u8,
-            4.5 + hover_t * 3.5,
+            (54.0 + hover_t * 38.0).round() as u8,
+            (8.0 + hover_t * 4.5 - press_t * 3.0).max(3.5),
+            lift_px,
         );
 
         if hover_t > 0.02 {
             theme::paint_radial_glow(
                 ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 42.0),
+                draw_rect,
+                pos2(draw_rect.center().x, draw_rect.min.y + 42.0),
                 card_w * 0.72,
                 92.0,
-                card_pal.primary_alpha((hover_t * 32.0).round() as u8),
+                card_pal.primary_alpha((hover_t * 34.0).round() as u8),
                 Color32::TRANSPARENT,
             );
         }
 
-        let art_rect = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
-        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 4.5 + hover_t * 1.8, 0.95);
+        let art_rect = Rect::from_min_size(draw_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
+        theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 6.0 + hover_t * 2.2, 1.2);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -545,8 +561,8 @@ pub fn render_playlist_card(
         }
 
         let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, art_rect.max.y + 10.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
+            pos2(draw_rect.min.x + 10.0, art_rect.max.y + 10.0),
+            pos2(draw_rect.max.x - 10.0, draw_rect.max.y - 8.0),
         );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -604,8 +620,13 @@ pub fn render_artist_card(
 
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
+        let pressed = response.is_pointer_button_down_on();
         let hover_t =
             anim::hover_t_with_duration(ui.ctx(), response.id.with("art_hover"), hovered, 0.14);
+        let press_t =
+            anim::active_t_with_duration(ui.ctx(), response.id.with("art_press"), pressed, 0.08);
+        let lift_px = (hover_t * 4.5 - press_t * 2.2).max(0.0);
+        let draw_rect = rect.translate(vec2(0.0, -lift_px + press_t * 1.4));
 
         let card_pal = artist
             .thumbnail_url
@@ -613,29 +634,31 @@ pub fn render_artist_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let (base_top, base_bot) = theme::elevated_surface_tones(&global_pal, 0.0);
-        let (hov_top, hov_bot) = theme::elevated_surface_tones(&card_pal, 1.0);
+        let (base_top, base_bot) = theme::floating_card_tones(&global_pal, 0.0);
+        let (hov_top, hov_bot) = theme::floating_card_tones(&card_pal, 1.0);
         let top_fill = theme::blend_rgb(base_top, hov_top, hover_t);
         let bottom_fill = theme::blend_rgb(base_bot, hov_bot, hover_t);
-        let border = theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85);
+        let rest_border = theme::blend_rgb(global_pal.border_strong, Color32::WHITE, 0.06);
+        let border = theme::blend_rgb(rest_border, card_pal.primary, hover_t * 0.88);
 
-        theme::paint_elevated_surface(
+        theme::paint_floating_card_surface(
             ui.painter(),
-            rect,
-            (theme::CARD_RADIUS + 2) as f32,
+            draw_rect,
+            (theme::CARD_RADIUS + 4) as f32,
             top_fill,
             bottom_fill,
             border,
             1.0 + hover_t * 0.4,
-            (24.0 + hover_t * 22.0).round() as u8,
-            4.5 + hover_t * 3.5,
+            (54.0 + hover_t * 38.0).round() as u8,
+            (8.0 + hover_t * 4.5 - press_t * 3.0).max(3.5),
+            lift_px,
         );
 
         if hover_t > 0.02 {
             theme::paint_radial_glow(
                 ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 78.0),
+                draw_rect,
+                pos2(draw_rect.center().x, draw_rect.min.y + 78.0),
                 avatar_size * 0.78,
                 avatar_size * 0.78,
                 card_pal.primary_alpha((hover_t * 42.0).round() as u8),
@@ -644,20 +667,20 @@ pub fn render_artist_card(
         }
 
         let avatar_rect = Rect::from_center_size(
-            pos2(rect.center().x, rect.min.y + 14.0 + avatar_size * 0.5),
+            pos2(draw_rect.center().x, draw_rect.min.y + 14.0 + avatar_size * 0.5),
             Vec2::splat(avatar_size),
         );
 
         // Soft circular drop shadow beneath artist avatar
         ui.painter().circle_filled(
-            avatar_rect.center() + vec2(0.0, 5.0),
-            avatar_size * 0.5 + 3.0,
-            Color32::from_black_alpha(64),
+            avatar_rect.center() + vec2(0.0, 6.0),
+            avatar_size * 0.5 + 4.0,
+            Color32::from_black_alpha(78),
         );
         ui.painter().circle_filled(
-            avatar_rect.center() + vec2(0.0, 2.0),
-            avatar_size * 0.5 + 1.0,
-            Color32::from_black_alpha(96),
+            avatar_rect.center() + vec2(0.0, 2.5),
+            avatar_size * 0.5 + 1.5,
+            Color32::from_black_alpha(118),
         );
 
         // Circular avatar with dominant-color hover ring
@@ -682,8 +705,8 @@ pub fn render_artist_card(
 
         // Centered Artist Name + Subtitle
         let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, avatar_rect.max.y + 12.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
+            pos2(draw_rect.min.x + 10.0, avatar_rect.max.y + 12.0),
+            pos2(draw_rect.max.x - 10.0, draw_rect.max.y - 8.0),
         );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()

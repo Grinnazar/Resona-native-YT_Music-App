@@ -406,20 +406,21 @@ fn render_section(
 
             for (row_idx, chunk) in tracks.chunks(cols).enumerate() {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = gap + 4.0;
                     for (c_idx, track) in chunk.iter().enumerate() {
                         render_quick_pick_tile(
                             app,
                             ui,
                             palette,
-                            col_w,
+                            (col_w - 8.0).max(200.0),
                             sec_idx * 100 + row_idx * cols + c_idx,
                             track,
                             actions,
                         );
                     }
                 });
-                ui.add_space(8.0);
+                ui.add_space(12.0);
             }
         }
         ExploreSectionKind::Shelf => {
@@ -428,10 +429,10 @@ fn render_section(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
-                        ui.add_space(2.0);
+                        ui.add_space(7.0);
                         ui.horizontal(|ui| {
-                            ui.add_space(2.0);
-                            ui.spacing_mut().item_spacing.x = 14.0;
+                            ui.add_space(8.0);
+                            ui.spacing_mut().item_spacing.x = 16.0;
                             for item in &section.items {
                                 match item {
                                     HomeItem::Track(track) => {
@@ -448,9 +449,9 @@ fn render_section(
                                     }
                                 }
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(10.0);
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(16.0);
                     });
                 });
         }
@@ -479,33 +480,39 @@ fn render_quick_pick_tile(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = resp.is_pointer_button_down_on();
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("qp_h", salt)), hovered);
+        let press_t = anim::active_t_with_duration(ui.ctx(), resp.id.with(("qp_p", salt)), pressed, 0.08);
         let active_t = anim::active_t(ui.ctx(), resp.id.with(("qp_a", salt)), is_current);
+        let lift_px = (hover_t * 2.5 - press_t * 1.4).max(0.0);
+        let draw_rect = rect.translate(vec2(0.0, -lift_px + press_t * 1.0));
 
-        let (base_top, base_bot) = theme::elevated_surface_tones(palette, hover_t);
-        let act_top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.06);
-        let act_bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.25);
+        let (base_top, base_bot) = theme::floating_card_tones(palette, hover_t);
+        let act_top = theme::blend_rgb(palette.primary_soft, Color32::WHITE, 0.10);
+        let act_bot = theme::blend_rgb(palette.primary_soft, palette.bg_canvas, 0.20);
         let top_fill = theme::blend_rgb(base_top, act_top, active_t);
         let bot_fill = theme::blend_rgb(base_bot, act_bot, active_t);
+        let rest_border = theme::blend_rgb(palette.border_strong, Color32::WHITE, 0.06);
         let border = if active_t > 0.01 {
             palette.primary
         } else {
-            theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
+            theme::blend_rgb(rest_border, palette.primary, hover_t * 0.65)
         };
-        theme::paint_elevated_surface(
+        theme::paint_floating_card_surface(
             ui.painter(),
-            rect,
-            10.0,
+            draw_rect,
+            11.0,
             top_fill,
             bot_fill,
             border,
             1.0 + active_t * 0.25,
-            (22.0 + hover_t.max(active_t) * 20.0).round() as u8,
-            3.5 + hover_t * 2.5,
+            (48.0 + hover_t.max(active_t) * 34.0).round() as u8,
+            (6.0 + hover_t * 3.0 - press_t * 2.0).max(2.5),
+            lift_px,
         );
 
-        let art_rect = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
-        theme::paint_soft_shadow(ui.painter(), art_rect, 7.0, 3.0, 0.9);
+        let art_rect = Rect::from_min_size(draw_rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
+        theme::paint_soft_shadow(ui.painter(), art_rect, 7.0, 4.0, 1.1);
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,
@@ -542,8 +549,8 @@ fn render_quick_pick_tile(
 
         let right_reserve = 38.0;
         let text_rect = Rect::from_min_max(
-            pos2(art_rect.max.x + 10.0, rect.min.y + 8.0),
-            pos2(rect.max.x - right_reserve, rect.max.y - 8.0),
+            pos2(art_rect.max.x + 10.0, draw_rect.min.y + 8.0),
+            pos2(draw_rect.max.x - right_reserve, draw_rect.max.y - 8.0),
         );
         let mut text_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -580,7 +587,7 @@ fn render_quick_pick_tile(
         let liked = track.like_status == LikeStatus::Liked;
         if liked || hover_t > 0.05 {
             let btn_rect = Rect::from_center_size(
-                pos2(rect.max.x - 20.0, rect.center().y),
+                pos2(draw_rect.max.x - 20.0, draw_rect.center().y),
                 Vec2::splat(26.0),
             );
             let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
