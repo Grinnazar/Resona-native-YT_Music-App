@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,12 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Tue Dec 22 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.5.0-1
+- Transform Resona with the Obsidian Studio floating 3D dark aesthetic: floating rounded sidebar and bottom player dock, machined squircle keycaps, glowing recessed faders, rotary Play/Pause dial, and clean borderless navigation/action buttons
+- Add Hide / Show Menu sidebar toggle (Ctrl+B) persisted in settings.json for extra workspace
+- Add 10 genre-adaptive animated 2.5D unclipped progress bar styles (Botanical Vine, Silent Piano, Molten Lava, Electric Spark, Liquid Water, Vacuum Tube, Hydraulic 808, Neon Horizon, Firefly Trail, Starlight Constellation) across the bottom dock and fullscreen control deck
+- Upgrade Full-Screen Now Playing with a Floating Obsidian Glass Control Deck including recessed volume fader and +/- keycaps
+
 * Fri Dec 18 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.1-1
 - Fix full-screen song artwork overlay clipping the bottom transport controls on scaled/shorter Linux viewports by zeroing vertical item spacing, measuring actual rendered text heights, and reserving adaptive top/bottom margins and reactive bounce clearance
 - Center the artwork overlay artist line, scrub bar timestamps/rail, and transport button row accurately across Latin and Cyrillic/fallback fonts, and expand the opaque backdrop by 1 px to avoid fractional-DPI edge seams
