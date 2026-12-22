@@ -7,6 +7,7 @@ use ytm_core::{ArtistRef, LikeStatus, PlaybackStatus, format_ms};
 use crate::anim;
 use crate::app::{UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::progress_bar::{self, ProgressBarPaintParams};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
@@ -28,22 +29,26 @@ struct StageLayout {
     gap_title_to_artist: f32,
     gap_artist_to_album: f32,
     gap_meta_to_scrub: f32,
-    gap_scrub_to_transport: f32,
+    deck_pad_y: f32,
     scrub_h: f32,
     transport_h: f32,
 }
 
-const ART_MAX_SIDE: f32 = 420.0;
+const ART_MAX_SIDE: f32 = 340.0;
 const ART_MIN_SIDE: f32 = 80.0;
-const SCRUB_ROW_HEIGHT: f32 = 20.0;
-const TRANSPORT_ROW_HEIGHT: f32 = 46.0;
-const TRANSPORT_BTN_RATE: f32 = 32.0;
-const TRANSPORT_BTN_SKIP: f32 = 34.0;
-const TRANSPORT_BTN_PLAY: f32 = 44.0;
+const SCRUB_ROW_HEIGHT: f32 = 26.0;
+const TRANSPORT_ROW_HEIGHT: f32 = 54.0;
+const VOLUME_ROW_HEIGHT: f32 = 30.0;
+const DECK_PAD_Y: f32 = 16.0;
+const DECK_GAP_SCRUB_TO_TRANSPORT: f32 = 14.0;
+const DECK_GAP_TRANSPORT_TO_VOLUME: f32 = 12.0;
+const TRANSPORT_BTN_RATE: f32 = 34.0;
+const TRANSPORT_BTN_SKIP: f32 = 38.0;
+const TRANSPORT_BTN_PLAY: f32 = 46.0;
 const TRANSPORT_BTN_GAP: f32 = 12.0;
 const TRANSPORT_ROW_WIDTH: f32 = TRANSPORT_BTN_RATE * 2.0
     + TRANSPORT_BTN_SKIP * 2.0
-    + TRANSPORT_BTN_PLAY
+    + (TRANSPORT_BTN_PLAY + 8.0)
     + TRANSPORT_BTN_GAP * 4.0;
 
 fn compute_stage_layout(
@@ -55,15 +60,15 @@ fn compute_stage_layout(
     album_h: f32,
 ) -> StageLayout {
     let compact = screen.height() < 560.0;
-    let title_size = if compact { 19.0 } else { 21.0 };
-    let spec_h = if compact { 22.0 } else { 26.0 };
-    let gap_art_to_spec = if compact { 26.0 } else { 32.0 };
-    let gap_spec_to_title = if compact { 12.0 } else { 16.0 };
-    let gap_art_to_title = if compact { 20.0 } else { 26.0 };
-    let gap_title_to_artist = if compact { 4.0 } else { 6.0 };
-    let gap_artist_to_album = if compact { 3.0 } else { 4.0 };
-    let gap_meta_to_scrub = if compact { 14.0 } else { 20.0 };
-    let gap_scrub_to_transport = if compact { 10.0 } else { 14.0 };
+    let title_size = if compact { 18.0 } else { 21.0 };
+    let spec_h = if compact { 18.0 } else { 26.0 };
+    let gap_art_to_spec = if compact { 14.0 } else { 32.0 };
+    let gap_spec_to_title = if compact { 8.0 } else { 16.0 };
+    let gap_art_to_title = if compact { 14.0 } else { 26.0 };
+    let gap_title_to_artist = if compact { 3.0 } else { 6.0 };
+    let gap_artist_to_album = if compact { 2.0 } else { 4.0 };
+    let gap_meta_to_scrub = if compact { 10.0 } else { 20.0 };
+    let deck_pad_y = if compact { 10.0 } else { DECK_PAD_Y };
 
     // Exact height below the artwork slot (stage_ui uses item_spacing.y = 0.0).
     let mut chrome_h = if show_spectrum {
@@ -75,7 +80,13 @@ fn compute_stage_layout(
     if has_album {
         chrome_h += gap_artist_to_album + album_h;
     }
-    chrome_h += gap_meta_to_scrub + SCRUB_ROW_HEIGHT + gap_scrub_to_transport + TRANSPORT_ROW_HEIGHT;
+    let deck_h = deck_pad_y * 2.0
+        + SCRUB_ROW_HEIGHT
+        + DECK_GAP_SCRUB_TO_TRANSPORT
+        + TRANSPORT_ROW_HEIGHT
+        + DECK_GAP_TRANSPORT_TO_VOLUME
+        + VOLUME_ROW_HEIGHT;
+    chrome_h += gap_meta_to_scrub + deck_h;
 
     let outer_pad_y = (screen.height() * 0.045).clamp(16.0, 36.0);
     // Reserve modest extra headroom on top for reactive bass bounce (up to +3% above slot_rect).
@@ -113,7 +124,7 @@ fn compute_stage_layout(
         gap_title_to_artist,
         gap_artist_to_album,
         gap_meta_to_scrub,
-        gap_scrub_to_transport,
+        deck_pad_y,
         scrub_h: SCRUB_ROW_HEIGHT,
         transport_h: TRANSPORT_ROW_HEIGHT,
     }
@@ -258,7 +269,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 Color32::TRANSPARENT,
             );
 
-            // Top-right close button
+            // Top-right close button (clean, without dark background box behind it)
             let close_pos = pos2(screen.max.x - 36.0, screen.min.y + 32.0);
             let close_rect = Rect::from_center_size(close_pos, Vec2::splat(36.0));
             let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
@@ -266,10 +277,10 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 &mut close_ui,
                 Icon::Close,
                 36.0,
-                16.0,
+                18.0,
                 theme::TEXT_SECONDARY,
                 theme::TEXT_PRIMARY,
-                Some(theme::with_alpha(palette.bg_surface, 210)),
+                None,
                 "Close artwork (Esc)",
             )
             .clicked()
@@ -438,18 +449,38 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 }
 
                 ui.add_space(layout.gap_meta_to_scrub);
+
+                // Floating Obsidian Glass Control Deck (r=18)
+                let deck_w = (stage_w - 8.0).min(480.0);
+                let deck_h = layout.deck_pad_y * 2.0
+                    + layout.scrub_h
+                    + DECK_GAP_SCRUB_TO_TRANSPORT
+                    + layout.transport_h
+                    + DECK_GAP_TRANSPORT_TO_VOLUME
+                    + VOLUME_ROW_HEIGHT;
+                let (deck_rect, _) = ui.allocate_exact_size(vec2(deck_w, deck_h), Sense::hover());
+                theme::paint_floating_panel(ui.painter(), deck_rect, 18.0, &palette);
+
+                let inner_deck = deck_rect.shrink2(vec2(20.0, layout.deck_pad_y));
+                let mut deck_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_deck)
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                deck_ui.spacing_mut().item_spacing.y = 0.0;
+
                 render_compact_scrub(
                     app,
-                    ui,
+                    &mut deck_ui,
                     &palette,
-                    (stage_w - 24.0).min(440.0),
+                    inner_deck.width(),
                     layout.scrub_h,
                     actions,
                 );
-                ui.add_space(layout.gap_scrub_to_transport);
+                deck_ui.add_space(DECK_GAP_SCRUB_TO_TRANSPORT);
 
-                // Compact transport row: Like · Prev · Play/Pause · Next · Dislike
-                ui.allocate_ui_with_layout(
+                // Transport row: Clean Like · Machined Prev · Rotary Play/Pause · Machined Next · Clean Dislike
+                deck_ui.allocate_ui_with_layout(
                     vec2(TRANSPORT_ROW_WIDTH, layout.transport_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
@@ -463,7 +494,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 Icon::ThumbsUp
                             },
                             TRANSPORT_BTN_RATE,
-                            16.0,
+                            17.0,
                             if liked {
                                 palette.primary
                             } else {
@@ -482,14 +513,13 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             });
                         }
 
-                        if icons::icon_button(
+                        if icons::keycap_icon_button(
                             ui,
+                            &palette,
                             Icon::Prev,
                             TRANSPORT_BTN_SKIP,
                             17.0,
-                            theme::TEXT_PRIMARY,
-                            Color32::WHITE,
-                            None,
+                            false,
                             "Previous",
                         )
                         .clicked()
@@ -509,14 +539,13 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             actions.push(UiAction::TogglePlayPause);
                         }
 
-                        if icons::icon_button(
+                        if icons::keycap_icon_button(
                             ui,
+                            &palette,
                             Icon::Next,
                             TRANSPORT_BTN_SKIP,
                             17.0,
-                            theme::TEXT_PRIMARY,
-                            Color32::WHITE,
-                            None,
+                            false,
                             "Next",
                         )
                         .clicked()
@@ -533,7 +562,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 Icon::ThumbsDown
                             },
                             TRANSPORT_BTN_RATE,
-                            16.0,
+                            17.0,
                             if disliked {
                                 palette.primary
                             } else {
@@ -556,6 +585,9 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         }
                     },
                 );
+
+                deck_ui.add_space(DECK_GAP_TRANSPORT_TO_VOLUME);
+                render_deck_volume_row(app, &mut deck_ui, &palette, inner_deck.width(), actions);
             });
 
             if backdrop_resp.clicked() {
@@ -647,22 +679,49 @@ fn render_compact_scrub(
                 resp.id.with("ov_scrub_h"),
                 resp.hovered() || resp.dragged(),
             );
-            let h = 4.0 + hover_t * 2.0;
-            let rail = Rect::from_center_size(rect.center(), vec2(bar_w, h));
-            let cr = CornerRadius::same(3);
-            ui.painter().rect_filled(rail, cr, palette.border_strong);
-            let fill_w = bar_w * progress;
-            if fill_w > 0.0 {
-                ui.painter().rect_filled(
-                    Rect::from_min_size(rail.min, vec2(fill_w, h)),
-                    cr,
-                    palette.primary,
+            let drag_t = anim::active_t(ui.ctx(), resp.id.with("ov_scrub_d"), resp.dragged());
+            let reactive = anim::reactive_frame(ui.ctx());
+            let vibe = progress_bar::classify_track(
+                app.snapshot.current_track.as_ref(),
+                app.explore_feed.active_mood.as_deref(),
+                &reactive,
+            );
+            let line_rect = Rect::from_center_size(rect.center(), vec2(bar_w, 4.0));
+            progress_bar::paint_genre_progress_bar(
+                ui.painter(),
+                line_rect,
+                &ProgressBarPaintParams {
+                    style: vibe.style,
+                    bpm: vibe.bpm,
+                    progress,
+                    buffered_frac: progress,
+                    hover_t,
+                    drag_t,
+                    is_playing: matches!(app.snapshot.status, PlaybackStatus::Playing),
+                    animations_enabled: app.settings.animations_enabled,
+                    time_secs: anim::anim_time(ui.ctx()),
+                    palette,
+                    reactive: &reactive,
+                    visual_scale: 1.05,
+                },
+            );
+            if dur_ms > 0 && hover_t > 0.02 {
+                let ptr_x = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|p| rect.expand(6.0).contains(*p))
+                    .map(|p| p.x)
+                    .unwrap_or(line_rect.min.x + bar_w * progress);
+                let frac = ((ptr_x - line_rect.min.x) / bar_w.max(1.0)).clamp(0.0, 1.0);
+                let hover_ms = (frac as f64 * dur_ms as f64).round() as u64;
+                progress_bar::paint_scrub_timestamp_pill(
+                    ui.painter(),
+                    line_rect,
+                    ptr_x,
+                    &format_ms(hover_ms),
+                    hover_t,
+                    vibe.style.glow_color(),
+                    palette,
                 );
-            }
-            if hover_t > 0.02 && dur_ms > 0 {
-                let thumb = pos2(rail.min.x + fill_w, rail.center().y);
-                ui.painter()
-                    .circle_filled(thumb, 5.5 * hover_t, Color32::WHITE);
             }
 
             ui.allocate_ui_with_layout(
@@ -674,6 +733,132 @@ fn render_compact_scrub(
                             .size(11.0)
                             .monospace()
                             .color(theme::TEXT_MUTED),
+                    );
+                },
+            );
+        },
+    );
+}
+
+fn render_deck_volume_row(
+    app: &YtMusicApp,
+    ui: &mut Ui,
+    palette: &AlbumPalette,
+    width: f32,
+    actions: &mut Vec<UiAction>,
+) {
+    let row_w = (width - 28.0).max(200.0);
+    let vol = if app.snapshot.muted {
+        0.0
+    } else {
+        app.snapshot.volume.clamp(0.0, 1.0)
+    };
+    let vol_icon = if app.snapshot.muted || vol <= 0.005 {
+        Icon::VolumeMute
+    } else if vol < 0.45 {
+        Icon::VolumeLow
+    } else {
+        Icon::VolumeHigh
+    };
+
+    ui.allocate_ui_with_layout(
+        vec2(row_w, VOLUME_ROW_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+
+            if icons::icon_button(
+                ui,
+                vol_icon,
+                26.0,
+                15.0,
+                theme::TEXT_SECONDARY,
+                theme::TEXT_PRIMARY,
+                None,
+                if app.snapshot.muted { "Unmute" } else { "Mute" },
+            )
+            .clicked()
+            {
+                actions.push(UiAction::ToggleMute);
+            }
+
+            if icons::keycap_icon_button(
+                ui,
+                palette,
+                Icon::Minus,
+                26.0,
+                12.5,
+                false,
+                "Decrease volume",
+            )
+            .clicked()
+            {
+                actions.push(UiAction::SetVolume((vol - 0.05).clamp(0.0, 1.0)));
+            }
+
+            let slider_w = (row_w - 26.0 - 26.0 - 26.0 - 36.0 - 32.0).max(80.0);
+            let (srect, sresp) =
+                ui.allocate_exact_size(vec2(slider_w, 22.0), Sense::click_and_drag());
+            let sresp = sresp.on_hover_cursor(CursorIcon::PointingHand);
+            if (sresp.clicked() || sresp.dragged()) && srect.width() > 0.0 {
+                if let Some(pos) = sresp.interact_pointer_pos() {
+                    let next = ((pos.x - srect.min.x) / srect.width()).clamp(0.0, 1.0);
+                    actions.push(UiAction::SetVolume(next));
+                }
+            }
+            let hover_t = anim::hover_t(
+                ui.ctx(),
+                sresp.id.with("deck_vol_h"),
+                sresp.hovered() || sresp.dragged(),
+            );
+            let track_h = 6.5;
+            let track = Rect::from_center_size(srect.center(), vec2(slider_w, track_h));
+            let r = track_h * 0.5;
+            let cr = CornerRadius::same(r.round() as u8);
+            theme::paint_recessed_well(ui.painter(), track, r, palette);
+            let fill_w = (slider_w * vol).clamp(0.0, slider_w);
+            if fill_w > 1.5 {
+                let fill_rect = Rect::from_min_size(
+                    track.min + vec2(1.0, 1.5),
+                    vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
+                );
+                ui.painter().rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(56));
+                ui.painter().rect_filled(fill_rect, cr, palette.primary);
+            }
+            let cap_x = (track.min.x + fill_w).clamp(track.min.x + 3.0, track.max.x - 3.0);
+            theme::paint_fader_cap(
+                ui.painter(),
+                pos2(cap_x, track.center().y),
+                12.5,
+                palette,
+                palette.primary,
+                hover_t,
+            );
+
+            if icons::keycap_icon_button(
+                ui,
+                palette,
+                Icon::Plus,
+                26.0,
+                12.5,
+                false,
+                "Increase volume",
+            )
+            .clicked()
+            {
+                actions.push(UiAction::SetVolume((vol + 0.05).clamp(0.0, 1.0)));
+            }
+
+            let pct = (vol * 100.0).round() as u32;
+            ui.allocate_ui_with_layout(
+                vec2(34.0, VOLUME_ROW_HEIGHT),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new(format!("{pct}%"))
+                            .size(11.0)
+                            .monospace()
+                            .color(theme::TEXT_SECONDARY),
                     );
                 },
             );
@@ -737,6 +922,12 @@ mod tests {
 
     #[test]
     fn transport_row_width_matches_exact_button_sum() {
-        assert_eq!(TRANSPORT_ROW_WIDTH, 32.0 + 34.0 + 44.0 + 34.0 + 32.0 + 4.0 * 12.0);
+        assert_eq!(
+            TRANSPORT_ROW_WIDTH,
+            TRANSPORT_BTN_RATE * 2.0
+                + TRANSPORT_BTN_SKIP * 2.0
+                + (TRANSPORT_BTN_PLAY + 8.0)
+                + 4.0 * TRANSPORT_BTN_GAP
+        );
     }
 }

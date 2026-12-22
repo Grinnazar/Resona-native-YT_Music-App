@@ -67,7 +67,7 @@ fn render_grid(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                         16.0,
                         theme::TEXT_SECONDARY,
                         palette.primary_hover,
-                        Some(palette.bg_surface),
+                        None,
                         "Refresh playlists",
                     )
                     .clicked()
@@ -304,7 +304,7 @@ fn render_detail(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>)
                                     ui.add_space(12.0);
 
                                     ui.horizontal(|ui| {
-                                        if theme::accent_pill_button(ui, &hero_pal, "Play All")
+                                        if theme::bright_pill_button(ui, &hero_pal, "Play All")
                                             .clicked()
                                             && !tracks.is_empty()
                                         {
@@ -314,7 +314,7 @@ fn render_detail(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>)
                                                 index: 0,
                                             });
                                         }
-                                        if theme::pill_button(ui, &hero_pal, "Shuffle Play", false)
+                                        if theme::clean_pill_button(ui, &hero_pal, "Shuffle Play")
                                             .clicked()
                                             && !tracks.is_empty()
                                         {

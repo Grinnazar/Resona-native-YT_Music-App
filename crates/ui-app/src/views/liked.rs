@@ -126,7 +126,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                     ui.add_space(12.0);
 
                                     ui.horizontal(|ui| {
-                                        if theme::accent_pill_button(ui, &palette, "Play All")
+                                        if theme::bright_pill_button(ui, &palette, "Play All")
                                             .clicked()
                                             && !detail.tracks.is_empty()
                                         {
@@ -136,7 +136,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                                 index: 0,
                                             });
                                         }
-                                        if theme::pill_button(ui, &palette, "Shuffle Play", false)
+                                        if theme::clean_pill_button(ui, &palette, "Shuffle Play")
                                             .clicked()
                                             && !detail.tracks.is_empty()
                                         {
@@ -148,10 +148,10 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                             ui,
                                             Icon::Refresh,
                                             32.0,
-                                            15.0,
+                                            16.0,
                                             theme::TEXT_SECONDARY,
                                             palette.primary_hover,
-                                            Some(palette.bg_surface),
+                                            None,
                                             "Refresh Liked Songs",
                                         )
                                         .clicked()
@@ -217,17 +217,11 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         });
 }
 
-pub fn render_table_header(ui: &mut Ui, palette: &AlbumPalette, show_album: bool) {
+pub fn render_table_header(ui: &mut Ui, _palette: &AlbumPalette, show_album: bool) {
     let avail_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 24.0), Sense::hover());
 
-    ui.painter().line_segment(
-        [
-            egui::pos2(rect.min.x, rect.max.y),
-            egui::pos2(rect.max.x, rect.max.y),
-        ],
-        Stroke::new(1.0_f32, palette.border_subtle),
-    );
+    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.max.y - 1.0);
 
     ui.painter().text(
         egui::pos2(rect.min.x + 22.0, rect.center().y),

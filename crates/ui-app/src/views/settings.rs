@@ -28,6 +28,7 @@ pub const KEYBOARD_SHORTCUTS: &[(&str, &str)] = &[
     ("Toggle Up Next Queue", "Q"),
     ("Navigate Back / Forward", "Alt+Left / Right"),
     ("Open Settings", "Ctrl+,"),
+    ("Hide / Show sidebar", "Ctrl+B"),
     ("Zoom UI in / out / reset", "Ctrl++ / Ctrl+- / Ctrl+0"),
     ("Quit Resona", "Ctrl+Q"),
 ];
@@ -180,23 +181,22 @@ fn render_appearance_card(
                 },
             );
 
-            if reactive_enabled {
-                ui.add_space(10.0);
-                let current_level = app.settings.music_reactive_level;
-                setting_row(
-                    ui,
-                    "Animation intensity",
-                    current_level.description(),
-                    224.0,
-                    |ui| {
-                        if let Some(next_lvl) =
-                            reactive_level_segmented_control(ui, palette, current_level)
-                        {
-                            actions.push(UiAction::SetMusicReactiveLevel(next_lvl));
-                        }
-                    },
-                );
-            }
+            row_divider(ui, palette);
+
+            let current_level = app.settings.music_reactive_level;
+            setting_row(
+                ui,
+                "Animation intensity",
+                current_level.description(),
+                224.0,
+                |ui| {
+                    if let Some(next_lvl) =
+                        reactive_level_segmented_control(ui, palette, current_level)
+                    {
+                        actions.push(UiAction::SetMusicReactiveLevel(next_lvl));
+                    }
+                },
+            );
         },
     );
 }
@@ -328,13 +328,7 @@ fn ui_scale_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
-            rail_rect,
-            CornerRadius::same(9),
-            palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
-        );
+        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &preset) in theme::UI_SCALE_PRESETS.iter().enumerate() {
@@ -733,10 +727,10 @@ fn render_playback_audio_card(
                         ui,
                         Icon::Refresh,
                         28.0,
-                        14.0,
+                        15.0,
                         theme::TEXT_SECONDARY,
                         palette.primary_hover,
-                        Some(palette.bg_canvas),
+                        None,
                         "Refresh audio output devices",
                     )
                     .clicked()
@@ -1341,13 +1335,19 @@ fn settings_card(
     subtitle: &str,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+    let avail_w = ui.available_width();
+    let h_id = ui.id().with(("settings_card_h", title));
+    let prev_h = ui.ctx().data_mut(|d| d.get_temp::<f32>(h_id)).unwrap_or(180.0);
+    let origin = ui.cursor().min;
+    let bg_rect = Rect::from_min_size(origin, vec2(avail_w, prev_h));
+    theme::paint_floating_panel(ui.painter(), bg_rect, theme::PANEL_RADIUS as f32, palette);
+
+    let resp = Frame::new()
+        .fill(Color32::TRANSPARENT)
         .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .inner_margin(Margin::symmetric(20, 15))
+        .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((avail_w - 40.0).max(200.0));
             ui.spacing_mut().item_spacing.y = 0.0;
 
             ui.label(
@@ -1362,19 +1362,18 @@ fn settings_card(
 
             add_contents(ui);
         });
+    let actual_h = resp.response.rect.height();
+    ui.ctx().data_mut(|d| d.insert_temp(h_id, actual_h));
+    if (actual_h - prev_h).abs() > 0.5 {
+        ui.ctx().request_repaint();
+    }
 }
 
-fn row_divider(ui: &mut Ui, palette: &AlbumPalette) {
+fn row_divider(ui: &mut Ui, _palette: &AlbumPalette) {
     ui.add_space(9.0);
     let avail_w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            pos2(rect.min.x, rect.center().y),
-            pos2(rect.max.x, rect.center().y),
-        ],
-        Stroke::new(1.0_f32, palette.border_subtle),
-    );
+    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 2.0), Sense::hover());
+    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.min.y);
     ui.add_space(9.0);
 }
 
@@ -1435,27 +1434,45 @@ fn studio_toggle(
     if ui.is_rect_visible(rect) {
         let t = anim::toggle_t(ui.ctx(), ui.id().with(id_salt), checked);
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with("tog_h"), resp.hovered());
+        let r = size.y * 0.5;
 
-        let track_fill = theme::blend_rgb(palette.bg_hover, palette.primary, t);
-        let rest_stroke = theme::blend_rgb(palette.border_strong, palette.primary, t);
-        let hover_stroke =
-            theme::blend_rgb(palette.border_strong, palette.primary_hover, t.max(0.35));
-        let stroke_color = theme::blend_rgb(rest_stroke, hover_stroke, hover_t);
-        let radius = CornerRadius::same((size.y * 0.5).round() as u8);
-        ui.painter().rect(
-            rect,
-            radius,
-            track_fill,
-            Stroke::new(1.0_f32, stroke_color),
-            StrokeKind::Inside,
-        );
+        // Recessed hardware toggle well
+        theme::paint_recessed_well(ui.painter(), rect, r, palette);
+        if t > 0.01 {
+            ui.painter().rect_filled(
+                rect.shrink(1.0),
+                CornerRadius::same((r - 1.0).round() as u8),
+                palette.primary_alpha((t * 165.0).round() as u8),
+            );
+        }
+        if hover_t > 0.01 {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(r.round() as u8),
+                Stroke::new(1.0_f32, palette.primary_alpha((hover_t * 145.0).round() as u8)),
+                StrokeKind::Inside,
+            );
+        }
 
-        let knob_r = 8.0 * anim::press_scale(ui.ctx(), resp.id.with("tog_p"), resp.is_pointer_button_down_on());
-        let x_off = rect.min.x + 8.0 + 3.5;
-        let x_on = rect.max.x - 8.0 - 3.5;
+        let knob_r = 8.2 * anim::press_scale(ui.ctx(), resp.id.with("tog_p"), resp.is_pointer_button_down_on());
+        let x_off = rect.min.x + 8.5 + 3.0;
+        let x_on = rect.max.x - 8.5 - 3.0;
         let knob_center = pos2(x_off + (x_on - x_off) * t, rect.center().y);
-        let knob_color = theme::blend_rgb(theme::TEXT_SECONDARY, palette.on_primary, t);
-        ui.painter().circle_filled(knob_center, knob_r, knob_color);
+        // Drop shadow + brushed metallic 3D knob
+        ui.painter()
+            .circle_filled(knob_center + vec2(0.0, 1.5), knob_r, Color32::from_black_alpha(150));
+        let knob_rect = Rect::from_center_size(knob_center, Vec2::splat(knob_r * 2.0));
+        let k_top = theme::blend_rgb(theme::TEXT_SECONDARY, Color32::WHITE, 0.35 + t * 0.65);
+        let k_bot = theme::blend_rgb(palette.bg_hover, theme::TEXT_SECONDARY, 0.35 + t * 0.55);
+        theme::paint_rounded_gradient_rect(
+            ui.painter(),
+            knob_rect,
+            knob_r,
+            k_top,
+            k_top,
+            k_bot,
+            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
+        );
     }
 
     resp.clicked()
@@ -1478,13 +1495,7 @@ fn reactive_level_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
-            rail_rect,
-            CornerRadius::same(9),
-            palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
-        );
+        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &lvl) in ReactiveLevel::ALL.iter().enumerate() {
@@ -1560,13 +1571,7 @@ fn quality_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        ui.painter().rect(
-            rail_rect,
-            CornerRadius::same(9),
-            palette.bg_canvas,
-            Stroke::new(1.0_f32, palette.border_subtle),
-            StrokeKind::Inside,
-        );
+        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &q) in AudioQuality::ALL.iter().enumerate() {

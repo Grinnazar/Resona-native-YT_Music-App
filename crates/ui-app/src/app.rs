@@ -153,6 +153,7 @@ pub enum UiAction {
     SetUiScale(f32),
     ToggleStylePicker,
     CloseStylePicker,
+    ToggleSidebar,
     SetCloseToTray(bool),
     SetAnimationsEnabled(bool),
     SetMusicReactiveEnabled(bool),
@@ -2866,6 +2867,13 @@ impl YtMusicApp {
                 UiAction::CloseStylePicker => {
                     self.show_style_picker = false;
                 }
+                UiAction::ToggleSidebar => {
+                    self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+                    if self.settings.sidebar_collapsed {
+                        self.show_style_picker = false;
+                    }
+                    self.persist_settings();
+                }
                 UiAction::SetCloseToTray(enabled) => {
                     self.settings.close_to_tray = enabled;
                     self.persist_settings();
@@ -3202,6 +3210,9 @@ impl YtMusicApp {
                     global_cmd_consumed = true;
                 } else if i.modifiers.command && i.key_pressed(egui::Key::Comma) {
                     actions.push(UiAction::Navigate(NavTab::Settings));
+                    global_cmd_consumed = true;
+                } else if i.modifiers.command && i.key_pressed(egui::Key::B) {
+                    actions.push(UiAction::ToggleSidebar);
                     global_cmd_consumed = true;
                 } else if let Some(next_scale) = resolve_zoom_shortcut(
                     self.settings.ui_scale,
@@ -3666,8 +3677,10 @@ impl eframe::App for YtMusicApp {
         // 1. Fixed bottom player bar
         views::player_bar::render(self, ctx, &mut actions);
 
-        // 2. Slim left sidebar navigation rail
-        views::sidebar::render(self, ctx, &mut actions);
+        // 2. Collapsible floating 3D left sidebar navigation rail
+        if !self.settings.sidebar_collapsed {
+            views::sidebar::render(self, ctx, &mut actions);
+        }
 
         // 3. Optional right-hand drawer (Up Next Queue or Side Karaoke Panel)
         if self.show_queue_drawer {

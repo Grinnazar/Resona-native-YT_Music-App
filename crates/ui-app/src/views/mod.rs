@@ -24,25 +24,43 @@ use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::theme::{self, AlbumPalette};
 
-/// Browser-style circular Back (`<`) & Forward (`>`) history buttons for page headers.
+/// Browser-style clean Back (`<`) & Forward (`>`) history buttons (without dark background boxes),
+/// preceded by a Show Menu keycap whenever the left sidebar is collapsed.
 pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        if app.settings.sidebar_collapsed {
+            if icons::keycap_icon_button(
+                ui,
+                &palette,
+                Icon::PanelOpen,
+                30.0,
+                15.0,
+                false,
+                "Show menu (Ctrl+B)",
+            )
+            .clicked()
+            {
+                actions.push(UiAction::ToggleSidebar);
+            }
+            ui.add_space(4.0);
+        }
+
         let can_back = app.can_go_back();
         ui.add_enabled_ui(can_back, |ui| {
             if icons::icon_button(
                 ui,
                 Icon::Back,
                 30.0,
-                14.0,
+                15.0,
                 if can_back {
                     theme::TEXT_PRIMARY
                 } else {
-                    theme::TEXT_SECONDARY
+                    theme::TEXT_MUTED
                 },
                 palette.primary_hover,
-                Some(palette.bg_surface),
+                None,
                 "Back (Alt+Left)",
             )
             .clicked()
@@ -57,14 +75,14 @@ pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut V
                 ui,
                 Icon::Forward,
                 30.0,
-                14.0,
+                15.0,
                 if can_fwd {
                     theme::TEXT_PRIMARY
                 } else {
-                    theme::TEXT_SECONDARY
+                    theme::TEXT_MUTED
                 },
                 palette.primary_hover,
-                Some(palette.bg_surface),
+                None,
                 "Forward (Alt+Right)",
             )
             .clicked()
@@ -257,33 +275,42 @@ pub fn render_track_card(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = response.is_pointer_button_down_on();
         let hover_t =
-            anim::hover_t_with_duration(ui.ctx(), response.id.with("card_hover"), hovered, 0.14);
+            anim::hover_t_with_duration(ui.ctx(), response.id.with("card_hover"), hovered, 0.16);
+        let lift_y = -4.5 * hover_t + if pressed { 1.4 } else { 0.0 };
+        let card_rect = rect.translate(vec2(0.0, lift_y));
 
         // Paint artwork first so its per-card palette is cached immediately
-        let art_rect = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
+        let art_rect = Rect::from_min_size(card_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
         let card_pal = track
             .thumbnail_url
             .as_deref()
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
+        let top_col = theme::blend_rgb(global_pal.bg_hover, card_pal.bg_hover, 0.35 + hover_t * 0.45);
+        let bot_col = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_surface, hover_t * 0.6);
         let border = if is_current {
             card_pal.primary
         } else if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85)
+            theme::blend_rgb(global_pal.border_strong, card_pal.primary, hover_t * 0.85)
         } else {
-            global_pal.border_subtle
+            global_pal.border_strong
         };
         let border_w = if is_current { 1.4 } else { 1.0 + hover_t * 0.35 };
+        let spec_a = (62.0 + hover_t * 30.0).round() as u8;
 
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(theme::CARD_RADIUS),
-            fill,
-            Stroke::new(border_w, border),
-            StrokeKind::Inside,
+        theme::paint_3d_card_surface(
+            ui.painter(),
+            card_rect,
+            theme::CARD_RADIUS as f32,
+            top_col,
+            bot_col,
+            border,
+            border_w,
+            hover_t,
+            spec_a,
         );
 
         // Subtle per-card top tint on hover
@@ -291,8 +318,8 @@ pub fn render_track_card(
             let glow_a = ((if is_current { 22.0 } else { 0.0 }) + hover_t * 28.0).round() as u8;
             theme::paint_radial_glow(
                 ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 42.0),
+                card_rect,
+                pos2(card_rect.center().x, card_rect.min.y + 42.0),
                 card_w * 0.72,
                 92.0,
                 card_pal.primary_alpha(glow_a),
@@ -432,8 +459,11 @@ pub fn render_playlist_card(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = response.is_pointer_button_down_on();
         let hover_t =
-            anim::hover_t_with_duration(ui.ctx(), response.id.with("pl_hover"), hovered, 0.14);
+            anim::hover_t_with_duration(ui.ctx(), response.id.with("pl_hover"), hovered, 0.16);
+        let lift_y = -4.5 * hover_t + if pressed { 1.4 } else { 0.0 };
+        let card_rect = rect.translate(vec2(0.0, lift_y));
 
         let card_pal = playlist
             .thumbnail_url
@@ -441,26 +471,32 @@ pub fn render_playlist_card(
             .and_then(|u| app.art_cache.palette(u))
             .unwrap_or(global_pal);
 
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
+        let top_col = theme::blend_rgb(global_pal.bg_hover, card_pal.bg_hover, 0.35 + hover_t * 0.45);
+        let bot_col = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_surface, hover_t * 0.6);
         let border = if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85)
+            theme::blend_rgb(global_pal.border_strong, card_pal.primary, hover_t * 0.85)
         } else {
-            global_pal.border_subtle
+            global_pal.border_strong
         };
+        let spec_a = (62.0 + hover_t * 30.0).round() as u8;
 
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(theme::CARD_RADIUS),
-            fill,
-            Stroke::new(1.0 + hover_t * 0.35, border),
-            StrokeKind::Inside,
+        theme::paint_3d_card_surface(
+            ui.painter(),
+            card_rect,
+            theme::CARD_RADIUS as f32,
+            top_col,
+            bot_col,
+            border,
+            1.0 + hover_t * 0.35,
+            hover_t,
+            spec_a,
         );
 
         if hover_t > 0.02 {
             theme::paint_radial_glow(
                 ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 42.0),
+                card_rect,
+                pos2(card_rect.center().x, card_rect.min.y + 42.0),
                 card_w * 0.72,
                 92.0,
                 card_pal.primary_alpha((hover_t * 30.0).round() as u8),
@@ -468,7 +504,7 @@ pub fn render_playlist_card(
             );
         }
 
-        let art_rect = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
+        let art_rect = Rect::from_min_size(card_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,

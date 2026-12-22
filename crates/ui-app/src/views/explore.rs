@@ -467,28 +467,40 @@ fn render_quick_pick_tile(
 
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
+        let pressed = resp.is_pointer_button_down_on();
         let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("qp_h", salt)), hovered);
         let active_t = anim::active_t(ui.ctx(), resp.id.with(("qp_a", salt)), is_current);
+        let lift_y = -2.2 * hover_t + if pressed { 1.0 } else { 0.0 };
+        let tile_rect = rect.translate(vec2(0.0, lift_y));
 
-        let bg = if active_t > 0.01 {
-            theme::blend_rgb(palette.bg_surface, palette.primary_soft, active_t)
+        let top_col = if active_t > 0.01 {
+            theme::blend_rgb(palette.bg_hover, palette.primary_soft, active_t)
         } else {
-            theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t)
+            theme::blend_rgb(palette.bg_surface, palette.bg_hover, 0.35 + hover_t * 0.55)
+        };
+        let bot_col = if active_t > 0.01 {
+            theme::blend_rgb(palette.bg_sidebar, palette.primary_soft, active_t * 0.7)
+        } else {
+            palette.bg_surface
         };
         let border = if active_t > 0.01 {
             palette.primary
         } else {
-            theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
+            theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.3)
         };
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(10),
-            bg,
-            Stroke::new(1.0 + active_t * 0.25, border),
-            StrokeKind::Inside,
+        theme::paint_3d_card_surface(
+            ui.painter(),
+            tile_rect,
+            10.0,
+            top_col,
+            bot_col,
+            border,
+            1.0 + active_t * 0.25,
+            hover_t * 0.65,
+            (46.0 + hover_t * 28.0).round() as u8,
         );
 
-        let art_rect = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
+        let art_rect = Rect::from_min_size(tile_rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
         app.art_cache.paint_thumbnail(
             ui,
             art_rect,

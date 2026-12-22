@@ -54,6 +54,9 @@ pub enum Icon {
     Folder,
     Trash,
     ExternalLink,
+    PanelClose,
+    PanelOpen,
+    Minus,
 }
 
 /// Paint a crisp vector icon inside `rect` using `color`.
@@ -613,6 +616,28 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             ));
         }
+        Icon::PanelClose | Icon::PanelOpen => {
+            let box_rect = Rect::from_center_size(c, vec2(s * 0.72, s * 0.62));
+            painter.rect_stroke(box_rect, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            let split_x = box_rect.min.x + box_rect.width() * 0.34;
+            painter.line_segment(
+                [pos2(split_x, box_rect.min.y), pos2(split_x, box_rect.max.y)],
+                stroke,
+            );
+            let ax = box_rect.min.x + box_rect.width() * 0.68;
+            let aw = s * 0.11;
+            if matches!(icon, Icon::PanelClose) {
+                painter.line_segment([pos2(ax + aw * 0.4, c.y - aw), pos2(ax - aw * 0.6, c.y)], stroke);
+                painter.line_segment([pos2(ax - aw * 0.6, c.y), pos2(ax + aw * 0.4, c.y + aw)], stroke);
+            } else {
+                painter.line_segment([pos2(ax - aw * 0.4, c.y - aw), pos2(ax + aw * 0.6, c.y)], stroke);
+                painter.line_segment([pos2(ax + aw * 0.6, c.y), pos2(ax - aw * 0.4, c.y + aw)], stroke);
+            }
+        }
+        Icon::Minus => {
+            let d = s * 0.28;
+            painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
+        }
     }
 }
 
@@ -861,7 +886,64 @@ fn icon_button_with_pulse(
     }
 }
 
-/// Circular primary Play/Pause transport button tinted by `AlbumPalette` with tactile hover/press & WCAG icon.
+/// Interactive tactile 3D machined squircle keycap button (used for transport controls,
+/// sidebar collapse/expand, dock utilities, and fullscreen volume steps).
+#[allow(clippy::too_many_arguments)]
+pub fn keycap_icon_button(
+    ui: &mut Ui,
+    palette: &AlbumPalette,
+    icon: Icon,
+    button_size: f32,
+    icon_size: f32,
+    active: bool,
+    tooltip: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(button_size), Sense::click());
+    let enabled = ui.is_enabled();
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let hover_t = anim::hover_t(ui.ctx(), response.id.with("kc_h"), hovered);
+        let active_t = anim::active_t(ui.ctx(), response.id.with("kc_a"), active);
+        let press_t = if pressed { 1.0 } else { 0.0 };
+        let radius = (button_size * 0.27).clamp(6.0, 10.0);
+
+        theme::paint_machined_keycap(
+            ui.painter(),
+            rect,
+            radius,
+            palette,
+            hover_t,
+            active_t,
+            press_t,
+        );
+
+        let base_fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
+        let fg = if !enabled {
+            theme::with_alpha(theme::TEXT_MUTED, 150)
+        } else {
+            theme::lerp_rgba(base_fg, palette.primary_hover, active_t)
+        };
+        let icon_center = rect.center() + vec2(0.0, press_t * 1.4);
+        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_size));
+        paint_icon(ui.painter(), icon_rect, icon, fg);
+    }
+
+    if tooltip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(tooltip)
+    }
+}
+
+/// Circular machined rotary Play/Pause dial recessed in a dark hardware well with brushed
+/// light-metallic dial face, specular rim, and subtle dynamic accent halo.
 pub fn play_circle_button(
     ui: &mut Ui,
     palette: &AlbumPalette,
@@ -869,25 +951,57 @@ pub fn play_circle_button(
     buffering: bool,
     diameter: f32,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let well_size = diameter + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(well_size), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
+        let c = rect.center();
         let hovered = response.hovered();
         let pressed = response.is_pointer_button_down_on();
         let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("pb_h"), hovered, 0.13);
         let press_scale = anim::press_scale(ui.ctx(), response.id.with("pb_p"), pressed);
-        let fill = theme::blend_rgb(palette.primary, palette.primary_hover, hover_t);
+
+        // Recessed dark rotary well
+        let well_r = well_size * 0.5;
+        painter.circle_filled(c, well_r, theme::blend_rgb(theme::ETCHED_DARK, palette.bg_canvas, 0.55));
+        painter.circle_stroke(c, well_r, Stroke::new(1.0_f32, theme::ETCHED_DARK));
+        painter.circle_stroke(
+            c,
+            well_r - 0.8,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 16)),
+        );
+
         let r = diameter * 0.5 * (1.0 + hover_t * 0.04) * press_scale;
 
-        // Subtle dynamic accent outer halo
-        painter.circle_filled(
-            rect.center(),
-            r + 1.8 + hover_t * 2.6,
-            palette.primary_alpha((26.0 + hover_t * 44.0).round() as u8),
+        // Subtle dynamic accent halo when hovered or playing
+        let halo_a = ((if playing { 36.0 } else { 14.0 }) + hover_t * 54.0).round() as u8;
+        painter.circle_filled(c, r + 2.5 + hover_t * 2.5, palette.primary_alpha(halo_a));
+
+        // Grounded shadow beneath dial
+        painter.circle_filled(c + vec2(0.0, 2.0), r, Color32::from_black_alpha(165));
+
+        // Brushed light-metallic rotary dial body (top bright -> bottom silver)
+        let dial_rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+        let top_col = theme::blend_rgb(theme::ACTION_BRIGHT, Color32::WHITE, hover_t * 0.5);
+        let bot_col = theme::blend_rgb(theme::TEXT_SECONDARY, theme::ACTION_BRIGHT, 0.28 + hover_t * 0.2);
+        theme::paint_rounded_gradient_rect(
+            painter,
+            dial_rect,
+            r,
+            top_col,
+            top_col,
+            bot_col,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
         );
-        painter.circle_filled(rect.center(), r, fill);
+
+        // Subtle inner machined bevel ring
+        painter.circle_stroke(
+            c,
+            (r - 2.0).max(2.0),
+            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
+        );
 
         if buffering {
             let t = if anim::animations_enabled(ui.ctx()) && anim::is_window_focused(ui.ctx()) {
@@ -899,21 +1013,18 @@ pub fn play_circle_button(
             let mut arc = Vec::with_capacity(14);
             for i in 0..=12 {
                 let a = t * 5.0 + (i as f32 / 12.0) * 1.9;
-                arc.push(pos2(
-                    rect.center().x + a.cos() * ring_r,
-                    rect.center().y + a.sin() * ring_r,
-                ));
+                arc.push(pos2(c.x + a.cos() * ring_r, c.y + a.sin() * ring_r));
             }
-            painter.add(Shape::line(arc, Stroke::new(2.0_f32, palette.on_primary)));
+            painter.add(Shape::line(arc, Stroke::new(2.0_f32, palette.primary_hover)));
         }
 
         let icon = if playing { Icon::Pause } else { Icon::Play };
-        let offset_x = if playing { 0.0 } else { diameter * 0.04 };
+        let offset_x = if playing { 0.0 } else { diameter * 0.045 };
         let icon_rect = Rect::from_center_size(
-            pos2(rect.center().x + offset_x, rect.center().y),
-            Vec2::splat(diameter * 0.48 * press_scale),
+            pos2(c.x + offset_x, c.y),
+            Vec2::splat(diameter * 0.46 * press_scale),
         );
-        paint_icon(painter, icon_rect, icon, palette.on_primary);
+        paint_icon(painter, icon_rect, icon, theme::INK_DARK);
     }
 
     response.on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" })

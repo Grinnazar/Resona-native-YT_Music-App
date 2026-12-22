@@ -7,41 +7,56 @@ use ytm_core::{LikeStatus, PlaybackStatus, RepeatMode, format_ms};
 use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::progress_bar::{self, ProgressBarPaintParams};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
-/// Fixed bottom player bar with album-matched ambient tint, expandable scrub bar with floating
-/// timestamp preview, clickable track artists, transport controls, Karaoke & Queue toggles,
-/// and interactive volume slider with live `%` tooltip.
+/// Floating 3D Obsidian Studio bottom player dock with unclipped genre-adaptive 2.5D scrub bar,
+/// clickable track artists, clean borderless Like/Dislike, machined squircle keycaps,
+/// rotary Play/Pause dial, and recessed glowing volume fader.
 pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
 
     egui::TopBottomPanel::bottom("bottom_player_bar")
-        .exact_height(theme::PLAYER_BAR_HEIGHT)
+        .exact_height(theme::PLAYER_BAR_HEIGHT + 16.0)
         .resizable(false)
-        .frame(Frame::new().fill(palette.bg_sidebar).inner_margin(Margin::ZERO))
+        .frame(
+            Frame::new()
+                .fill(palette.bg_canvas)
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 10,
+                    top: 6,
+                    bottom: 10,
+                }),
+        )
         .show(ctx, |ui| {
-            // Subtle ambient album-color wash along the top edge of the player bar
-            let full_rect = ui.max_rect();
-            let wash_rect = Rect::from_min_size(full_rect.min, vec2(full_rect.width(), 32.0));
+            let dock_rect = ui.available_rect_before_wrap();
+            theme::paint_floating_panel(ui.painter(), dock_rect, 16.0, &palette);
+
+            // Subtle ambient album-color wash along the top edge of the floating dock
+            let wash_rect = Rect::from_min_size(
+                dock_rect.min + vec2(4.0, 2.0),
+                vec2((dock_rect.width() - 8.0).max(1.0), 28.0),
+            );
             theme::paint_vertical_gradient(
                 ui.painter(),
                 wash_rect,
-                palette.primary_alpha(26),
+                palette.primary_alpha(24),
                 Color32::TRANSPARENT,
             );
 
-            // 1. Full-width top-edge interactive scrub bar
+            // 1. Unclipped top-edge genre-adaptive interactive scrub bar
             render_scrub_bar(app, ui, &palette, actions);
 
             // 2. Three-column player controls row (never overflows at 125% / 150% zoom)
-            let content_rect = ui.available_rect_before_wrap().shrink2(vec2(18.0, 2.0));
+            let content_rect = ui.available_rect_before_wrap().shrink2(vec2(16.0, 2.0));
             let total_w = content_rect.width().max(300.0);
-            let center_min = 224.0;
+            let center_min = 248.0;
             let min_left = if total_w < 680.0 { 170.0 } else { 206.0 };
-            let min_right = if total_w < 680.0 { 208.0 } else { 248.0 };
-            let mut left_w = (total_w * 0.32).clamp(min_left, 370.0);
-            let mut right_w = (total_w * 0.30).clamp(min_right, 355.0);
+            let min_right = if total_w < 680.0 { 220.0 } else { 264.0 };
+            let mut left_w = (total_w * 0.31).clamp(min_left, 360.0);
+            let mut right_w = (total_w * 0.31).clamp(min_right, 360.0);
             let max_sides = (total_w - center_min).max(160.0);
             if left_w + right_w > max_sides {
                 let scale = max_sides / (left_w + right_w);
@@ -109,7 +124,6 @@ fn render_scrub_bar(
     }
 
     if ui.is_rect_visible(hit_rect) {
-        // Smooth 3px -> 6px height expansion on hover / drag (gated on animations_enabled)
         let hover_t = if forced_hover {
             1.0
         } else {
@@ -117,84 +131,65 @@ fn render_scrub_bar(
         };
         let drag_t =
             anim::active_t_with_duration(ui.ctx(), response.id.with("scrub_d"), response.dragged(), 0.10);
-        let bar_h = 3.0 + hover_t * 3.0;
-        let bar_rect = Rect::from_min_size(hit_rect.min, vec2(hit_rect.width(), bar_h));
-        let painter = ui.painter();
 
-        // Rail background
-        painter.rect_filled(bar_rect, CornerRadius::ZERO, palette.border_subtle);
+        let bar_rect = Rect::from_min_max(
+            pos2(hit_rect.min.x + 12.0, hit_rect.min.y + 1.0),
+            pos2(hit_rect.max.x - 12.0, hit_rect.min.y + 5.0),
+        );
 
         let progress = if dur_ms > 0 {
             (pos_ms_f64 / dur_ms as f64).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
-
-        // Buffered progress tint
-        if dur_ms > 0 && app.snapshot.buffered_bytes > 0 {
+        let buffered_frac = if dur_ms > 0 && app.snapshot.buffered_bytes > 0 {
             let est_total_bytes = ((dur_ms as f32 / 1000.0) * 16_384.0).max(1.0);
-            let buf_frac = (progress + (app.snapshot.buffered_bytes as f32 / est_total_bytes))
-                .clamp(progress, 1.0);
-            let buf_rect =
-                Rect::from_min_size(bar_rect.min, vec2(bar_rect.width() * buf_frac, bar_h));
-            painter.rect_filled(buf_rect, CornerRadius::ZERO, palette.border_strong);
-        }
+            (progress + (app.snapshot.buffered_bytes as f32 / est_total_bytes)).clamp(progress, 1.0)
+        } else {
+            progress
+        };
 
-        // Dynamic album-accent played progress bar (glides smoothly at ~42fps when focused)
-        let fill_w = bar_rect.width() * progress;
-        if fill_w > 0.0 {
-            let played_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
-            painter.rect_filled(
-                played_rect,
-                CornerRadius::ZERO,
-                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t * 0.5),
+        // Paint living genre-adaptive 2.5D progress bar onto unclipped Foreground layer
+        // (skipped while fullscreen artwork overlay covers the window).
+        if !app.show_artwork_overlay {
+            let reactive = anim::reactive_frame(ui.ctx());
+            let vibe = progress_bar::classify_track(
+                app.snapshot.current_track.as_ref(),
+                app.explore_feed.active_mood.as_deref(),
+                &reactive,
             );
-        }
-
-        // Paint playhead dot, expanding hover/drag thumb, and fading timestamp preview on
-        // Foreground layer so they are never clipped by the bottom panel's top edge.
-        // Skip while the full-screen artwork overlay covers the window.
-        if dur_ms > 0 && !app.show_artwork_overlay {
             let overlay = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("player_bar_scrub_overlay"),
             ));
 
-            // Restrained breathing playhead tip while playing & focused (still when paused/unfocused)
-            let breath = anim::playing_breath(ui.ctx(), response.id.with("scrub_breath"), is_playing);
-            if hover_t < 0.35 && fill_w > 1.0 && breath > 0.01 {
-                let fade = 1.0 - (hover_t / 0.35);
-                let dot_x = (bar_rect.min.x + fill_w).clamp(bar_rect.left() + 2.0, bar_rect.right() - 2.0);
-                let dot_center = pos2(dot_x, bar_rect.center().y);
-                let halo_a = ((22.0 + breath * 34.0) * fade).round() as u8;
-                let core_a = ((150.0 + breath * 85.0) * fade).round() as u8;
-                overlay.circle_filled(dot_center, 4.2 + breath * 1.4, palette.primary_alpha(halo_a));
-                overlay.circle_filled(dot_center, 2.3 + breath * 0.4, theme::with_alpha(palette.primary_hover, core_a));
-            }
+            progress_bar::paint_genre_progress_bar(
+                &overlay,
+                bar_rect,
+                &ProgressBarPaintParams {
+                    style: vibe.style,
+                    bpm: vibe.bpm,
+                    progress,
+                    buffered_frac,
+                    hover_t,
+                    drag_t,
+                    is_playing,
+                    animations_enabled: app.settings.animations_enabled,
+                    time_secs: anim::anim_time(ui.ctx()),
+                    palette,
+                    reactive: &reactive,
+                    visual_scale: 0.92,
+                },
+            );
 
-            if hover_t > 0.015 || hovered {
-                let r = ((6.2 + drag_t * 1.0) * hover_t).max(0.5);
-                let thumb_x =
-                    (bar_rect.min.x + fill_w).clamp(bar_rect.left() + r, bar_rect.right() - r);
-                let thumb_center = pos2(thumb_x, bar_rect.center().y);
-
-                if hover_t > 0.02 {
-                    let halo_a = (hover_t * (88.0 + drag_t * 32.0)).round() as u8;
-                    overlay.circle_filled(
-                        thumb_center,
-                        r + 4.0 + drag_t * 1.5,
-                        palette.primary_alpha(halo_a),
-                    );
-                    overlay.circle_filled(thumb_center, r, palette.primary);
-                    overlay.circle_filled(thumb_center, (r * 0.62).max(1.5), Color32::WHITE);
-                }
-
-                // Smoothly fading floating timestamp preview pill above the scrub bar
+            // Smoothly fading floating timestamp preview pill above the scrub bar on hover/drag
+            if dur_ms > 0 && (hover_t > 0.015 || hovered) {
                 let tip_mem_id = response.id.with("scrub_tip_mem");
+                let fill_w = bar_rect.width() * progress;
                 let tip_state = if hovered {
                     let pointer_x = ui
                         .input(|i| i.pointer.hover_pos())
-                        .filter(|p| hit_rect.expand(4.0).contains(*p))
+                        .filter(|p| hit_rect.expand(6.0).contains(*p))
                         .map(|p| p.x);
                     let (px, pms) = if let Some(px) = pointer_x {
                         let hover_frac = ((px - bar_rect.min.x) / bar_rect.width().max(1.0))
@@ -202,7 +197,7 @@ fn render_scrub_bar(
                         let hover_ms = (hover_frac as f64 * dur_ms as f64).round() as u64;
                         (px, hover_ms)
                     } else {
-                        (thumb_center.x, pos_ms)
+                        (bar_rect.min.x + fill_w, pos_ms)
                     };
                     ui.ctx().data_mut(|d| d.insert_temp(tip_mem_id, (px, pms)));
                     Some((px, pms))
@@ -211,36 +206,16 @@ fn render_scrub_bar(
                 };
 
                 if let Some((preview_x, preview_ms)) = tip_state {
-                    let tip_alpha = hover_t.clamp(0.0, 1.0);
-                    if tip_alpha > 0.02 {
-                        let tip_text = format_ms(preview_ms);
-                        let tip_x =
-                            preview_x.clamp(bar_rect.left() + 30.0, bar_rect.right() - 30.0);
-                        let slide_y = (1.0 - tip_alpha) * 3.0;
-                        let tip_rect = Rect::from_center_size(
-                            pos2(tip_x, thumb_center.y - 24.0 + slide_y),
-                            vec2(52.0, 22.0),
-                        );
-                        let a_u8 = (tip_alpha * 255.0).round() as u8;
-                        overlay.rect_filled(
-                            tip_rect,
-                            CornerRadius::same(7),
-                            theme::with_alpha(palette.bg_hover, a_u8),
-                        );
-                        overlay.rect_stroke(
-                            tip_rect,
-                            CornerRadius::same(7),
-                            Stroke::new(1.0_f32, theme::with_alpha(palette.primary, a_u8)),
-                            egui::StrokeKind::Inside,
-                        );
-                        overlay.text(
-                            tip_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            tip_text,
-                            egui::FontId::monospace(11.0),
-                            theme::with_alpha(theme::TEXT_PRIMARY, a_u8),
-                        );
-                    }
+                    let tip_text = format_ms(preview_ms);
+                    progress_bar::paint_scrub_timestamp_pill(
+                        &overlay,
+                        bar_rect,
+                        preview_x,
+                        &tip_text,
+                        hover_t,
+                        vibe.style.glow_color(),
+                        palette,
+                    );
                 }
             }
         }
@@ -463,25 +438,19 @@ fn render_center_transport(
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.allocate_ui_with_layout(
-            vec2(228.0, 42.0),
+            vec2(246.0, 48.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = 9.0;
 
-                // Shuffle
-                let shuf_t =
-                    anim::toggle_t(ui.ctx(), ui.id().with("pb_shuf_t"), app.snapshot.shuffle);
-                let shuf_color = theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, shuf_t);
-                let shuf_bg = (shuf_t > 0.01)
-                    .then(|| theme::with_alpha(palette.primary_soft, (shuf_t * 255.0).round() as u8));
-                if icons::icon_button(
+                // Shuffle machined squircle keycap
+                if icons::keycap_icon_button(
                     ui,
+                    palette,
                     Icon::Shuffle,
-                    30.0,
+                    32.0,
                     15.0,
-                    shuf_color,
-                    theme::TEXT_PRIMARY,
-                    shuf_bg,
+                    app.snapshot.shuffle,
                     if app.snapshot.shuffle {
                         "Shuffle: On"
                     } else {
@@ -493,15 +462,14 @@ fn render_center_transport(
                     actions.push(UiAction::ToggleShuffle);
                 }
 
-                // Prev
-                if icons::icon_button(
+                // Prev machined squircle keycap
+                if icons::keycap_icon_button(
                     ui,
+                    palette,
                     Icon::Prev,
-                    32.0,
+                    34.0,
                     16.0,
-                    theme::TEXT_PRIMARY,
-                    Color32::WHITE,
-                    None,
+                    false,
                     "Previous",
                 )
                 .clicked()
@@ -509,21 +477,20 @@ fn render_center_transport(
                     actions.push(UiAction::PrevTrack);
                 }
 
-                // Primary Play / Pause circle tinted by active album art
+                // Machined rotary Play / Pause dial in recessed well
                 if icons::play_circle_button(ui, palette, is_playing, is_buffering, 40.0).clicked()
                 {
                     actions.push(UiAction::TogglePlayPause);
                 }
 
-                // Next
-                if icons::icon_button(
+                // Next machined squircle keycap
+                if icons::keycap_icon_button(
                     ui,
+                    palette,
                     Icon::Next,
-                    32.0,
+                    34.0,
                     16.0,
-                    theme::TEXT_PRIMARY,
-                    Color32::WHITE,
-                    None,
+                    false,
                     "Next",
                 )
                 .clicked()
@@ -531,24 +498,20 @@ fn render_center_transport(
                     actions.push(UiAction::NextTrack);
                 }
 
-                // Repeat
+                // Repeat machined squircle keycap
                 let (rep_icon, rep_tip) = match app.snapshot.repeat {
                     RepeatMode::Off => (Icon::Repeat, "Repeat: Off"),
                     RepeatMode::All => (Icon::Repeat, "Repeat: All"),
                     RepeatMode::One => (Icon::RepeatOne, "Repeat: One"),
                 };
                 let rep_active = app.snapshot.repeat != RepeatMode::Off;
-                let rep_t = anim::toggle_t(ui.ctx(), ui.id().with("pb_rep_t"), rep_active);
-                let rep_bg = (rep_t > 0.01)
-                    .then(|| theme::with_alpha(palette.primary_soft, (rep_t * 255.0).round() as u8));
-                if icons::icon_button(
+                if icons::keycap_icon_button(
                     ui,
+                    palette,
                     rep_icon,
-                    30.0,
+                    32.0,
                     15.0,
-                    theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, rep_t),
-                    theme::TEXT_PRIMARY,
-                    rep_bg,
+                    rep_active,
                     rep_tip,
                 )
                 .clicked()
@@ -591,7 +554,7 @@ fn render_right_tools(
             actions.push(UiAction::SetVolume(new_vol));
         }
 
-        // Mute / Volume icon button
+        // Mute / Volume machined keycap
         let vol_icon = if app.snapshot.muted || app.snapshot.volume <= 0.005 {
             Icon::VolumeMute
         } else if app.snapshot.volume < 0.45 {
@@ -599,14 +562,13 @@ fn render_right_tools(
         } else {
             Icon::VolumeHigh
         };
-        if icons::icon_button(
+        if icons::keycap_icon_button(
             ui,
+            palette,
             vol_icon,
-            28.0,
+            32.0,
             15.5,
-            theme::TEXT_SECONDARY,
-            theme::TEXT_PRIMARY,
-            None,
+            app.snapshot.muted,
             if app.snapshot.muted { "Unmute" } else { "Mute" },
         )
         .clicked()
@@ -614,21 +576,17 @@ fn render_right_tools(
             actions.push(UiAction::ToggleMute);
         }
 
-        // Audio output device picker button (routes only Resona)
+        // Audio output device picker machined keycap
         let out_open = app.show_output_picker;
         let out_custom = app.snapshot.output_device_id.is_some();
-        let out_t = anim::toggle_t(ui.ctx(), ui.id().with("pb_out_t"), out_open || out_custom);
-        let out_bg = (out_t > 0.01)
-            .then(|| theme::with_alpha(palette.primary_soft, (out_t * 255.0).round() as u8));
         let out_tip = format!("Audio output: {}", app.active_output_device_label());
-        let out_resp = icons::icon_button(
+        let out_resp = icons::keycap_icon_button(
             ui,
+            palette,
             Icon::AudioOutput,
-            30.0,
+            32.0,
             15.5,
-            theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, out_t),
-            theme::TEXT_PRIMARY,
-            out_bg,
+            out_open || out_custom,
             &out_tip,
         );
         app.output_button_rect = Some(out_resp.rect);
@@ -636,19 +594,14 @@ fn render_right_tools(
             actions.push(UiAction::ToggleOutputPicker);
         }
 
-        // Queue drawer toggle
-        let queue_open = app.show_queue_drawer;
-        let queue_t = anim::toggle_t(ui.ctx(), ui.id().with("pb_queue_t"), queue_open);
-        let queue_bg = (queue_t > 0.01)
-            .then(|| theme::with_alpha(palette.primary_soft, (queue_t * 255.0).round() as u8));
-        if icons::icon_button(
+        // Queue drawer machined keycap
+        if icons::keycap_icon_button(
             ui,
+            palette,
             Icon::Queue,
             32.0,
             16.0,
-            theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, queue_t),
-            theme::TEXT_PRIMARY,
-            queue_bg,
+            app.show_queue_drawer,
             "Up Next Queue (Q)",
         )
         .clicked()
@@ -656,19 +609,15 @@ fn render_right_tools(
             actions.push(UiAction::ToggleQueueDrawer);
         }
 
-        // Karaoke lyrics toggle
+        // Karaoke lyrics machined keycap
         let karaoke_open = app.active_tab == NavTab::Karaoke || app.show_karaoke_panel;
-        let karaoke_t = anim::toggle_t(ui.ctx(), ui.id().with("pb_karaoke_t"), karaoke_open);
-        let karaoke_bg = (karaoke_t > 0.01)
-            .then(|| theme::with_alpha(palette.primary_soft, (karaoke_t * 255.0).round() as u8));
-        if icons::icon_button(
+        if icons::keycap_icon_button(
             ui,
+            palette,
             Icon::Microphone,
             32.0,
             16.0,
-            theme::lerp_rgba(theme::TEXT_SECONDARY, palette.primary, karaoke_t),
-            theme::TEXT_PRIMARY,
-            karaoke_bg,
+            karaoke_open,
             "Karaoke Lyrics (L)",
         )
         .clicked()
@@ -699,34 +648,47 @@ fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Opti
         let hover_t = anim::hover_t_with_duration(ui.ctx(), resp.id.with("vol_hover"), active, 0.13);
         let drag_t =
             anim::active_t_with_duration(ui.ctx(), resp.id.with("vol_drag"), resp.dragged(), 0.10);
-        let track_h = 4.0 + hover_t * 1.5;
+        let track_h = 6.5;
         let track = Rect::from_center_size(rect.center(), vec2(slider_w, track_h));
-        let cr = CornerRadius::same((track_h * 0.5).round() as u8);
+        let r = track_h * 0.5;
+        let cr = CornerRadius::same(r.round() as u8);
 
-        ui.painter().rect_filled(track, cr, palette.border_strong);
+        // Recessed hardware fader groove
+        theme::paint_recessed_well(ui.painter(), track, r, palette);
 
-        let fill_w = slider_w * display;
-        let fill_rect = Rect::from_min_size(track.min, vec2(fill_w, track_h));
-        let fill_color = theme::blend_rgb(theme::TEXT_PRIMARY, palette.primary, hover_t);
-        ui.painter().rect_filled(fill_rect, cr, fill_color);
+        // Glowing accent fill inside recessed groove
+        let fill_w = (slider_w * display).clamp(0.0, slider_w);
+        if fill_w > 1.5 {
+            let fill_rect = Rect::from_min_size(
+                track.min + vec2(1.0, 1.5),
+                vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
+            );
+            ui.painter().rect_filled(
+                fill_rect.expand(1.2),
+                cr,
+                palette.primary_alpha((48.0 + hover_t * 48.0).round() as u8),
+            );
+            ui.painter().rect_filled(fill_rect, cr, palette.primary);
+        }
+
+        // Machined vertical metallic fader cap (always visible, brightens on hover/drag)
+        let cap_x = (track.min.x + fill_w).clamp(track.min.x + 3.0, track.max.x - 3.0);
+        let thumb_pos = pos2(cap_x, track.center().y);
+        theme::paint_fader_cap(
+            ui.painter(),
+            thumb_pos,
+            12.0,
+            palette,
+            palette.primary,
+            (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
+        );
 
         if hover_t > 0.02 {
-            let thumb_pos = pos2(track.min.x + fill_w, track.center().y);
-            let r = (5.8 + drag_t * 0.9) * hover_t;
-            ui.painter().circle_filled(
-                thumb_pos,
-                r + 2.8 + drag_t * 1.2,
-                palette.primary_alpha((hover_t * (72.0 + drag_t * 32.0)).round() as u8),
-            );
-            ui.painter().circle_filled(thumb_pos, r, Color32::WHITE);
-            ui.painter()
-                .circle_stroke(thumb_pos, r, Stroke::new(1.6_f32, palette.primary));
-
             // Smoothly fading live `%` tooltip directly above thumb on hover/drag
             let tip_alpha = hover_t.clamp(0.0, 1.0);
             let a_u8 = (tip_alpha * 255.0).round() as u8;
             let pct = (display * 100.0).round() as u32;
-            let tip_x = (track.min.x + fill_w).clamp(track.min.x + 18.0, track.max.x - 18.0);
+            let tip_x = cap_x.clamp(track.min.x + 18.0, track.max.x - 18.0);
             let slide_y = (1.0 - tip_alpha) * 2.5;
             let tip_rect = Rect::from_center_size(
                 pos2(tip_x, track.min.y - 18.0 + slide_y),

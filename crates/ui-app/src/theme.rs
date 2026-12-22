@@ -27,6 +27,10 @@ pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x23, 0x27, 0x34);
 pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x26, 0x2B, 0x37);
 /// Emphasized borders (`#363D4E`).
 pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x36, 0x3D, 0x4E);
+/// Recessed etched groove / underside slab lip (`#07080A`).
+pub const ETCHED_DARK: Color32 = Color32::from_rgb(0x07, 0x08, 0x0A);
+/// Bright tactile surface (rotary dial, Play All pill) (`#F4F5F7`).
+pub const ACTION_BRIGHT: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF7);
 
 /// Default crimson-coral accent (`#FF3B5C`).
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x5C);
@@ -55,9 +59,9 @@ pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 
 pub const SIDEBAR_WIDTH: f32 = 224.0;
 pub const PLAYER_BAR_HEIGHT: f32 = 86.0;
-pub const CARD_RADIUS: u8 = 10;
+pub const CARD_RADIUS: u8 = 12;
 pub const PILL_RADIUS: u8 = 18;
-pub const PANEL_RADIUS: u8 = 12;
+pub const PANEL_RADIUS: u8 = 14;
 
 // ============================================================================
 // Color Math (RGB <-> HSL, Blending, WCAG Relative Luminance)
@@ -691,6 +695,8 @@ pub struct AppSettings {
     pub saved_muted: bool,
     #[serde(default)]
     pub audio_quality: ytm_core::AudioQuality,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for AppSettings {
@@ -711,6 +717,7 @@ impl Default for AppSettings {
             saved_volume: 0.85,
             saved_muted: false,
             audio_quality: ytm_core::AudioQuality::Auto,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -1172,17 +1179,30 @@ pub fn paint_canvas_ambient_wash_reactive(
     );
 }
 
-/// Paints a lush dynamic hero card surface infused with `palette.primary` and `palette.secondary`.
+/// Paints a lush dynamic hero card surface infused with `palette.primary` and `palette.secondary`,
+/// elevated with a soft 3D shadow, dark underside slab lip, and top specular catchlight.
 pub fn paint_hero_card_backdrop(
     painter: &Painter,
     rect: Rect,
     radius: f32,
     palette: &AlbumPalette,
 ) {
-    let top_left = blend_rgb(palette.bg_surface, palette.primary, 0.30);
-    let top_right = blend_rgb(palette.bg_surface, palette.secondary, 0.16);
-    let bottom = blend_rgb(palette.bg_canvas, palette.bg_surface, 0.65);
-    let border = blend_rgb(palette.border_subtle, palette.primary, 0.34);
+    // Soft feathered drop shadow + 2px etched underside slab lip
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 10.0)).expand(2.0),
+        CornerRadius::same((radius + 2.0).round().clamp(0.0, 255.0) as u8),
+        Color32::from_black_alpha(95),
+    );
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 2.5)),
+        CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+        ETCHED_DARK,
+    );
+
+    let top_left = blend_rgb(palette.bg_hover, palette.primary, 0.28);
+    let top_right = blend_rgb(palette.bg_surface, palette.secondary, 0.14);
+    let bottom = blend_rgb(palette.bg_sidebar, palette.bg_surface, 0.65);
+    let border = blend_rgb(palette.border_strong, palette.primary, 0.28);
 
     paint_rounded_gradient_rect(
         painter,
@@ -1192,6 +1212,232 @@ pub fn paint_hero_card_backdrop(
         top_right,
         bottom,
         Stroke::new(1.0_f32, border),
+    );
+    paint_top_specular_line(painter, rect, radius, 64);
+}
+
+/// Paints a 1px fading white specular catchlight along the top edge of a 3D panel/card/keycap.
+pub fn paint_top_specular_line(painter: &Painter, rect: Rect, radius: f32, peak_alpha: u8) {
+    let inset = (radius * 0.65).max(3.0);
+    let x0 = rect.min.x + inset;
+    let x1 = rect.max.x - inset;
+    if x1 <= x0 + 2.0 || peak_alpha == 0 {
+        return;
+    }
+    let y = rect.min.y + 1.0;
+    let xm = (x0 + x1) * 0.5;
+    let edge = Color32::from_rgba_unmultiplied(255, 255, 255, peak_alpha / 3);
+    let mid = Color32::from_rgba_unmultiplied(255, 255, 255, peak_alpha);
+    painter.line_segment([pos2(x0, y), pos2(xm, y)], Stroke::new(1.0_f32, mid));
+    painter.line_segment([pos2(xm, y), pos2(x1, y)], Stroke::new(1.0_f32, mid));
+    painter.line_segment(
+        [pos2((x0 - 2.0).max(rect.min.x + 2.0), y), pos2(x0, y)],
+        Stroke::new(1.0_f32, edge),
+    );
+    painter.line_segment(
+        [pos2(x1, y), pos2((x1 + 2.0).min(rect.max.x - 2.0), y)],
+        Stroke::new(1.0_f32, edge),
+    );
+}
+
+/// Paints a floating 3D Obsidian Studio chrome panel (sidebar rail, bottom player dock, glass deck).
+pub fn paint_floating_panel(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    palette: &AlbumPalette,
+) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    // Multi-pass feathered drop shadow
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 14.0)).expand(4.0),
+        CornerRadius::same((radius + 4.0).round().clamp(0.0, 255.0) as u8),
+        Color32::from_black_alpha(72),
+    );
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 7.0)).expand(1.5),
+        CornerRadius::same((radius + 1.5).round().clamp(0.0, 255.0) as u8),
+        Color32::from_black_alpha(110),
+    );
+    // 2px dark underside slab lip
+    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.0)), cr, ETCHED_DARK);
+
+    // Subtle brushed vertical surface -> chrome gradient
+    let top = blend_rgb(palette.bg_surface, palette.bg_hover, 0.32);
+    let bottom = palette.bg_sidebar;
+    paint_rounded_gradient_rect(
+        painter,
+        rect,
+        radius,
+        top,
+        top,
+        bottom,
+        Stroke::new(1.0_f32, palette.border_strong),
+    );
+    paint_top_specular_line(painter, rect, radius, 66);
+}
+
+/// Paints a floating 3D studio card with feathered shadow, underside lip, vertical gradient,
+/// crisp border, and fading top specular catchlight.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_3d_card_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    top_color: Color32,
+    bottom_color: Color32,
+    border_color: Color32,
+    border_w: f32,
+    lift_t: f32,
+    specular_alpha: u8,
+) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    let shadow_y = 6.0 + lift_t * 6.0;
+    let shadow_expand = 1.5 + lift_t * 2.0;
+    // Feathered drop shadow
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, shadow_y + 3.0))
+            .expand(shadow_expand + 2.0),
+        CornerRadius::same((radius + 3.0).round().clamp(0.0, 255.0) as u8),
+        Color32::from_black_alpha((58.0 + lift_t * 36.0).round() as u8),
+    );
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, shadow_y)).expand(shadow_expand),
+        CornerRadius::same((radius + 1.0).round().clamp(0.0, 255.0) as u8),
+        Color32::from_black_alpha((92.0 + lift_t * 38.0).round() as u8),
+    );
+    // 2px dark underside slab lip
+    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.2)), cr, ETCHED_DARK);
+
+    paint_rounded_gradient_rect(
+        painter,
+        rect,
+        radius,
+        top_color,
+        top_color,
+        bottom_color,
+        Stroke::new(border_w, border_color),
+    );
+    paint_top_specular_line(painter, rect, radius, specular_alpha);
+}
+
+/// Paints a dark inner-shaded recessed hardware well (segmented rails, fader tracks, toggle wells).
+pub fn paint_recessed_well(painter: &Painter, rect: Rect, radius: f32, palette: &AlbumPalette) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    let well_bg = blend_rgb(ETCHED_DARK, palette.bg_canvas, 0.55);
+    painter.rect_filled(rect, cr, well_bg);
+    // Inner top shadow line
+    let inset = (radius * 0.5).max(2.0);
+    if rect.width() > inset * 2.0 + 2.0 {
+        painter.line_segment(
+            [
+                pos2(rect.min.x + inset, rect.min.y + 1.0),
+                pos2(rect.max.x - inset, rect.min.y + 1.0),
+            ],
+            Stroke::new(1.2_f32, Color32::from_black_alpha(175)),
+        );
+        // Subtle bottom lip catchlight
+        painter.line_segment(
+            [
+                pos2(rect.min.x + inset, rect.max.y),
+                pos2(rect.max.x - inset, rect.max.y),
+            ],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        );
+    }
+    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, ETCHED_DARK), StrokeKind::Inside);
+}
+
+/// Paints a 2px etched hardware groove divider (1px dark `#07080A` + 1px subtle highlight).
+pub fn paint_etched_divider(painter: &Painter, min_x: f32, max_x: f32, y: f32) {
+    painter.line_segment(
+        [pos2(min_x, y), pos2(max_x, y)],
+        Stroke::new(1.0_f32, ETCHED_DARK),
+    );
+    painter.line_segment(
+        [pos2(min_x, y + 1.0), pos2(max_x, y + 1.0)],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
+    );
+}
+
+/// Paints a tactile 3D machined squircle keycap (for transport, dock utilities, sidebar toggle).
+pub fn paint_machined_keycap(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    palette: &AlbumPalette,
+    hover_t: f32,
+    active_t: f32,
+    press_t: f32,
+) {
+    let shift_y = press_t * 1.4;
+    let key_rect = rect.translate(Vec2::new(0.0, shift_y));
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+
+    // Subtle drop shadow + underside machined lip (shrinks when pressed)
+    let lip = (1.8 * (1.0 - press_t * 0.7)).max(0.4);
+    painter.rect_filled(
+        key_rect.translate(Vec2::new(0.0, lip + 2.0)).expand(0.5),
+        cr,
+        Color32::from_black_alpha((105.0 * (1.0 - press_t * 0.4)).round() as u8),
+    );
+    painter.rect_filled(key_rect.translate(Vec2::new(0.0, lip)), cr, ETCHED_DARK);
+
+    let base_top = blend_rgb(palette.bg_hover, blend_rgb(palette.bg_hover, Color32::WHITE, 0.08), hover_t);
+    let base_bot = blend_rgb(palette.bg_surface, palette.bg_hover, hover_t * 0.45);
+    let top = blend_rgb(base_top, blend_rgb(palette.primary_soft, palette.primary, 0.25), active_t);
+    let bot = blend_rgb(base_bot, palette.primary_soft, active_t);
+    let border_rest = blend_rgb(palette.border_strong, TEXT_SECONDARY, hover_t * 0.38);
+    let border = blend_rgb(border_rest, palette.primary, active_t);
+
+    paint_rounded_gradient_rect(
+        painter,
+        key_rect,
+        radius,
+        top,
+        top,
+        bot,
+        Stroke::new(1.0_f32, border),
+    );
+    let spec = (48.0 + hover_t * 24.0 + active_t * 18.0).min(96.0).round() as u8;
+    paint_top_specular_line(painter, key_rect, radius, spec);
+}
+
+/// Paints a vertical machined metallic fader cap with soft glow halo.
+pub fn paint_fader_cap(
+    painter: &Painter,
+    center: Pos2,
+    height: f32,
+    palette: &AlbumPalette,
+    glow_color: Color32,
+    hover_t: f32,
+) {
+    let w = 6.5 + hover_t * 1.2;
+    let h = height + hover_t * 2.0;
+    let cap_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    let r = (w * 0.45).clamp(2.0, 4.0);
+
+    // Volumetric glow halo behind cap
+    painter.circle_filled(
+        center,
+        h * 0.55 + hover_t * 3.0,
+        with_alpha(glow_color, (72.0 + hover_t * 58.0).round() as u8),
+    );
+    // Grounded drop shadow
+    painter.rect_filled(
+        cap_rect.translate(Vec2::new(0.0, 1.5)).expand(0.6),
+        CornerRadius::same(r.round() as u8),
+        Color32::from_black_alpha(175),
+    );
+    // Brushed metallic vertical gradient cap
+    paint_rounded_gradient_rect(
+        painter,
+        cap_rect,
+        r,
+        ACTION_BRIGHT,
+        ACTION_BRIGHT,
+        TEXT_SECONDARY,
+        Stroke::new(1.0_f32, palette.border_strong),
     );
 }
 
@@ -1398,6 +1644,67 @@ fn install_system_fonts(ctx: &egui::Context) {
 // ============================================================================
 // Reusable Palette-Aware Styled Components
 // ============================================================================
+
+/// Bright tactile action pill (e.g., Play All) with dark ink and clean no-dark-box presentation.
+pub fn bright_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .color(INK_DARK)
+            .strong()
+            .size(13.5),
+    )
+    .fill(ACTION_BRIGHT)
+    .stroke(Stroke::new(1.0_f32, Color32::WHITE))
+    .corner_radius(CornerRadius::same(PILL_RADIUS))
+    .min_size(Vec2::new(0.0, 34.0));
+    let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
+    let hover_t = crate::anim::hover_t(
+        ui.ctx(),
+        resp.id.with("bright_pill_h"),
+        resp.hovered() && ui.is_enabled(),
+    );
+    if hover_t > 0.01 {
+        ui.painter().rect_stroke(
+            resp.rect.expand(1.5),
+            CornerRadius::same(PILL_RADIUS + 1),
+            Stroke::new(
+                1.4_f32,
+                palette.primary_alpha((hover_t * 115.0).round() as u8),
+            ),
+            StrokeKind::Outside,
+        );
+    }
+    resp
+}
+
+/// Clean borderless/light-outline pill button (e.g., Shuffle Play) without a dark background box.
+pub fn clean_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .color(TEXT_PRIMARY)
+            .strong()
+            .size(13.2),
+    )
+    .fill(Color32::TRANSPARENT)
+    .stroke(Stroke::new(1.0_f32, with_alpha(TEXT_SECONDARY, 110)))
+    .corner_radius(CornerRadius::same(PILL_RADIUS))
+    .min_size(Vec2::new(0.0, 34.0));
+    let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
+    let hover_t = crate::anim::hover_t(
+        ui.ctx(),
+        resp.id.with("clean_pill_h"),
+        resp.hovered() && ui.is_enabled(),
+    );
+    if hover_t > 0.01 {
+        ui.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(PILL_RADIUS),
+            Stroke::new(1.1_f32, palette.primary_alpha((hover_t * 210.0).round() as u8)),
+            StrokeKind::Inside,
+        );
+    }
+    resp
+}
 
 /// Primary dynamic-accent pill button with WCAG-checked foreground contrast and smooth hover ring.
 pub fn accent_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
@@ -1718,6 +2025,7 @@ mod tests {
             saved_volume: 0.42,
             saved_muted: true,
             audio_quality: ytm_core::AudioQuality::Normal,
+            sidebar_collapsed: true,
         };
         save_settings_to_path(&tmp, &saved).expect("save settings");
         let loaded = load_settings_from_path(&tmp);

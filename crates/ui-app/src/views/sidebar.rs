@@ -10,58 +10,100 @@ use crate::icons::{self, Icon};
 use crate::theme::{self, AlbumPalette, ThemeStyle};
 use crate::updater;
 
-/// Slim 224px left navigation rail tinted subtly by the active album art palette.
+/// Floating 3D 224px left navigation rail tinted subtly by the active album art palette,
+/// with a top-right Hide Menu toggle to collapse for more workspace.
 pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
 
     egui::SidePanel::left("sidebar_rail")
-        .exact_width(theme::SIDEBAR_WIDTH)
+        .exact_width(theme::SIDEBAR_WIDTH + 14.0)
         .resizable(false)
         .frame(
             Frame::new()
-                .fill(palette.bg_sidebar)
-                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-                .inner_margin(Margin::symmetric(10, 10)),
+                .fill(palette.bg_canvas)
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 4,
+                    top: 10,
+                    bottom: 4,
+                }),
         )
         .show(ctx, |ui| {
-            // Brand header with embedded Resona app icon
-            ui.horizontal(|ui| {
-                let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                ui.painter().rect_filled(
-                    logo_rect.expand(1.5),
-                    CornerRadius::same(9),
-                    palette.primary_alpha(38),
-                );
-                if let Some(tex) = &app.brand_icon_texture {
-                    Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
-                        .corner_radius(CornerRadius::same(7))
-                        .paint_at(ui, logo_rect);
-                } else {
-                    ui.painter()
-                        .rect_filled(logo_rect, CornerRadius::same(7), palette.primary);
-                    let play_rect = Rect::from_center_size(
-                        logo_rect.center() + vec2(1.0, 0.0),
-                        Vec2::splat(12.0),
-                    );
-                    icons::paint_icon(ui.painter(), play_rect, Icon::Play, palette.on_primary);
-                }
+            let panel_rect = ui.available_rect_before_wrap();
+            theme::paint_floating_panel(ui.painter(), panel_rect, 16.0, &palette);
 
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(
-                        RichText::new("Resona")
-                            .size(15.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new("NATIVE MUSIC STUDIO")
-                            .size(8.8)
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
-            });
+            Frame::new()
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(Margin::symmetric(12, 12))
+                .show(ui, |ui| {
+                    ui.set_min_size(vec2(
+                        (panel_rect.width() - 24.0).max(160.0),
+                        (panel_rect.height() - 24.0).max(200.0),
+                    ));
+                    // Brand header with embedded Resona app icon + Hide Menu keycap toggle
+                    ui.horizontal(|ui| {
+                        let (logo_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            logo_rect.expand(1.5),
+                            CornerRadius::same(9),
+                            palette.primary_alpha(44),
+                        );
+                        if let Some(tex) = &app.brand_icon_texture {
+                            Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
+                                .corner_radius(CornerRadius::same(7))
+                                .paint_at(ui, logo_rect);
+                        } else {
+                            ui.painter().rect_filled(
+                                logo_rect,
+                                CornerRadius::same(7),
+                                palette.primary,
+                            );
+                            let play_rect = Rect::from_center_size(
+                                logo_rect.center() + vec2(1.0, 0.0),
+                                Vec2::splat(12.0),
+                            );
+                            icons::paint_icon(
+                                ui.painter(),
+                                play_rect,
+                                Icon::Play,
+                                palette.on_primary,
+                            );
+                        }
+
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(
+                                RichText::new("Resona")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new("STUDIO")
+                                    .size(9.5)
+                                    .strong()
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::keycap_icon_button(
+                                ui,
+                                &palette,
+                                Icon::PanelClose,
+                                28.0,
+                                14.5,
+                                false,
+                                "Hide menu (Ctrl+B)",
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::ToggleSidebar);
+                            }
+                        });
+                    });
 
             ui.add_space(8.0);
 
@@ -237,6 +279,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             if (actual_h - prev_bottom_h).abs() > 0.5 {
                 ui.ctx().request_repaint();
             }
+                });
         });
 }
 
@@ -759,33 +802,39 @@ fn nav_item(
         let hover_t = anim::hover_t(ui.ctx(), response.id.with("nav_h"), hovered);
         let active_t = anim::active_t(ui.ctx(), response.id.with("nav_a"), active);
 
-        // Smooth hover fill crossfading seamlessly into active pill fill
+        // Smooth hover fill crossfading seamlessly into tactile 3D elevated active keycap
         if hover_t > 0.01 && active_t < 0.99 {
             ui.painter().rect_filled(
                 rect,
-                CornerRadius::same(7),
+                CornerRadius::same(8),
                 theme::with_alpha(
                     palette.bg_hover,
-                    (hover_t * (1.0 - active_t) * 210.0).round() as u8,
+                    (hover_t * (1.0 - active_t) * 190.0).round() as u8,
                 ),
             );
         }
         if active_t > 0.01 {
+            let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
+            let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
+            let border = theme::with_alpha(
+                theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, 0.72),
+                (active_t * 225.0).round() as u8,
+            );
             ui.painter().rect_filled(
+                rect.translate(vec2(0.0, 2.5)),
+                CornerRadius::same(8),
+                Color32::from_black_alpha((active_t * 110.0).round() as u8),
+            );
+            theme::paint_rounded_gradient_rect(
+                ui.painter(),
                 rect,
-                CornerRadius::same(7),
-                theme::with_alpha(palette.primary_soft, (active_t * 255.0).round() as u8),
+                8.0,
+                top,
+                top,
+                bot,
+                Stroke::new(1.0_f32, border),
             );
-            let pill_h = (h - 12.0) * active_t;
-            let pill = Rect::from_center_size(
-                pos2(rect.min.x + 1.5, rect.center().y),
-                vec2(3.0, pill_h.max(2.0)),
-            );
-            ui.painter().rect_filled(
-                pill,
-                CornerRadius::same(2),
-                theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-            );
+            theme::paint_top_specular_line(ui.painter(), rect, 8.0, (active_t * 70.0).round() as u8);
         }
 
         let base_icon = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
