@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.4.2
+Version:        0.4.3
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,10 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Tue Dec 22 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.3-1
+- Upgrade song, playlist, artist, and Explore quick-pick cards into floating 3D Windows-style tiles with deep 4-pass drop shadows, underside slab lip, lifted vertical studio lighting, and bright overhead Fluent specular rims
+- Add physical Z-axis hover lift and tactile click depression with expanded shelf/grid shadow clearance across Discover, Explore, Search, Artist, and Playlists
+
 * Mon Dec 21 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.4.2-1
 - Add full-screen artwork overlay volume controls (Mute toggle, -/+ 5% buttons, interactive slider, live % readout, scroll-wheel support) and prominent circular Previous/Next skip-track buttons inside a sculpted glass control deck
 - Fix Windows tray restore occasionally opening a tiny few-pixel or off-screen window by snapshotting healthy Win32 placement bounds, repairing collapsed/off-screen coordinates on restore, and enforcing a minimum 480x120 findable floor
