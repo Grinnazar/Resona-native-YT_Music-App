@@ -554,7 +554,7 @@ impl WindowWakeTarget {
             let inner = vp
                 .inner_rect
                 .map(|r| r.size())
-                .unwrap_or_else(|| ctx.content_rect().size());
+                .unwrap_or_else(|| i.content_rect().size());
             (inner, vp.monitor_size, vp.maximized.unwrap_or(false))
         });
         let inner_os = inner_egui * zoom;
