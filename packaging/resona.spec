@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,9 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Tue Dec 22 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.5.1-1
+- Fix a re-entrant egui::Context write-lock deadlock in WindowWakeTarget::verify_visible_window_size on Linux Wayland startup when inner_rect is None on the first frame
+
 * Tue Dec 22 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.5.0-1
 - Transform Resona with the Obsidian Studio floating 3D dark aesthetic: floating rounded sidebar and bottom player dock, machined squircle keycaps, glowing recessed faders, rotary Play/Pause dial, and clean borderless navigation/action buttons
 - Add Hide / Show Menu sidebar toggle (Ctrl+B) persisted in settings.json for extra workspace
