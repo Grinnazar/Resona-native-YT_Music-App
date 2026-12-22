@@ -654,7 +654,7 @@ fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Opti
         let cr = CornerRadius::same(r.round() as u8);
 
         // Recessed hardware fader groove
-        theme::paint_recessed_well(ui.painter(), track, r, palette);
+        theme::paint_studio_well(ui.painter(), track, r, palette);
 
         // Glowing accent fill inside recessed groove
         let fill_w = (slider_w * display).clamp(0.0, slider_w);

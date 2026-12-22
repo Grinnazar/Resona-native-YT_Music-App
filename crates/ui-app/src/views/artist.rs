@@ -172,20 +172,26 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .id_salt(("artist_albums_shelf", &artist.browse_id))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for album in &artist.albums {
-                                        views::render_playlist_card(
-                                            app,
-                                            ui,
-                                            album,
-                                            NavTab::Artist,
-                                            actions,
-                                        );
-                                    }
+                                ui.vertical(|ui| {
+                                    ui.add_space(7.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
+                                        for album in &artist.albums {
+                                            views::render_playlist_card(
+                                                app,
+                                                ui,
+                                                album,
+                                                NavTab::Artist,
+                                                actions,
+                                            );
+                                        }
+                                        ui.add_space(10.0);
+                                    });
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(26.0);
+                        ui.add_space(14.0);
                     }
 
                     // 4. Singles & EPs Shelf
@@ -198,20 +204,26 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .id_salt(("artist_singles_shelf", &artist.browse_id))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for single in &artist.singles {
-                                        views::render_playlist_card(
-                                            app,
-                                            ui,
-                                            single,
-                                            NavTab::Artist,
-                                            actions,
-                                        );
-                                    }
+                                ui.vertical(|ui| {
+                                    ui.add_space(7.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
+                                        for single in &artist.singles {
+                                            views::render_playlist_card(
+                                                app,
+                                                ui,
+                                                single,
+                                                NavTab::Artist,
+                                                actions,
+                                            );
+                                        }
+                                        ui.add_space(10.0);
+                                    });
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(26.0);
+                        ui.add_space(14.0);
                     }
 
                     // 5. Fans Might Also Like (Related Artists)
@@ -224,14 +236,20 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             .id_salt(("artist_related_shelf", &artist.browse_id))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for rel in &artist.related_artists {
-                                        views::render_artist_card(app, ui, rel, actions);
-                                    }
+                                ui.vertical(|ui| {
+                                    ui.add_space(7.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 16.0;
+                                        for rel in &artist.related_artists {
+                                            views::render_artist_card(app, ui, rel, actions);
+                                        }
+                                        ui.add_space(10.0);
+                                    });
+                                    ui.add_space(16.0);
                                 });
                             });
-                        ui.add_space(24.0);
+                        ui.add_space(14.0);
                     }
                 });
         });
@@ -298,6 +316,7 @@ fn render_artist_hero(
     let bg_rect = Rect::from_min_size(ui.cursor().min, vec2(avail_w, prev_h));
 
     // Paint banner art + lush dynamic color scrim behind hero content!
+    theme::paint_soft_shadow(ui.painter(), bg_rect, 16.0, 9.5, 1.1);
     let painted_banner = app.art_cache.paint_banner(
         ui,
         bg_rect,
@@ -326,6 +345,12 @@ fn render_artist_hero(
             hero_pal.primary_alpha(58),
             Color32::TRANSPARENT,
         );
+        theme::paint_top_specular_rim(
+            ui.painter(),
+            bg_rect,
+            16.0,
+            Color32::from_white_alpha(44),
+        );
     } else {
         theme::paint_hero_card_backdrop(ui.painter(), bg_rect, 16.0, hero_pal);
     }
@@ -339,10 +364,15 @@ fn render_artist_hero(
             ui.set_width((avail_w - 48.0).max(200.0));
 
             ui.horizontal_top(|ui| {
-                // Circular artist avatar with glowing accent ring
+                // Circular artist avatar with elevation shadow & glowing accent ring
                 let avatar_size = 122.0;
                 let (avatar_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(avatar_size), Sense::hover());
+                ui.painter().circle_filled(
+                    avatar_rect.center() + vec2(0.0, 5.0),
+                    avatar_size * 0.5 + 5.0,
+                    Color32::from_black_alpha(78),
+                );
                 ui.painter().circle_filled(
                     avatar_rect.center(),
                     avatar_size * 0.5 + 5.0,

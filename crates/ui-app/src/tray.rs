@@ -246,12 +246,193 @@ pub enum TrayCommand {
     Quit,
 }
 
+/// Minimum acceptable visible inner window width (`320 * 1.5 = 480` logical px) below which
+/// Resona automatically recovers from Win32/winit collapsed or corrupted tray-restore sizes.
+pub const MIN_RESTORE_INNER_WIDTH: f32 = 480.0;
+/// Minimum acceptable visible inner window height (`80 * 1.5 = 120` logical px) below which
+/// Resona automatically recovers from Win32/winit collapsed or corrupted tray-restore sizes.
+pub const MIN_RESTORE_INNER_HEIGHT: f32 = 120.0;
+/// Default healthy logical window size used when restoring from a corrupted/tiny state with no
+/// previously recorded healthy geometry.
+pub const DEFAULT_RESTORE_INNER_WIDTH: f32 = 1280.0;
+pub const DEFAULT_RESTORE_INNER_HEIGHT: f32 = 760.0;
+/// Resona's preferred minimum logical window size.
+pub const PREFERRED_MIN_RESTORE_WIDTH: f32 = 960.0;
+pub const PREFERRED_MIN_RESTORE_HEIGHT: f32 = 620.0;
+
+/// Integer pixel rectangle (used for Win32 monitor work-area and window bounds math).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowRectPx {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl WindowRectPx {
+    #[inline]
+    pub const fn from_xywh(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self {
+            left: x,
+            top: y,
+            right: x.saturating_add(w),
+            bottom: y.saturating_add(h),
+        }
+    }
+
+    #[inline]
+    pub const fn width(self) -> i32 {
+        self.right.saturating_sub(self.left)
+    }
+
+    #[inline]
+    pub const fn height(self) -> i32 {
+        self.bottom.saturating_sub(self.top)
+    }
+
+    /// Returns `(overlap_w, overlap_h)` clamped to `>= 0` with another rectangle.
+    #[inline]
+    pub fn overlap_dims(self, other: Self) -> (i32, i32) {
+        let ov_w = self.right.min(other.right) - self.left.max(other.left);
+        let ov_h = self.bottom.min(other.bottom) - self.top.max(other.top);
+        (ov_w.max(0), ov_h.max(0))
+    }
+}
+
+/// Returns `true` if a visible, non-minimized logical inner window size has collapsed below the
+/// safe visibility floor (`480 × 120` logical px, i.e. `320 × 80` scaled by `1.5×`).
+#[inline]
+pub fn is_degenerate_inner_size(width: f32, height: f32) -> bool {
+    !width.is_finite()
+        || !height.is_finite()
+        || width < MIN_RESTORE_INNER_WIDTH
+        || height < MIN_RESTORE_INNER_HEIGHT
+}
+
+/// Computes a safe, findable logical inner window size (`>= 480 × 120`, preferring the last
+/// known healthy size or `1280 × 760` clamped to the monitor).
+pub fn compute_logical_restore_size(
+    last_good: Option<egui::Vec2>,
+    monitor_size: Option<egui::Vec2>,
+) -> egui::Vec2 {
+    let mut target = last_good
+        .filter(|s| !is_degenerate_inner_size(s.x, s.y))
+        .unwrap_or_else(|| egui::vec2(DEFAULT_RESTORE_INNER_WIDTH, DEFAULT_RESTORE_INNER_HEIGHT));
+
+    target.x = target.x.max(MIN_RESTORE_INNER_WIDTH);
+    target.y = target.y.max(MIN_RESTORE_INNER_HEIGHT);
+
+    if let Some(mon) = monitor_size {
+        if mon.x.is_finite() && mon.y.is_finite() && mon.x >= 320.0 && mon.y >= 120.0 {
+            let max_w = (mon.x - 48.0).max(MIN_RESTORE_INNER_WIDTH.min(mon.x));
+            let max_h = (mon.y - 64.0).max(MIN_RESTORE_INNER_HEIGHT.min(mon.y));
+            target.x = target.x.min(max_w).max(MIN_RESTORE_INNER_WIDTH.min(mon.x));
+            target.y = target.y.min(max_h).max(MIN_RESTORE_INNER_HEIGHT.min(mon.y));
+        }
+    }
+
+    target
+}
+
+/// Pure, unit-testable bounds recovery check for Win32 window restore.
+///
+/// Returns `Some(repaired_outer_rect)` if the window is collapsed smaller than the `480 × 120`
+/// logical floor (scaled by `dpi_scale`) or positioned off-screen (e.g. Win32 `-32000, -32000`
+/// iconic coordinates or a disconnected monitor). Returns `None` when the window is healthy.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn compute_safe_restore_outer_rect(
+    current_outer: WindowRectPx,
+    current_client_px: (i32, i32),
+    saved_outer: Option<WindowRectPx>,
+    work_area: WindowRectPx,
+    dpi_scale: f32,
+) -> Option<WindowRectPx> {
+    let work_w = work_area.width().max(1);
+    let work_h = work_area.height().max(1);
+    let scale = if dpi_scale.is_finite() && dpi_scale > 0.25 {
+        dpi_scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+
+    let min_w = ((MIN_RESTORE_INNER_WIDTH * scale).round() as i32).min(work_w);
+    let min_h = ((MIN_RESTORE_INNER_HEIGHT * scale).round() as i32).min(work_h);
+
+    let too_small = current_client_px.0 < min_w
+        || current_client_px.1 < min_h
+        || current_outer.width() < min_w
+        || current_outer.height() < min_h;
+
+    let (ov_w, ov_h) = current_outer.overlap_dims(work_area);
+    let visible_req_w = 120.min(min_w);
+    let visible_req_h = 48.min(min_h);
+    let off_screen = ov_w < visible_req_w || ov_h < visible_req_h;
+
+    if !too_small && !off_screen {
+        return None;
+    }
+
+    let valid_saved = saved_outer.filter(|r| r.width() >= min_w && r.height() >= min_h);
+
+    let (raw_w, raw_h) = if let Some(saved) = valid_saved {
+        (saved.width(), saved.height())
+    } else if !too_small {
+        (current_outer.width(), current_outer.height())
+    } else {
+        let def_w = (DEFAULT_RESTORE_INNER_WIDTH * scale).round() as i32;
+        let def_h = (DEFAULT_RESTORE_INNER_HEIGHT * scale).round() as i32;
+        (def_w, def_h)
+    };
+
+    let target_w = raw_w.clamp(min_w, work_w);
+    let target_h = raw_h.clamp(min_h, work_h);
+
+    let max_left = work_area.right - target_w;
+    let max_top = work_area.bottom - target_h;
+
+    let (raw_left, raw_top) = if !off_screen {
+        (current_outer.left, current_outer.top)
+    } else if let Some(saved) = valid_saved {
+        let (sov_w, sov_h) = saved.overlap_dims(work_area);
+        if sov_w >= visible_req_w && sov_h >= visible_req_h {
+            (saved.left, saved.top)
+        } else {
+            (
+                work_area.left + (work_w - target_w) / 2,
+                work_area.top + (work_h - target_h) / 2,
+            )
+        }
+    } else {
+        (
+            work_area.left + (work_w - target_w) / 2,
+            work_area.top + (work_h - target_h) / 2,
+        )
+    };
+
+    let left = raw_left.clamp(work_area.left, max_left.max(work_area.left));
+    let top = raw_top.clamp(work_area.top, max_top.max(work_area.top));
+
+    Some(WindowRectPx::from_xywh(left, top, target_w, target_h))
+}
+
+#[derive(Debug, Default)]
+struct SavedWindowGeometry {
+    last_good_inner_os: Option<egui::Vec2>,
+    was_maximized: bool,
+    last_recovery_at: Option<Instant>,
+    #[cfg(target_os = "windows")]
+    last_good_outer_px: Option<WindowRectPx>,
+}
+
 /// Platform-aware handle for showing, hiding, focusing, and closing the main viewport
 /// even when `eframe::App::update()` is paused while hidden.
 #[derive(Clone)]
 pub struct WindowWakeTarget {
     ctx: egui::Context,
     is_wayland: bool,
+    saved_geometry: Arc<Mutex<SavedWindowGeometry>>,
+    restore_guard_until: Arc<Mutex<Option<Instant>>>,
     #[cfg(target_os = "windows")]
     hwnd: Option<isize>,
 }
@@ -267,18 +448,91 @@ impl WindowWakeTarget {
         Self {
             ctx,
             is_wayland,
+            saved_geometry: Arc::new(Mutex::new(SavedWindowGeometry::default())),
+            // Guard the first 1.5s after startup as well so any corrupted persisted window
+            // dimensions (e.g. eframe saving 0×0 while minimized) are rescued automatically.
+            restore_guard_until: Arc::new(Mutex::new(Some(
+                Instant::now() + Duration::from_millis(1500),
+            ))),
             #[cfg(target_os = "windows")]
             hwnd,
         }
     }
 
+    /// Records the current healthy visible window dimensions so restoring from tray always
+    /// returns to a usable, findable size even if Windows collapses the HWND while hidden.
+    pub fn record_healthy_window(&self, inner_os_logical: egui::Vec2, maximized: bool) {
+        if is_degenerate_inner_size(inner_os_logical.x, inner_os_logical.y) {
+            return;
+        }
+        let mut geom = self
+            .saved_geometry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        geom.last_good_inner_os = Some(inner_os_logical);
+        geom.was_maximized = maximized;
+
+        #[cfg(target_os = "windows")]
+        if let Some(raw_hwnd) = self.hwnd {
+            let dpi_scale = self.ctx.native_pixels_per_point().unwrap_or(1.0);
+            if let Some(normal_rect) = win32_read_healthy_normal_rect(raw_hwnd, dpi_scale) {
+                geom.last_good_outer_px = Some(normal_rect);
+            }
+        }
+    }
+
+    /// Arm a short post-restore window-geometry verification window on the UI thread.
+    fn arm_restore_guard(&self) {
+        let mut guard = self
+            .restore_guard_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Instant::now() + Duration::from_millis(1500));
+    }
+
     /// Reliably restores, unminimizes, focuses, and repaints the main window from any thread.
     pub fn show_and_focus(&self) {
+        self.arm_restore_guard();
+
+        #[cfg(target_os = "windows")]
+        let (was_iconic, was_maximized) = {
+            let (saved_outer, saved_max) = {
+                let g = self
+                    .saved_geometry
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (g.last_good_outer_px, g.was_maximized)
+            };
+            if let Some(raw_hwnd) = self.hwnd {
+                let dpi_scale = self.ctx.native_pixels_per_point().unwrap_or(1.0);
+                win32_show_and_repair_hwnd(raw_hwnd, saved_outer, saved_max, dpi_scale)
+            } else {
+                (false, saved_max)
+            }
+        };
+
         // Queue egui viewport commands so winit's internal window flags & ViewportInfo stay synced.
+        // On Windows, avoid sending `Minimized(false)` unless the window was actually iconic so
+        // winit's `WindowFlags::apply_diff` does not run a spurious `SW_RESTORE` / style thrash
+        // that can unmaximize or collapse a normal hidden window.
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        self.ctx
-            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        #[cfg(target_os = "windows")]
+        {
+            if was_iconic {
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            if was_maximized {
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.ctx
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         if self.is_wayland {
             // Triggers xdg_activation_v1::activate in winit's Wayland backend to raise the surface.
@@ -288,32 +542,125 @@ impl WindowWakeTarget {
                 ));
         }
         self.ctx.request_repaint();
+    }
 
-        // On Windows, a hidden HWND (!WS_VISIBLE) ignores RDW_INTERNALPAINT, so winit will not
-        // deliver WM_PAINT / RedrawRequested until the HWND is made visible directly via Win32.
+    /// Called on the UI thread while the window is visible and not minimized to guarantee the
+    /// restored window never remains ultra-small (below `480 × 120` logical px) or off-screen
+    /// after winit finishes processing `ViewportCommand::Visible(true)`.
+    pub fn verify_visible_window_size(&self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor().max(0.25);
+        let (inner_egui, monitor_egui, maximized) = ctx.input(|i| {
+            let vp = i.viewport();
+            let inner = vp
+                .inner_rect
+                .map(|r| r.size())
+                .unwrap_or_else(|| ctx.content_rect().size());
+            (inner, vp.monitor_size, vp.maximized.unwrap_or(false))
+        });
+        let inner_os = inner_egui * zoom;
+        let monitor_os = monitor_egui.map(|m| m * zoom);
+
+        let in_guard = {
+            let mut guard = self
+                .restore_guard_until
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match *guard {
+                Some(until) if Instant::now() < until => true,
+                Some(_) => {
+                    *guard = None;
+                    false
+                }
+                None => false,
+            }
+        };
+
+        let logical_degenerate = is_degenerate_inner_size(inner_os.x, inner_os.y);
+        if !logical_degenerate {
+            self.record_healthy_window(inner_os, maximized);
+            #[cfg(target_os = "windows")]
+            if in_guard {
+                if let Some(raw_hwnd) = self.hwnd {
+                    let saved_outer = self
+                        .saved_geometry
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .last_good_outer_px;
+                    let dpi_scale = ctx.native_pixels_per_point().unwrap_or(1.0);
+                    let _ = win32_repair_hwnd_bounds_if_needed(raw_hwnd, saved_outer, dpi_scale);
+                }
+            }
+            return;
+        }
+
+        // Rate-limit recovery dispatches so we never spam OS resize calls every frame while the
+        // window manager applies the requested size.
+        let (should_recover, saved_inner, saved_outer_opt) = {
+            let mut geom = self
+                .saved_geometry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let cooldown_ok = geom
+                .last_recovery_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200));
+            if cooldown_ok {
+                geom.last_recovery_at = Some(Instant::now());
+            }
+            #[cfg(target_os = "windows")]
+            let saved_outer = geom.last_good_outer_px;
+            #[cfg(not(target_os = "windows"))]
+            let saved_outer: Option<WindowRectPx> = None;
+            (cooldown_ok, geom.last_good_inner_os, saved_outer)
+        };
+        let _ = (in_guard, saved_outer_opt);
+
+        if !should_recover {
+            return;
+        }
+
+        tracing::warn!(
+            width_os = inner_os.x,
+            height_os = inner_os.y,
+            "detected collapsed visible window size; restoring to usable bounds"
+        );
+
         #[cfg(target_os = "windows")]
         if let Some(raw_hwnd) = self.hwnd {
-            use windows_sys::Win32::Foundation::HWND;
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                BringWindowToTop, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow,
-                SW_RESTORE, SW_SHOW, WM_PAINT,
-            };
-            let hwnd = raw_hwnd as HWND;
-            unsafe {
-                if IsIconic(hwnd) != 0 {
-                    ShowWindow(hwnd, SW_RESTORE);
-                } else {
-                    ShowWindow(hwnd, SW_SHOW);
-                }
-                BringWindowToTop(hwnd);
-                SetForegroundWindow(hwnd);
-                PostMessageW(hwnd, WM_PAINT, 0, 0);
-            }
+            let dpi_scale = ctx.native_pixels_per_point().unwrap_or(1.0);
+            let _ = win32_repair_hwnd_bounds_if_needed(raw_hwnd, saved_outer_opt, dpi_scale);
         }
+
+        let target_os = compute_logical_restore_size(saved_inner, monitor_os);
+        let min_os = egui::vec2(
+            PREFERRED_MIN_RESTORE_WIDTH.min(target_os.x),
+            PREFERRED_MIN_RESTORE_HEIGHT.min(target_os.y),
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_os / zoom));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_os / zoom));
+        ctx.request_repaint();
     }
 
     /// Hides the main window into the system tray without terminating the application.
     pub fn hide_window(&self) {
+        // Snapshot the current healthy window bounds BEFORE hiding so Win32 tray restore can
+        // always recover the exact pre-hide size/position if Windows or winit collapses it.
+        #[cfg(target_os = "windows")]
+        if let Some(raw_hwnd) = self.hwnd {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
+            let dpi_scale = self.ctx.native_pixels_per_point().unwrap_or(1.0);
+            let zoomed = unsafe { IsZoomed(raw_hwnd as HWND) != 0 };
+            let normal = win32_read_healthy_normal_rect(raw_hwnd, dpi_scale);
+            let mut geom = self
+                .saved_geometry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            geom.was_maximized = zoomed;
+            if let Some(rect) = normal {
+                geom.last_good_outer_px = Some(rect);
+            }
+        }
+
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         if self.is_wayland {
@@ -341,6 +688,221 @@ impl WindowWakeTarget {
                 PostMessageW(hwnd, WM_PAINT, 0, 0);
             }
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_work_area_for_hwnd(hwnd: windows_sys::Win32::Foundation::HWND) -> WindowRectPx {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !hmon.is_null() {
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmon, &mut info) != 0 {
+                let r = info.rcWork;
+                if r.right > r.left && r.bottom > r.top {
+                    return WindowRectPx {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                    };
+                }
+            }
+        }
+        let mut work: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            (&mut work as *mut RECT).cast(),
+            0,
+        ) != 0
+            && work.right > work.left
+            && work.bottom > work.top
+        {
+            return WindowRectPx {
+                left: work.left,
+                top: work.top,
+                right: work.right,
+                bottom: work.bottom,
+            };
+        }
+    }
+    WindowRectPx::from_xywh(0, 0, 1920, 1040)
+}
+
+#[cfg(target_os = "windows")]
+fn win32_read_healthy_normal_rect(raw_hwnd: isize, dpi_scale: f32) -> Option<WindowRectPx> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+
+    let hwnd = raw_hwnd as HWND;
+    let scale = if dpi_scale.is_finite() && dpi_scale > 0.25 {
+        dpi_scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    let min_w = (MIN_RESTORE_INNER_WIDTH * scale).round() as i32;
+    let min_h = (MIN_RESTORE_INNER_HEIGHT * scale).round() as i32;
+
+    unsafe {
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(hwnd, &mut wp) == 0 {
+            return None;
+        }
+        let r = WindowRectPx {
+            left: wp.rcNormalPosition.left,
+            top: wp.rcNormalPosition.top,
+            right: wp.rcNormalPosition.right,
+            bottom: wp.rcNormalPosition.bottom,
+        };
+        if r.width() >= min_w && r.height() >= min_h {
+            Some(r)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_repair_hwnd_bounds_if_needed(
+    raw_hwnd: isize,
+    saved_outer: Option<WindowRectPx>,
+    dpi_scale: f32,
+) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, IsIconic, SetWindowPos, SWP_FRAMECHANGED, SWP_NOZORDER,
+        SWP_SHOWWINDOW,
+    };
+
+    let hwnd = raw_hwnd as HWND;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let mut outer_rc: RECT = std::mem::zeroed();
+        let mut client_rc: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut outer_rc) == 0 || GetClientRect(hwnd, &mut client_rc) == 0 {
+            return false;
+        }
+        let outer = WindowRectPx {
+            left: outer_rc.left,
+            top: outer_rc.top,
+            right: outer_rc.right,
+            bottom: outer_rc.bottom,
+        };
+        let client_dims = (
+            client_rc.right.saturating_sub(client_rc.left),
+            client_rc.bottom.saturating_sub(client_rc.top),
+        );
+        let work_area = win32_work_area_for_hwnd(hwnd);
+
+        if let Some(target) =
+            compute_safe_restore_outer_rect(outer, client_dims, saved_outer, work_area, dpi_scale)
+        {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                target.left,
+                target.top,
+                target.width(),
+                target.height(),
+                SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            );
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn win32_show_and_repair_hwnd(
+    raw_hwnd: isize,
+    saved_outer: Option<WindowRectPx>,
+    saved_maximized: bool,
+    dpi_scale: f32,
+) -> (bool, bool) {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetWindowPlacement, IsIconic, IsZoomed, PostMessageW,
+        SetForegroundWindow, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, SW_RESTORE, SW_SHOW,
+        SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, WM_PAINT,
+    };
+
+    let hwnd = raw_hwnd as HWND;
+    unsafe {
+        let was_iconic = IsIconic(hwnd) != 0;
+        let is_zoomed = IsZoomed(hwnd) != 0;
+        let work_area = win32_work_area_for_hwnd(hwnd);
+
+        // Repair a corrupted/tiny/off-screen WINDOWPLACEMENT.rcNormalPosition BEFORE showing so
+        // SW_RESTORE / SW_SHOWNORMAL cannot restore to a tiny pixel sliver or (-32000, -32000).
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        let mut placement_was_minimized = false;
+        let mut placement_repaired = false;
+        if GetWindowPlacement(hwnd, &mut wp) != 0 {
+            placement_was_minimized = wp.showCmd == SW_SHOWMINIMIZED as u32;
+            let normal = WindowRectPx {
+                left: wp.rcNormalPosition.left,
+                top: wp.rcNormalPosition.top,
+                right: wp.rcNormalPosition.right,
+                bottom: wp.rcNormalPosition.bottom,
+            };
+            if let Some(fixed) = compute_safe_restore_outer_rect(
+                normal,
+                (normal.width(), normal.height()),
+                saved_outer,
+                work_area,
+                dpi_scale,
+            ) {
+                wp.rcNormalPosition = RECT {
+                    left: fixed.left,
+                    top: fixed.top,
+                    right: fixed.right,
+                    bottom: fixed.bottom,
+                };
+                wp.showCmd = if saved_maximized || is_zoomed {
+                    SW_SHOWMAXIMIZED as u32
+                } else {
+                    SW_SHOWNORMAL as u32
+                };
+                SetWindowPlacement(hwnd, &wp);
+                placement_repaired = true;
+            }
+        }
+
+        let want_maximized = saved_maximized || is_zoomed;
+        let show_cmd = if want_maximized {
+            SW_SHOWMAXIMIZED
+        } else if was_iconic || placement_was_minimized {
+            SW_RESTORE
+        } else if placement_repaired {
+            SW_SHOWNORMAL
+        } else {
+            SW_SHOW
+        };
+
+        ShowWindow(hwnd, show_cmd);
+
+        // Post-show safety check: if Windows still left the HWND collapsed to tiny pixels or
+        // off-screen (e.g. after a fullscreen game resolution change or iconic hide), snap it
+        // immediately via SetWindowPos.
+        let _ = win32_repair_hwnd_bounds_if_needed(raw_hwnd, saved_outer, dpi_scale);
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        PostMessageW(hwnd, WM_PAINT, 0, 0);
+
+        (was_iconic || placement_was_minimized, want_maximized)
     }
 }
 
@@ -1639,5 +2201,99 @@ mod tests {
 
         controller.shutdown();
         engine.send(AudioCommand::Shutdown);
+    }
+
+    #[test]
+    fn restore_floor_matches_320x80_times_1_5x_and_catches_tiny_windows() {
+        assert_eq!(MIN_RESTORE_INNER_WIDTH, 480.0);
+        assert_eq!(MIN_RESTORE_INNER_HEIGHT, 120.0);
+
+        // Collapsed / pixel-sliver / minimized-stub / NaN sizes are all flagged degenerate.
+        assert!(is_degenerate_inner_size(0.0, 0.0));
+        assert!(is_degenerate_inner_size(12.0, 8.0));
+        assert!(is_degenerate_inner_size(64.0, 64.0));
+        assert!(is_degenerate_inner_size(160.0, 28.0));
+        assert!(is_degenerate_inner_size(479.0, 120.0));
+        assert!(is_degenerate_inner_size(480.0, 119.0));
+        assert!(is_degenerate_inner_size(f32::NAN, 700.0));
+
+        // 480x120 and normal Resona sizes are healthy.
+        assert!(!is_degenerate_inner_size(480.0, 120.0));
+        assert!(!is_degenerate_inner_size(960.0, 620.0));
+        assert!(!is_degenerate_inner_size(1280.0, 760.0));
+    }
+
+    #[test]
+    fn safe_restore_outer_rect_rescues_win32_collapsed_and_offscreen_windows() {
+        let work = WindowRectPx::from_xywh(0, 0, 1920, 1040);
+
+        // Healthy normal window is left completely untouched.
+        let healthy = WindowRectPx::from_xywh(200, 120, 1280, 760);
+        assert_eq!(
+            compute_safe_restore_outer_rect(healthy, (1264, 721), None, work, 1.0),
+            None
+        );
+
+        // Win32 minimized-stub / tiny pixel sliver with no saved bounds restores to centered default.
+        let tiny_stub = WindowRectPx::from_xywh(100, 100, 160, 28);
+        let fixed_tiny =
+            compute_safe_restore_outer_rect(tiny_stub, (144, 0), None, work, 1.0).expect("repair");
+        assert!(fixed_tiny.width() >= 480 && fixed_tiny.height() >= 120);
+        assert_eq!(fixed_tiny.width(), 1280);
+        assert_eq!(fixed_tiny.height(), 760);
+        assert!(fixed_tiny.left >= work.left && fixed_tiny.right <= work.right);
+        assert!(fixed_tiny.top >= work.top && fixed_tiny.bottom <= work.bottom);
+
+        // Tiny pixel sliver WITH previously saved healthy bounds restores the user's exact saved size.
+        let saved = WindowRectPx::from_xywh(150, 90, 1100, 680);
+        let fixed_saved = compute_safe_restore_outer_rect(
+            WindowRectPx::from_xywh(150, 90, 24, 16),
+            (8, 2),
+            Some(saved),
+            work,
+            1.0,
+        )
+        .expect("repair to saved");
+        assert_eq!(fixed_saved.width(), 1100);
+        assert_eq!(fixed_saved.height(), 680);
+
+        // Win32 iconic (-32000, -32000) off-screen coordinates are moved back onto the work area.
+        let iconic = WindowRectPx::from_xywh(-32000, -32000, 160, 28);
+        let fixed_iconic =
+            compute_safe_restore_outer_rect(iconic, (0, 0), Some(saved), work, 1.0)
+                .expect("repair iconic");
+        assert_eq!(fixed_iconic, saved);
+
+        // High-DPI (150% Windows scale) enforces scaled floor (>= 720x180 physical px).
+        let tiny_hidpi = WindowRectPx::from_xywh(200, 200, 500, 140);
+        let fixed_hidpi =
+            compute_safe_restore_outer_rect(tiny_hidpi, (480, 100), None, work, 1.5)
+                .expect("repair hidpi");
+        assert!(fixed_hidpi.width() >= 720 && fixed_hidpi.height() >= 180);
+        assert!(fixed_hidpi.right <= work.right && fixed_hidpi.bottom <= work.bottom);
+    }
+
+    #[test]
+    fn logical_restore_size_clamps_to_monitor_and_preserves_floor() {
+        let def = compute_logical_restore_size(None, Some(egui::vec2(1920.0, 1080.0)));
+        assert_eq!(def, egui::vec2(1280.0, 760.0));
+
+        let saved = compute_logical_restore_size(
+            Some(egui::vec2(1024.0, 640.0)),
+            Some(egui::vec2(1920.0, 1080.0)),
+        );
+        assert_eq!(saved, egui::vec2(1024.0, 640.0));
+
+        // Corrupt saved size is ignored in favor of healthy default.
+        let corrupt = compute_logical_restore_size(
+            Some(egui::vec2(32.0, 12.0)),
+            Some(egui::vec2(1920.0, 1080.0)),
+        );
+        assert_eq!(corrupt, egui::vec2(1280.0, 760.0));
+
+        // Small monitor still enforces at least 480x120.
+        let small = compute_logical_restore_size(None, Some(egui::vec2(640.0, 480.0)));
+        assert!(small.x >= 480.0 && small.x <= 640.0);
+        assert!(small.y >= 120.0 && small.y <= 480.0);
     }
 }

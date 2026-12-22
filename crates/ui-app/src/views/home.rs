@@ -182,7 +182,7 @@ fn render_discover_mode_switch(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        theme::paint_recessed_well(ui.painter(), rail_rect, 10.0, palette);
+        theme::paint_studio_well(ui.painter(), rail_rect, 10.0, palette);
     }
 
     let modes = [(DiscoverMode::Home, "Home"), (DiscoverMode::Explore, "Explore")];

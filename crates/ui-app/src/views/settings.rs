@@ -328,7 +328,7 @@ fn ui_scale_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
+        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &preset) in theme::UI_SCALE_PRESETS.iter().enumerate() {
@@ -1373,7 +1373,7 @@ fn row_divider(ui: &mut Ui, _palette: &AlbumPalette) {
     ui.add_space(9.0);
     let avail_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 2.0), Sense::hover());
-    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.min.y);
+    theme::paint_studio_divider(ui.painter(), rect.min.x, rect.max.x, rect.min.y);
     ui.add_space(9.0);
 }
 
@@ -1437,7 +1437,7 @@ fn studio_toggle(
         let r = size.y * 0.5;
 
         // Recessed hardware toggle well
-        theme::paint_recessed_well(ui.painter(), rect, r, palette);
+        theme::paint_studio_well(ui.painter(), rect, r, palette);
         if t > 0.01 {
             ui.painter().rect_filled(
                 rect.shrink(1.0),
@@ -1495,7 +1495,7 @@ fn reactive_level_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
+        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &lvl) in ReactiveLevel::ALL.iter().enumerate() {
@@ -1571,7 +1571,7 @@ fn quality_segmented_control(
 
     let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
     if ui.is_rect_visible(rail_rect) {
-        theme::paint_recessed_well(ui.painter(), rail_rect, 9.0, palette);
+        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
     }
 
     for (idx, &q) in AudioQuality::ALL.iter().enumerate() {

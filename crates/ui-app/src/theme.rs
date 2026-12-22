@@ -992,6 +992,545 @@ pub fn paint_vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bott
     painter.add(Shape::mesh(mesh));
 }
 
+/// Paints a smooth horizontal linear gradient rectangle in 1 draw call (2 triangles).
+/// Ideal for soft cast panel edge shadows (sidebar -> canvas, right drawers -> canvas).
+pub fn paint_horizontal_gradient(painter: &Painter, rect: Rect, left: Color32, right: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex {
+        pos: rect.left_top(),
+        uv: WHITE_UV,
+        color: left,
+    });
+    mesh.vertices.push(Vertex {
+        pos: rect.right_top(),
+        uv: WHITE_UV,
+        color: right,
+    });
+    mesh.vertices.push(Vertex {
+        pos: rect.right_bottom(),
+        uv: WHITE_UV,
+        color: right,
+    });
+    mesh.vertices.push(Vertex {
+        pos: rect.left_bottom(),
+        uv: WHITE_UV,
+        color: left,
+    });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
+fn push_soft_shadow_shapes(
+    out: &mut Vec<Shape>,
+    rect: Rect,
+    radius: f32,
+    elevation: f32,
+    alpha_scale: f32,
+) {
+    if elevation <= 0.05 || alpha_scale <= 0.01 || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let a_scale = alpha_scale.clamp(0.0, 1.5);
+    let layers = [
+        (
+            elevation * 1.10,
+            elevation * 0.72,
+            (22.0 * a_scale).clamp(0.0, 255.0) as u8,
+        ),
+        (
+            elevation * 0.62,
+            elevation * 0.34,
+            (40.0 * a_scale).clamp(0.0, 255.0) as u8,
+        ),
+        (
+            elevation * 0.24,
+            0.5_f32,
+            (68.0 * a_scale).clamp(0.0, 255.0) as u8,
+        ),
+    ];
+
+    for (dy, expand, alpha) in layers {
+        if alpha == 0 {
+            continue;
+        }
+        let sh_rect = rect.translate(Vec2::new(0.0, dy)).expand(expand);
+        let cr = (radius + expand * 0.65).round().clamp(0.0, 255.0) as u8;
+        out.push(Shape::rect_filled(
+            sh_rect,
+            CornerRadius::same(cr),
+            Color32::from_black_alpha(alpha),
+        ));
+    }
+}
+
+/// Paints a soft 3-pass feathered drop shadow beneath a rounded element (GPU-cheap, zero blur
+/// passes, realistic contact + mid + ambient penumbra depth).
+pub fn paint_soft_shadow(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    elevation: f32,
+    alpha_scale: f32,
+) {
+    let mut shapes = Vec::with_capacity(3);
+    push_soft_shadow_shapes(&mut shapes, rect, radius, elevation, alpha_scale);
+    if !shapes.is_empty() {
+        painter.add(Shape::Vec(shapes));
+    }
+}
+
+fn build_top_specular_rim_shape(rect: Rect, radius: f32, color: Color32) -> Option<Shape> {
+    if rect.width() <= 8.0 || rect.height() <= 4.0 || color.a() == 0 {
+        return None;
+    }
+    let inset = (radius * 0.62).clamp(3.0, rect.width() * 0.28);
+    let x0 = rect.min.x + inset;
+    let x3 = rect.max.x - inset;
+    if x3 <= x0 + 2.0 {
+        return None;
+    }
+    let fade = ((x3 - x0) * 0.22).min(28.0);
+    let x1 = x0 + fade;
+    let x2 = x3 - fade;
+    let y0 = rect.min.y + 0.75;
+    let y1 = y0 + 1.0;
+    let transparent = with_alpha(color, 0);
+
+    let mut mesh = Mesh::default();
+    let xs = [(x0, transparent), (x1, color), (x2, color), (x3, transparent)];
+    for (x, c) in xs {
+        mesh.vertices.push(Vertex {
+            pos: pos2(x, y0),
+            uv: WHITE_UV,
+            color: c,
+        });
+        mesh.vertices.push(Vertex {
+            pos: pos2(x, y1),
+            uv: WHITE_UV,
+            color: c,
+        });
+    }
+    for seg in 0..3u32 {
+        let i = seg * 2;
+        mesh.indices
+            .extend_from_slice(&[i, i + 2, i + 3, i, i + 3, i + 1]);
+    }
+    Some(Shape::mesh(mesh))
+}
+
+/// Paints a subtle 1px top-edge specular catchlight that fades gracefully toward the corners,
+/// simulating soft overhead studio lighting hitting the beveled top rim of an elevated surface.
+pub fn paint_top_specular_rim(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
+    if let Some(shape) = build_top_specular_rim_shape(rect, radius, color) {
+        painter.add(shape);
+    }
+}
+
+/// Computes lit top and grounded bottom surface tones for an elevated Obsidian Studio card.
+#[inline]
+pub fn elevated_surface_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
+    let base_top = blend_rgb(palette.bg_surface, Color32::WHITE, 0.048);
+    let base_bottom = blend_rgb(palette.bg_surface, palette.bg_canvas, 0.34);
+    if hover_t <= 0.005 {
+        return (base_top, base_bottom);
+    }
+    let hov_top = blend_rgb(palette.bg_hover, Color32::WHITE, 0.068);
+    let hov_bottom = blend_rgb(palette.bg_hover, palette.bg_surface, 0.42);
+    (
+        blend_rgb(base_top, hov_top, hover_t),
+        blend_rgb(base_bottom, hov_bottom, hover_t),
+    )
+}
+
+/// Computes distinctly lifted top/bottom surface tones for 3D floating media cards and tiles
+/// so they visually separate onto a higher Z-plane above the recessed canvas (even on dark
+/// monochrome/AMOLED palettes) rather than merging into the background.
+#[inline]
+pub fn floating_card_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
+    let is_pitch_black =
+        palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
+    let base_top = if is_pitch_black {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.085)
+    } else {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.095)
+    };
+    let base_bottom = if is_pitch_black {
+        blend_rgb(palette.bg_surface, Color32::WHITE, 0.015)
+    } else {
+        blend_rgb(palette.bg_surface, palette.bg_canvas, 0.14)
+    };
+    if hover_t <= 0.005 {
+        return (base_top, base_bottom);
+    }
+    let hov_top = blend_rgb(palette.bg_hover, Color32::WHITE, 0.125);
+    let hov_bottom = blend_rgb(palette.bg_hover, palette.bg_surface, 0.24);
+    (
+        blend_rgb(base_top, hov_top, hover_t),
+        blend_rgb(base_bottom, hov_bottom, hover_t),
+    )
+}
+
+/// Paints a 3D Windows-style floating card surface with:
+/// - Deep 4-pass feathered floating shadow grounded below the card (expands as the card lifts)
+/// - Subtle 3D underside slab lip for physical thickness
+/// - Lit vertical studio surface gradient clearly separated from the canvas
+/// - Crisp Fluent rim border + bright overhead specular catchlight
+#[allow(clippy::too_many_arguments)]
+pub fn paint_floating_card_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    top_fill: Color32,
+    bottom_fill: Color32,
+    border: Color32,
+    border_width: f32,
+    highlight_alpha: u8,
+    elevation: f32,
+    lift_px: f32,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+
+    let mut shapes = Vec::with_capacity(10);
+
+    // 1. Deep 4-pass floating shadow anchored to the canvas plane below the lifted card.
+    // As `lift_px` increases (card rises upward), the shadow drops further below `rect` and
+    // feathers wider so the card visibly hovers in 3D space.
+    if elevation > 0.05 {
+        let shadow_base = rect.translate(Vec2::new(0.0, lift_px * 0.85));
+        let layers = [
+            (elevation * 1.45, elevation * 0.88, 34u8),
+            (elevation * 0.98, elevation * 0.50, 56u8),
+            (elevation * 0.56, elevation * 0.22, 86u8),
+            (elevation * 0.22, 0.6_f32, 128u8),
+        ];
+        for (dy, expand, alpha) in layers {
+            let sh_rect = shadow_base.translate(Vec2::new(0.0, dy)).expand(expand);
+            let cr = (radius + expand * 0.65).round().clamp(0.0, 255.0) as u8;
+            shapes.push(Shape::rect_filled(
+                sh_rect,
+                CornerRadius::same(cr),
+                Color32::from_black_alpha(alpha),
+            ));
+        }
+
+        // Subtle 3D slab underside thickness lip right beneath the card's bottom edge
+        let lip_rect = rect.translate(Vec2::new(0.0, 2.0));
+        shapes.push(Shape::rect_filled(
+            lip_rect,
+            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+            Color32::from_black_alpha(150),
+        ));
+    }
+
+    // 2. Sculpted floating card body with vertical studio lighting gradient & crisp rim
+    build_rounded_gradient_shapes(
+        &mut shapes,
+        rect,
+        radius,
+        top_fill,
+        top_fill,
+        bottom_fill,
+        Stroke::new(border_width, border),
+    );
+
+    // 3. Subtle inner bottom bevel shadow to reinforce overhead light direction
+    let bot_inset = (radius * 0.7).clamp(4.0, rect.width() * 0.25);
+    if rect.max.x - bot_inset > rect.min.x + bot_inset + 2.0 {
+        let y = rect.max.y - 1.25;
+        shapes.push(Shape::line_segment(
+            [pos2(rect.min.x + bot_inset, y), pos2(rect.max.x - bot_inset, y)],
+            Stroke::new(1.0_f32, Color32::from_black_alpha(72)),
+        ));
+    }
+
+    // 4. Crisp overhead specular catchlight along the top beveled edge
+    if highlight_alpha > 0 {
+        if let Some(rim) =
+            build_top_specular_rim_shape(rect, radius, Color32::from_white_alpha(highlight_alpha))
+        {
+            shapes.push(rim);
+        }
+        // Secondary softer upper sheen band (top 2px) for tactile glass/acrylic depth
+        let sheen_a = (highlight_alpha as f32 * 0.34).round().clamp(0.0, 255.0) as u8;
+        if sheen_a > 0 {
+            let sheen_rect = rect.translate(Vec2::new(0.0, 1.0));
+            if let Some(rim2) = build_top_specular_rim_shape(
+                sheen_rect,
+                radius,
+                Color32::from_white_alpha(sheen_a),
+            ) {
+                shapes.push(rim2);
+            }
+        }
+    }
+
+    painter.add(Shape::Vec(shapes));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rounded_gradient_shapes(
+    out: &mut Vec<Shape>,
+    rect: Rect,
+    radius: f32,
+    top_left: Color32,
+    top_right: Color32,
+    bottom: Color32,
+    stroke: Stroke,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    let sample_color = |p: Pos2| -> Color32 {
+        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let top = lerp_rgba(top_left, top_right, u);
+        lerp_rgba(top, bottom, v)
+    };
+
+    let center = rect.center();
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: WHITE_UV,
+        color: sample_color(center),
+    });
+
+    const STEPS: usize = 5;
+    let corners = [
+        (pos2(rect.max.x - r, rect.min.y + r), -FRAC_PI_2, 0.0),
+        (pos2(rect.max.x - r, rect.max.y - r), 0.0, FRAC_PI_2),
+        (pos2(rect.min.x + r, rect.max.y - r), FRAC_PI_2, PI),
+        (pos2(rect.min.x + r, rect.min.y + r), PI, PI + FRAC_PI_2),
+    ];
+
+    let mut count = 0u32;
+    for (cc, a0, a1) in corners {
+        for i in 0..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let a = a0 + (a1 - a0) * t;
+            let p = pos2(cc.x + a.cos() * r, cc.y + a.sin() * r);
+            mesh.vertices.push(Vertex {
+                pos: p,
+                uv: WHITE_UV,
+                color: sample_color(p),
+            });
+            count += 1;
+        }
+    }
+
+    for i in 0..count {
+        let cur = i + 1;
+        let next = if i + 1 == count { 1 } else { i + 2 };
+        mesh.indices.extend_from_slice(&[0, cur, next]);
+    }
+
+    out.push(Shape::mesh(mesh));
+    if stroke.width > 0.0 {
+        out.push(Shape::rect_stroke(
+            rect,
+            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
+            stroke,
+            StrokeKind::Inside,
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_elevated_surface_shapes(
+    rect: Rect,
+    radius: f32,
+    top_fill: Color32,
+    bottom_fill: Color32,
+    border: Color32,
+    border_width: f32,
+    highlight_alpha: u8,
+    shadow_elevation: f32,
+) -> Vec<Shape> {
+    let mut shapes = Vec::with_capacity(6);
+    if shadow_elevation > 0.05 {
+        push_soft_shadow_shapes(&mut shapes, rect, radius, shadow_elevation, 1.0);
+    }
+    build_rounded_gradient_shapes(
+        &mut shapes,
+        rect,
+        radius,
+        top_fill,
+        top_fill,
+        bottom_fill,
+        Stroke::new(border_width, border),
+    );
+    if highlight_alpha > 0 {
+        if let Some(rim) =
+            build_top_specular_rim_shape(rect, radius, Color32::from_white_alpha(highlight_alpha))
+        {
+            shapes.push(rim);
+        }
+    }
+    shapes
+}
+
+/// Paints a sculpted elevated Obsidian Studio surface with feathered drop shadow, vertical
+/// studio lighting gradient, crisp border, and subtle top-edge specular catchlight.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_elevated_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    top_fill: Color32,
+    bottom_fill: Color32,
+    border: Color32,
+    border_width: f32,
+    highlight_alpha: u8,
+    shadow_elevation: f32,
+) {
+    let shapes = build_elevated_surface_shapes(
+        rect,
+        radius,
+        top_fill,
+        bottom_fill,
+        border,
+        border_width,
+        highlight_alpha,
+        shadow_elevation,
+    );
+    if !shapes.is_empty() {
+        painter.add(Shape::Vec(shapes));
+    }
+}
+
+/// Renders an auto-sized container wrapped in a zero-jitter sculpted Obsidian Studio surface
+/// (feathered drop shadow + vertical gradient + crisp border + overhead specular catchlight).
+#[allow(clippy::too_many_arguments)]
+pub fn elevated_card_frame<R>(
+    ui: &mut Ui,
+    radius: f32,
+    margin: Margin,
+    top_fill: Color32,
+    bottom_fill: Color32,
+    border: Color32,
+    border_width: f32,
+    highlight_alpha: u8,
+    shadow_elevation: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg_slot = ui.painter().add(Shape::Noop);
+    let inner = Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
+        .inner_margin(margin)
+        .show(ui, add_contents);
+    let shapes = build_elevated_surface_shapes(
+        inner.response.rect,
+        radius,
+        top_fill,
+        bottom_fill,
+        border,
+        border_width,
+        highlight_alpha,
+        shadow_elevation,
+    );
+    ui.painter().set(bg_slot, Shape::Vec(shapes));
+    inner
+}
+
+fn build_recessed_well_shapes(rect: Rect, radius: f32, fill: Color32, border: Color32) -> Vec<Shape> {
+    let mut shapes = Vec::with_capacity(3);
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return shapes;
+    }
+    let top_shaded = blend_rgb(fill, Color32::BLACK, 0.36);
+    let bottom_lit = blend_rgb(fill, Color32::WHITE, 0.025);
+    build_rounded_gradient_shapes(
+        &mut shapes,
+        rect,
+        radius,
+        top_shaded,
+        top_shaded,
+        bottom_lit,
+        Stroke::new(1.0_f32, border),
+    );
+    let inset = (radius * 0.65).clamp(3.0, rect.width() * 0.25);
+    if rect.max.x - inset > rect.min.x + inset + 2.0 {
+        let y = rect.max.y - 0.75;
+        shapes.push(Shape::line_segment(
+            [pos2(rect.min.x + inset, y), pos2(rect.max.x - inset, y)],
+            Stroke::new(1.0_f32, Color32::from_white_alpha(15)),
+        ));
+    }
+    shapes
+}
+
+/// Paints a recessed dark control well (for segmented controls, search inputs, toggle tracks,
+/// and shortcut badges) with subtle top inner shadow and faint lower lip rim.
+pub fn paint_recessed_well(
+    painter: &Painter,
+    rect: Rect,
+    radius: f32,
+    fill: Color32,
+    border: Color32,
+) {
+    let shapes = build_recessed_well_shapes(rect, radius, fill, border);
+    if !shapes.is_empty() {
+        painter.add(Shape::Vec(shapes));
+    }
+}
+
+/// Renders an auto-sized recessed dark well container (e.g., search input bar, shortcut row,
+/// multiline input box) with top inner shading and bottom rim catchlight, zero frame lag.
+pub fn recessed_well_frame<R>(
+    ui: &mut Ui,
+    radius: f32,
+    margin: Margin,
+    fill: Color32,
+    border: Color32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg_slot = ui.painter().add(Shape::Noop);
+    let inner = Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
+        .inner_margin(margin)
+        .show(ui, add_contents);
+    let shapes = build_recessed_well_shapes(inner.response.rect, radius, fill, border);
+    ui.painter().set(bg_slot, Shape::Vec(shapes));
+    inner
+}
+
+/// Paints a subtle 2px etched hardware divider (1px dark groove + 1px faint highlight below).
+pub fn paint_etched_divider(painter: &Painter, x0: f32, x1: f32, y: f32, palette: &AlbumPalette) {
+    if x1 <= x0 + 1.0 {
+        return;
+    }
+    let groove = blend_rgb(palette.bg_canvas, Color32::BLACK, 0.45);
+    painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0_f32, groove));
+    painter.line_segment(
+        [pos2(x0, y + 1.0), pos2(x1, y + 1.0)],
+        Stroke::new(1.0_f32, Color32::from_white_alpha(13)),
+    );
+}
+
+/// Paints a subtle inner sheen rim & top highlight over rounded album artwork so covers feel
+/// tangible and physically seated above their card surface.
+pub fn paint_artwork_sheen_border(painter: &Painter, rect: Rect, radius: f32) {
+    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    painter.rect_stroke(
+        rect,
+        cr,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(24)),
+        StrokeKind::Inside,
+    );
+    paint_top_specular_rim(painter, rect, radius, Color32::from_white_alpha(38));
+}
+
 /// Paints a soft elliptical radial glow smoothly fading from `inner` at `center` to `outer` at perimeter.
 pub fn paint_radial_glow(
     painter: &Painter,
@@ -1117,7 +1656,7 @@ pub fn paint_canvas_ambient_wash_reactive(
 ) {
     let boost = boost.clamp(0.0, 1.5);
     let heat = heat.clamp(0.0, 1.5);
-    let wash_h = (canvas_rect.height() * (0.48 + boost * 0.06)).clamp(220.0, 440.0);
+    let wash_h = (canvas_rect.height() * (0.50 + boost * 0.06)).clamp(230.0, 460.0);
     let wash_rect = Rect::from_min_size(canvas_rect.min, Vec2::new(canvas_rect.width(), wash_h));
 
     // Keep Pitch Black / Monochrome styles genuinely deep & restrained rather than hazy gray.
@@ -1125,21 +1664,21 @@ pub fn paint_canvas_ambient_wash_reactive(
     let is_pitch_black =
         palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
     let (base_top, base_left, base_right) = if is_pitch_black {
-        (8.0_f32, 14.0_f32, 9.0_f32)
+        (9.0_f32, 16.0_f32, 10.0_f32)
     } else if sat < 0.14 {
-        (16.0_f32, 22.0_f32, 14.0_f32)
+        (18.0_f32, 26.0_f32, 16.0_f32)
     } else {
-        (30.0_f32, 44.0_f32, 26.0_f32)
+        (36.0_f32, 54.0_f32, 32.0_f32)
     };
     let amp = if is_pitch_black { 0.45 } else { 1.0 };
     let top_a = (base_top + (boost * 14.0 + heat * 10.0) * amp)
-        .min(82.0)
+        .min(88.0)
         .round() as u8;
     let left_a = (base_left + (boost * 24.0 + heat * 14.0) * amp)
-        .min(115.0)
+        .min(125.0)
         .round() as u8;
     let right_a = (base_right + (boost * 16.0 + heat * 20.0) * amp)
-        .min(96.0)
+        .min(104.0)
         .round() as u8;
 
     // Gentle top-down tint veil
@@ -1156,10 +1695,10 @@ pub fn paint_canvas_ambient_wash_reactive(
         canvas_rect,
         pos2(
             canvas_rect.min.x + canvas_rect.width() * 0.22,
-            canvas_rect.min.y + 36.0,
+            canvas_rect.min.y + 34.0,
         ),
-        canvas_rect.width() * (0.46 + boost * 0.05),
-        wash_h * (0.92 + boost * 0.08),
+        canvas_rect.width() * (0.48 + boost * 0.05),
+        wash_h * (0.94 + boost * 0.08),
         palette.primary_alpha(left_a),
         Color32::TRANSPARENT,
     );
@@ -1170,12 +1709,42 @@ pub fn paint_canvas_ambient_wash_reactive(
         canvas_rect,
         pos2(
             canvas_rect.min.x + canvas_rect.width() * 0.78,
-            canvas_rect.min.y + 24.0,
+            canvas_rect.min.y + 22.0,
         ),
-        canvas_rect.width() * (0.36 + heat * 0.07),
-        wash_h * (0.78 + heat * 0.09),
+        canvas_rect.width() * (0.38 + heat * 0.07),
+        wash_h * (0.80 + heat * 0.09),
         palette.secondary_alpha(right_a),
         Color32::TRANSPARENT,
+    );
+
+    // Grounded lower vignette so the recessed studio canvas deepens toward the bottom player dock,
+    // increasing visual contrast against elevated cards and floating surfaces.
+    if !is_pitch_black {
+        let vig_h = (canvas_rect.height() * 0.36).clamp(110.0, 260.0);
+        let vig_rect = Rect::from_min_max(
+            pos2(canvas_rect.min.x, canvas_rect.max.y - vig_h),
+            canvas_rect.max,
+        );
+        paint_vertical_gradient(painter, vig_rect, Color32::TRANSPARENT, Color32::from_black_alpha(64));
+    }
+
+    // Cast edge shadows falling onto the recessed canvas from the left sidebar & bottom player dock
+    let left_shadow = Rect::from_min_size(canvas_rect.min, Vec2::new(16.0, canvas_rect.height()));
+    paint_horizontal_gradient(
+        painter,
+        left_shadow,
+        Color32::from_black_alpha(78),
+        Color32::TRANSPARENT,
+    );
+    let bottom_shadow = Rect::from_min_max(
+        pos2(canvas_rect.min.x, canvas_rect.max.y - 16.0),
+        canvas_rect.max,
+    );
+    paint_vertical_gradient(
+        painter,
+        bottom_shadow,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(84),
     );
 }
 
@@ -1322,7 +1891,7 @@ pub fn paint_3d_card_surface(
 }
 
 /// Paints a dark inner-shaded recessed hardware well (segmented rails, fader tracks, toggle wells).
-pub fn paint_recessed_well(painter: &Painter, rect: Rect, radius: f32, palette: &AlbumPalette) {
+pub fn paint_studio_well(painter: &Painter, rect: Rect, radius: f32, palette: &AlbumPalette) {
     let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
     let well_bg = blend_rgb(ETCHED_DARK, palette.bg_canvas, 0.55);
     painter.rect_filled(rect, cr, well_bg);
@@ -1349,7 +1918,7 @@ pub fn paint_recessed_well(painter: &Painter, rect: Rect, radius: f32, palette: 
 }
 
 /// Paints a 2px etched hardware groove divider (1px dark `#07080A` + 1px subtle highlight).
-pub fn paint_etched_divider(painter: &Painter, min_x: f32, max_x: f32, y: f32) {
+pub fn paint_studio_divider(painter: &Painter, min_x: f32, max_x: f32, y: f32) {
     painter.line_segment(
         [pos2(min_x, y), pos2(max_x, y)],
         Stroke::new(1.0_f32, ETCHED_DARK),
@@ -1708,71 +2277,201 @@ pub fn clean_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Re
 
 /// Primary dynamic-accent pill button with WCAG-checked foreground contrast and smooth hover ring.
 pub fn accent_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .color(palette.on_primary)
-            .strong()
-            .size(13.5),
-    )
-    .fill(palette.primary)
-    .stroke(Stroke::new(1.0_f32, palette.primary_hover))
-    .corner_radius(CornerRadius::same(PILL_RADIUS))
-    .min_size(Vec2::new(0.0, 34.0));
-    let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
-    let hover_t = crate::anim::hover_t(
-        ui.ctx(),
-        resp.id.with("accent_pill_h"),
-        resp.hovered() && ui.is_enabled(),
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(13.5),
+        palette.on_primary,
     );
-    if hover_t > 0.01 {
-        ui.painter().rect_stroke(
-            resp.rect.expand(1.5),
-            CornerRadius::same(PILL_RADIUS + 1),
-            Stroke::new(1.5_f32, palette.primary_alpha((hover_t * 115.0).round() as u8)),
-            StrokeKind::Outside,
+    let desired = Vec2::new((galley.size().x + 30.0).max(64.0), 34.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let hover_t = crate::anim::hover_t(ui.ctx(), resp.id.with("accent_pill_h"), hovered);
+        let press_scale = crate::anim::press_scale(ui.ctx(), resp.id.with("accent_pill_p"), pressed);
+        let draw_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
+        let radius = (draw_rect.height() * 0.5).min(PILL_RADIUS as f32);
+
+        let top = blend_rgb(
+            blend_rgb(palette.primary, palette.primary_hover, 0.42 + hover_t * 0.35),
+            Color32::WHITE,
+            0.08 + hover_t * 0.05,
+        );
+        let bottom = blend_rgb(palette.primary, Color32::BLACK, 0.14 - hover_t * 0.08);
+        let border = blend_rgb(palette.primary_hover, Color32::WHITE, 0.16 + hover_t * 0.16);
+        let alpha_scale = if enabled { 0.95 + hover_t * 0.25 } else { 0.45 };
+
+        // Grounded soft shadow + subtle accent glow on hover
+        paint_soft_shadow(ui.painter(), draw_rect, radius, 4.5 + hover_t * 2.0, alpha_scale);
+        if hover_t > 0.01 {
+            ui.painter().rect_filled(
+                draw_rect.expand(2.5),
+                CornerRadius::same((radius + 2.5).round() as u8),
+                palette.primary_alpha((hover_t * 58.0).round() as u8),
+            );
+        }
+
+        let top_col = if enabled { top } else { with_alpha(top, 145) };
+        let bot_col = if enabled { bottom } else { with_alpha(bottom, 145) };
+        let brd_col = if enabled { border } else { with_alpha(border, 120) };
+        paint_rounded_gradient_rect(
+            ui.painter(),
+            draw_rect,
+            radius,
+            top_col,
+            top_col,
+            bot_col,
+            Stroke::new(1.0_f32, brd_col),
+        );
+        if enabled {
+            paint_top_specular_rim(
+                ui.painter(),
+                draw_rect,
+                radius,
+                Color32::from_white_alpha((74.0 + hover_t * 36.0).round() as u8),
+            );
+        }
+
+        let text_pos = pos2(
+            draw_rect.center().x - galley.size().x * 0.5,
+            draw_rect.center().y - galley.size().y * 0.5,
+        );
+        let fg = if enabled {
+            palette.on_primary
+        } else {
+            with_alpha(palette.on_primary, 160)
+        };
+        // Crisp pseudo-bold weight matching RichText::strong()
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley.clone(), fg);
+        ui.painter().galley_with_override_text_color(
+            pos2(text_pos.x + 0.45, text_pos.y),
+            galley,
+            with_alpha(fg, 165),
         );
     }
+
     resp
 }
 
-/// Secondary obsidian pill button (optionally highlighted as active with dynamic accent).
+/// Secondary obsidian pill button with elevated studio lighting gradient, subtle drop shadow,
+/// and crisp top catchlight (smoothly accented when `active`).
 pub fn pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str, active: bool) -> Response {
     let id = ui.make_persistent_id(("pill_btn", label));
-    let active_t = crate::anim::active_t(ui.ctx(), id.with("act"), active);
-    let fill = blend_rgb(palette.bg_surface, palette.primary_soft, active_t);
-    let border = blend_rgb(palette.border_subtle, palette.primary, active_t);
-    let text_color = blend_rgb(TEXT_SECONDARY, TEXT_PRIMARY, active_t);
-    let btn = egui::Button::new(RichText::new(label).color(text_color).size(13.0))
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(PILL_RADIUS))
-        .min_size(Vec2::new(0.0, 30.0));
-    ui.add(btn).on_hover_cursor(CursorIcon::PointingHand)
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), TEXT_PRIMARY);
+    let desired = Vec2::new((galley.size().x + 28.0).max(52.0), 30.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let active_t = crate::anim::active_t(ui.ctx(), id.with("act"), active);
+        let hover_t = crate::anim::hover_t(ui.ctx(), resp.id.with("pill_h"), hovered);
+        let press_scale = crate::anim::press_scale(ui.ctx(), resp.id.with("pill_p"), pressed);
+        let draw_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
+        let radius = (draw_rect.height() * 0.5).min(PILL_RADIUS as f32);
+
+        let (surf_top, surf_bot) = elevated_surface_tones(palette, hover_t);
+        let act_top = blend_rgb(palette.primary_soft, palette.primary, 0.24);
+        let act_bot = blend_rgb(palette.primary_soft, palette.bg_canvas, 0.28);
+        let top = blend_rgb(surf_top, act_top, active_t);
+        let bottom = blend_rgb(surf_bot, act_bot, active_t);
+
+        let rest_border = blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
+        let border = blend_rgb(rest_border, palette.primary, active_t);
+        let text_color = blend_rgb(TEXT_SECONDARY, TEXT_PRIMARY, active_t.max(hover_t * 0.85));
+
+        let elevation = 2.5 + active_t * 2.0 + hover_t * 1.5;
+        paint_elevated_surface(
+            ui.painter(),
+            draw_rect,
+            radius,
+            top,
+            bottom,
+            border,
+            1.0 + active_t * 0.2,
+            (22.0 + hover_t * 16.0 + active_t * 20.0).round() as u8,
+            elevation,
+        );
+
+        let text_pos = pos2(
+            draw_rect.center().x - galley.size().x * 0.5,
+            draw_rect.center().y - galley.size().y * 0.5,
+        );
+        let fg = if enabled {
+            text_color
+        } else {
+            with_alpha(text_color, 130)
+        };
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, fg);
+    }
+
+    resp
 }
 
-/// Small metadata pill badge adapted to the active album palette.
+/// Small metadata pill badge adapted to the active album palette with subtle lighting depth.
 pub fn badge(ui: &mut Ui, palette: &AlbumPalette, text: &str, accent: bool) {
-    let (fill, stroke, color) = if accent {
+    let (top, bottom, border, color) = if accent {
         (
-            palette.primary_soft,
-            Stroke::new(1.0_f32, palette.primary),
+            blend_rgb(palette.primary_soft, palette.primary, 0.20),
+            blend_rgb(palette.primary_soft, palette.bg_canvas, 0.24),
+            palette.primary,
             palette.primary_hover,
         )
     } else {
         (
-            palette.bg_hover,
-            Stroke::new(1.0_f32, palette.border_subtle),
+            blend_rgb(palette.bg_hover, Color32::WHITE, 0.04),
+            blend_rgb(palette.bg_surface, palette.bg_canvas, 0.24),
+            palette.border_subtle,
             TEXT_SECONDARY,
         )
     };
-    Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(9, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(color).strong());
-        });
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
+    let size = Vec2::new(galley.size().x + 18.0, (galley.size().y + 7.0).max(20.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let radius = (rect.height() * 0.5).min(12.0);
+        paint_elevated_surface(
+            ui.painter(),
+            rect,
+            radius,
+            top,
+            bottom,
+            border,
+            1.0,
+            if accent { 30 } else { 18 },
+            1.6,
+        );
+        let text_pos = pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley.clone(), color);
+        ui.painter().galley_with_override_text_color(
+            pos2(text_pos.x + 0.35, text_pos.y),
+            galley,
+            with_alpha(color, 150),
+        );
+    }
 }
 
 /// Clean section heading with optional muted trailing caption.

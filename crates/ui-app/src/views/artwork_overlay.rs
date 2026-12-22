@@ -815,7 +815,7 @@ fn render_deck_volume_row(
             let track = Rect::from_center_size(srect.center(), vec2(slider_w, track_h));
             let r = track_h * 0.5;
             let cr = CornerRadius::same(r.round() as u8);
-            theme::paint_recessed_well(ui.painter(), track, r, palette);
+            theme::paint_studio_well(ui.painter(), track, r, palette);
             let fill_w = (slider_w * vol).clamp(0.0, slider_w);
             if fill_w > 1.5 {
                 let fill_rect = Rect::from_min_size(

@@ -221,7 +221,7 @@ pub fn render_table_header(ui: &mut Ui, _palette: &AlbumPalette, show_album: boo
     let avail_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 24.0), Sense::hover());
 
-    theme::paint_etched_divider(ui.painter(), rect.min.x, rect.max.x, rect.max.y - 1.0);
+    theme::paint_studio_divider(ui.painter(), rect.min.x, rect.max.x, rect.max.y - 1.0);
 
     ui.painter().text(
         egui::pos2(rect.min.x + 22.0, rect.center().y),

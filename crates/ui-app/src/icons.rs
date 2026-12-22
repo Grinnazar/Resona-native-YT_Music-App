@@ -1,5 +1,6 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{
     Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
@@ -41,6 +42,7 @@ pub enum Icon {
     Forward,
     Close,
     Plus,
+    Minus,
     PlayNext,
     SignOut,
     SignIn,
@@ -56,7 +58,6 @@ pub enum Icon {
     ExternalLink,
     PanelClose,
     PanelOpen,
-    Minus,
 }
 
 /// Paint a crisp vector icon inside `rect` using `color`.
@@ -247,7 +248,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Heart | Icon::HeartFilled => {
             let filled = matches!(icon, Icon::HeartFilled);
-            paint_heart(painter, c, s * 0.36, filled, color, stroke);
+            paint_heart(painter, c, s * 0.42, filled, color, stroke);
         }
         Icon::Playlist => {
             let x0 = c.x - s * 0.34;
@@ -358,6 +359,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let d = s * 0.28;
             painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
             painter.line_segment([pos2(c.x, c.y - d), pos2(c.x, c.y + d)], stroke);
+        }
+        Icon::Minus => {
+            let d = s * 0.28;
+            painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
         }
         Icon::PlayNext => {
             let tri = vec![
@@ -634,10 +639,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.line_segment([pos2(ax + aw * 0.6, c.y), pos2(ax - aw * 0.4, c.y + aw)], stroke);
             }
         }
-        Icon::Minus => {
-            let d = s * 0.28;
-            painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
-        }
     }
 }
 
@@ -715,6 +716,73 @@ fn paint_thumb(
     }
 }
 
+#[inline]
+fn eval_cubic_bezier(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
+    let u = 1.0 - t;
+    let u2 = u * u;
+    let t2 = t * t;
+    let a = u2 * u;
+    let b = 3.0 * u2 * t;
+    let c = 3.0 * u * t2;
+    let d = t2 * t;
+    (
+        a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
+        a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
+    )
+}
+
+/// Generates a smooth, balanced, symmetrical C1-continuous heart perimeter (Lucide-inspired
+/// proportions centered optically at `c`, radius `r` = half-width).
+fn heart_outline_points(c: Pos2, r: f32) -> Vec<Pos2> {
+    // 24x24 canonical heart space centered at (12.0, 11.8), half-width = 10.0.
+    const SEG_STEPS: usize = 10;
+    let mut right_half: Vec<(f32, f32)> = Vec::with_capacity(SEG_STEPS * 3 + 1);
+
+    // 1. Top cleft (12.0, 5.4) -> top apex of right lobe (16.5, 3.0)
+    for i in 0..SEG_STEPS {
+        let t = i as f32 / SEG_STEPS as f32;
+        right_half.push(eval_cubic_bezier(
+            (12.0, 5.4),
+            (13.3, 3.6),
+            (14.9, 3.0),
+            (16.5, 3.0),
+            t,
+        ));
+    }
+
+    // 2. Smooth circular lobe arc from (16.5, 3.0) to right equator (22.0, 8.5), center (16.5, 8.5), R=5.5
+    for i in 0..SEG_STEPS {
+        let t = i as f32 / SEG_STEPS as f32;
+        let angle = -FRAC_PI_2 + t * FRAC_PI_2;
+        right_half.push((16.5 + angle.cos() * 5.5, 8.5 + angle.sin() * 5.5));
+    }
+
+    // 3. Right cheek & smooth taper from (22.0, 8.5) down to rounded bottom tip (12.0, 20.6)
+    for i in 0..=SEG_STEPS {
+        let t = i as f32 / SEG_STEPS as f32;
+        right_half.push(eval_cubic_bezier(
+            (22.0, 8.5),
+            (22.0, 12.4),
+            (18.2, 16.0),
+            (12.0, 20.6),
+            t,
+        ));
+    }
+
+    let scale = r / 10.0;
+    let map = |(x, y): (f32, f32)| pos2(c.x + (x - 12.0) * scale, c.y + (y - 11.8) * scale);
+
+    let mut pts = Vec::with_capacity(right_half.len() * 2 - 2);
+    for &p in &right_half {
+        pts.push(map(p));
+    }
+    // Mirror strictly across x = 12.0 in reverse (skipping duplicate tip and cleft)
+    for &(x, y) in right_half.iter().rev().skip(1).take(right_half.len() - 2) {
+        pts.push(map((24.0 - x, y)));
+    }
+    pts
+}
+
 fn paint_heart(
     painter: &Painter,
     c: Pos2,
@@ -723,29 +791,38 @@ fn paint_heart(
     color: Color32,
     stroke: Stroke,
 ) {
+    let pts = heart_outline_points(c, r);
+    if pts.len() < 3 {
+        return;
+    }
+
     if filled {
-        let lobe_r = r * 0.56;
-        let left_c = pos2(c.x - r * 0.44, c.y - r * 0.22);
-        let right_c = pos2(c.x + r * 0.44, c.y - r * 0.22);
-        painter.circle_filled(left_c, lobe_r, color);
-        painter.circle_filled(right_c, lobe_r, color);
-        let tri = vec![
-            pos2(c.x - r * 0.94, c.y - r * 0.02),
-            pos2(c.x + r * 0.94, c.y - r * 0.02),
-            pos2(c.x, c.y + r * 0.96),
-        ];
-        painter.add(Shape::convex_polygon(tri, color, Stroke::NONE));
-    } else {
-        let mut pts = Vec::with_capacity(28);
-        for i in 0..28 {
-            let t = (i as f32 / 28.0) * TAU;
-            let x = 16.0 * t.sin().powi(3);
-            let y = -(13.0 * t.cos()
-                - 5.0 * (2.0 * t).cos()
-                - 2.0 * (3.0 * t).cos()
-                - (4.0 * t).cos());
-            pts.push(pos2(c.x + x * (r / 16.5), c.y + y * (r / 16.5)));
+        // The heart contour is strictly star-shaped with respect to its interior center
+        // (12.0, 11.2 in canonical 24x24 space), so a single triangle fan renders the concave
+        // top cleft with zero triangulation artifacts; a 0.9px perimeter stroke adds smooth AA.
+        let hub = pos2(c.x, c.y - r * 0.06);
+        let mut mesh = Mesh::default();
+        mesh.vertices.push(Vertex {
+            pos: hub,
+            uv: WHITE_UV,
+            color,
+        });
+        for &p in &pts {
+            mesh.vertices.push(Vertex {
+                pos: p,
+                uv: WHITE_UV,
+                color,
+            });
         }
+        let n = pts.len() as u32;
+        for i in 0..n {
+            let cur = i + 1;
+            let next = if i + 1 == n { 1 } else { i + 2 };
+            mesh.indices.extend_from_slice(&[0, cur, next]);
+        }
+        painter.add(Shape::mesh(mesh));
+        painter.add(Shape::closed_line(pts, Stroke::new(0.9_f32, color)));
+    } else {
         painter.add(Shape::closed_line(pts, stroke));
     }
 }
@@ -843,11 +920,42 @@ fn icon_button_with_pulse(
 
         if bg != Color32::TRANSPARENT {
             let bg_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
-            ui.painter().rect_filled(
-                bg_rect,
-                CornerRadius::same((button_size * 0.5) as u8),
-                bg,
-            );
+            let radius = bg_rect.height() * 0.5;
+            if active_bg.is_some() {
+                let top = theme::lerp_rgba(bg, Color32::from_white_alpha(bg.a()), 0.06);
+                let bottom = theme::lerp_rgba(bg, Color32::from_black_alpha(bg.a()), 0.16);
+                let border = Color32::from_white_alpha(
+                    (22.0 + hover_t * 24.0).clamp(0.0, 255.0).round() as u8,
+                );
+                theme::paint_soft_shadow(
+                    ui.painter(),
+                    bg_rect,
+                    radius,
+                    2.6 + hover_t * 1.2,
+                    if enabled { 0.85 } else { 0.4 },
+                );
+                theme::paint_rounded_gradient_rect(
+                    ui.painter(),
+                    bg_rect,
+                    radius,
+                    top,
+                    top,
+                    bottom,
+                    Stroke::new(1.0_f32, border),
+                );
+                theme::paint_top_specular_rim(
+                    ui.painter(),
+                    bg_rect,
+                    radius,
+                    Color32::from_white_alpha((34.0 + hover_t * 26.0).round() as u8),
+                );
+            } else {
+                ui.painter().rect_filled(
+                    bg_rect,
+                    CornerRadius::same(radius.round() as u8),
+                    bg,
+                );
+            }
         }
 
         // Optional crisp one-shot Like pulse (scale pop + subtle fading concentric ring)
@@ -974,6 +1082,19 @@ pub fn play_circle_button(
         );
 
         let r = diameter * 0.5 * (1.0 + hover_t * 0.04) * press_scale;
+        let circle_rect = Rect::from_center_size(rect.center(), Vec2::splat(r * 2.0));
+
+        // Grounded soft drop shadow beneath the primary button
+        painter.circle_filled(
+            rect.center() + vec2(0.0, 4.5 + hover_t * 1.5),
+            r + 2.5,
+            Color32::from_black_alpha(44),
+        );
+        painter.circle_filled(
+            rect.center() + vec2(0.0, 2.0),
+            r + 0.5,
+            Color32::from_black_alpha(78),
+        );
 
         // Subtle dynamic accent halo when hovered or playing
         let halo_a = ((if playing { 36.0 } else { 14.0 }) + hover_t * 54.0).round() as u8;
@@ -1087,4 +1208,48 @@ pub fn paint_artist_placeholder(
     let icon_size = (r * 0.82).clamp(14.0, 44.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
     paint_icon(painter, icon_rect, Icon::Artist, theme::TEXT_SECONDARY);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heart_outline_is_symmetric_centered_and_star_shaped() {
+        let c = pos2(100.0, 200.0);
+        let r = 20.0;
+        let pts = heart_outline_points(c, r);
+        assert!(pts.len() >= 56);
+
+        // Index 0 is top cleft; midpoint index is bottom tip; remaining points mirror left/right.
+        let n = pts.len();
+        assert!((pts[0].x - c.x).abs() < 1e-4);
+        assert!((pts[n / 2].x - c.x).abs() < 1e-4);
+        for i in 1..(n / 2) {
+            let right = pts[i];
+            let left = pts[n - i];
+            assert!(
+                ((right.x - c.x) + (left.x - c.x)).abs() < 1e-3,
+                "asymmetric x at {i}: right={right:?}, left={left:?}"
+            );
+            assert!(
+                (right.y - left.y).abs() < 1e-3,
+                "asymmetric y at {i}: right={right:?}, left={left:?}"
+            );
+        }
+
+        // Strict clockwise winding around interior hub so triangle-fan fill never self-intersects.
+        let hub = pos2(c.x, c.y - r * 0.06);
+        for i in 0..n {
+            let a = pts[i] - hub;
+            let b = pts[(i + 1) % n] - hub;
+            let cross = a.x * b.y - a.y * b.x;
+            assert!(
+                cross > 0.0,
+                "non-monotonic fan edge at {i}: cross={cross}, p0={:?}, p1={:?}",
+                pts[i],
+                pts[(i + 1) % n]
+            );
+        }
+    }
 }
