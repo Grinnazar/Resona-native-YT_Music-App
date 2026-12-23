@@ -9,6 +9,7 @@ mod art_cache;
 mod demo;
 mod icons;
 mod install;
+mod progress_bar;
 mod single_instance;
 mod theme;
 mod tray;
@@ -26,6 +27,7 @@ use ytm_core::StreamResolver;
 
 use crate::app::{CliOptions, YtMusicApp};
 use crate::demo::{DemoCover, DemoView};
+use crate::progress_bar::ProgressGenre;
 use crate::single_instance::{AcquireOutcome, SingleInstanceGuard};
 
 enum ParseOutcome {
@@ -117,6 +119,23 @@ where
             opts.demo_scale = Some(parse_demo_scale(&val)?);
         } else if let Some(val) = arg.strip_prefix("--demo-scale=") {
             opts.demo_scale = Some(parse_demo_scale(val)?);
+        } else if arg == "--demo-progress" {
+            let val = iter
+                .next()
+                .ok_or_else(|| "missing style after --demo-progress".to_owned())?;
+            let genre = ProgressGenre::parse_cli(&val).ok_or_else(|| {
+                format!(
+                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, or constellation"
+                )
+            })?;
+            opts.demo_progress = Some(genre);
+        } else if let Some(val) = arg.strip_prefix("--demo-progress=") {
+            let genre = ProgressGenre::parse_cli(val).ok_or_else(|| {
+                format!(
+                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, or constellation"
+                )
+            })?;
+            opts.demo_progress = Some(genre);
         } else {
             return Err(format!("unknown argument '{arg}' (use --help for usage)"));
         }
@@ -140,6 +159,8 @@ fn print_usage() {
          \t                                                           Override active demo album cover color\n\
          \t--demo-scrub-hover                                         Force scrub-bar hover preview for screenshots\n\
          \t--demo-scale <0.85..1.50>                                  Override UI scale factor for screenshots & previews\n\
+         \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|constellation>\n\
+         \t                                                           Override adaptive progress bar concept for previews\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
         updater::CURRENT_VERSION

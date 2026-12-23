@@ -58,7 +58,9 @@ pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 // ============================================================================
 
 pub const SIDEBAR_WIDTH: f32 = 224.0;
+/// Height of the floating bottom player bar (`86px` classic, `+18px` when adaptive progress bar is on).
 pub const PLAYER_BAR_HEIGHT: f32 = 86.0;
+pub const PLAYER_BAR_ADAPTIVE_EXTRA: f32 = 18.0;
 pub const CARD_RADIUS: u8 = 12;
 pub const PILL_RADIUS: u8 = 18;
 pub const PANEL_RADIUS: u8 = 14;
@@ -684,6 +686,10 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub animations_enabled: bool,
+    #[serde(default = "default_true")]
+    pub custom_progress_bar_enabled: bool,
+    #[serde(default)]
+    pub progress_bar_style: crate::progress_bar::ProgressBarStyle,
     #[serde(default)]
     pub music_reactive_enabled: bool,
     #[serde(default)]
@@ -719,6 +725,8 @@ impl Default for AppSettings {
             ui_scale: UI_SCALE_DEFAULT,
             close_to_tray: true,
             animations_enabled: true,
+            custom_progress_bar_enabled: true,
+            progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
             music_reactive_enabled: false,
             music_reactive_level: ReactiveLevel::default(),
             output_device: None,
@@ -2744,6 +2752,10 @@ mod tests {
             ui_scale: 1.25,
             close_to_tray: false,
             animations_enabled: false,
+            custom_progress_bar_enabled: false,
+            progress_bar_style: crate::progress_bar::ProgressBarStyle::Fixed(
+                crate::progress_bar::ProgressGenre::MetalHardRock,
+            ),
             music_reactive_enabled: true,
             music_reactive_level: ReactiveLevel::Vivid,
             output_device: Some("sink-headset".to_owned()),
@@ -2785,6 +2797,11 @@ mod tests {
         assert!((parsed.ui_scale - 1.0).abs() < 1e-6);
         assert!(parsed.close_to_tray);
         assert!(parsed.animations_enabled);
+        assert!(parsed.custom_progress_bar_enabled);
+        assert_eq!(
+            parsed.progress_bar_style,
+            crate::progress_bar::ProgressBarStyle::Auto
+        );
         assert!(!parsed.music_reactive_enabled);
         assert_eq!(parsed.music_reactive_level, ReactiveLevel::Dynamic);
         assert_eq!(parsed.output_device, None);

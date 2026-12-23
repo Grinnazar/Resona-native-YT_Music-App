@@ -330,15 +330,16 @@ pub fn render_style_picker_popover(
     let palette = app.palette();
     let screen = ctx.content_rect();
     let pop_w = 238.0;
-    let max_pop_h = (screen.height() - theme::PLAYER_BAR_HEIGHT - 24.0).max(160.0);
+    let bar_h = app.player_bar_height();
+    let max_pop_h = (screen.height() - bar_h - 24.0).max(160.0);
     let est_h = 392.0_f32.min(max_pop_h);
     let list_max_h = (max_pop_h - 68.0).max(96.0);
 
     let anchor_y = app
         .style_button_rect
         .map(|r| r.max.y - est_h)
-        .unwrap_or(screen.max.y - theme::PLAYER_BAR_HEIGHT - est_h - 14.0);
-    let max_y = (screen.max.y - theme::PLAYER_BAR_HEIGHT - est_h - 12.0).max(screen.min.y + 12.0);
+        .unwrap_or(screen.max.y - bar_h - est_h - 14.0);
+    let max_y = (screen.max.y - bar_h - est_h - 12.0).max(screen.min.y + 12.0);
     let pop_pos = pos2(
         theme::SIDEBAR_WIDTH + 10.0,
         anchor_y.clamp(screen.min.y + 12.0, max_y),

@@ -22,7 +22,7 @@ pub fn render(
     let t = open_t.clamp(0.0, 1.0);
     let screen = ctx.content_rect();
     let drawer_w = (screen.width() * 0.34).clamp(250.0, 340.0);
-    let dock_h = theme::PLAYER_BAR_HEIGHT + 16.0;
+    let dock_h = app.player_bar_height() + 16.0;
     let panel_h = (screen.height() - dock_h - 14.0).max(200.0);
     let slide_x = (1.0 - t) * (drawer_w + 16.0);
     let panel_pos = pos2(screen.max.x - drawer_w - 10.0 + slide_x, screen.min.y + 10.0);

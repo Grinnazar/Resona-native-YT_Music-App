@@ -9,6 +9,7 @@ use crate::anim;
 use crate::app::{UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::install::DesktopIntegrationStatus;
+use crate::progress_bar::{ProgressBarStyle, ProgressGenre};
 use crate::theme::{self, AlbumPalette, ReactiveLevel, ThemeStyle};
 use crate::updater;
 use crate::views;
@@ -361,6 +362,47 @@ fn render_appearance_card(
 
             row_divider(ui, palette);
 
+            let custom_progress = app.settings.custom_progress_bar_enabled;
+            let active_genre = app.active_progress_genre();
+            let custom_desc = if custom_progress {
+                match app.settings.progress_bar_style {
+                    ProgressBarStyle::Auto => format!(
+                        "Genre-adaptive animated shader progress bar (active: {})",
+                        active_genre.display_name()
+                    ),
+                    ProgressBarStyle::Fixed(g) => format!(
+                        "Locked to {} (switch to Auto for automatic song classification)",
+                        g.display_name()
+                    ),
+                }
+            } else {
+                "Genre-adaptive animated shader progress bar (10 styles); uses classic studio fader when off".to_owned()
+            };
+            setting_row(
+                ui,
+                "Custom music progress bar",
+                &custom_desc,
+                56.0,
+                |ui| {
+                    if studio_toggle(ui, palette, "toggle_custom_progress_bar", custom_progress) {
+                        actions.push(UiAction::SetCustomProgressBarEnabled(!custom_progress));
+                    }
+                },
+            );
+
+            if custom_progress {
+                ui.add_space(6.0);
+                render_progress_style_picker(
+                    ui,
+                    palette,
+                    app.settings.progress_bar_style,
+                    active_genre,
+                    actions,
+                );
+            }
+
+            row_divider(ui, palette);
+
             let reactive_enabled = app.settings.music_reactive_enabled;
             setting_row(
                 ui,
@@ -590,6 +632,105 @@ fn ui_scale_segmented_control(
     }
 
     selected_next
+}
+
+fn render_progress_style_picker(
+    ui: &mut Ui,
+    palette: &AlbumPalette,
+    current_style: ProgressBarStyle,
+    active_genre: ProgressGenre,
+    actions: &mut Vec<UiAction>,
+) {
+    let mut items: Vec<(ProgressBarStyle, &str, Color32, String)> = Vec::with_capacity(11);
+    items.push((
+        ProgressBarStyle::Auto,
+        "Auto",
+        palette.primary,
+        format!(
+            "Automatically classify each song at start (currently: {})",
+            active_genre.display_name()
+        ),
+    ));
+    for &genre in ProgressGenre::ALL {
+        items.push((
+            ProgressBarStyle::Fixed(genre),
+            genre.short_label(),
+            genre.playhead_glow(),
+            format!("Preview / lock {}", genre.display_name()),
+        ));
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (idx, (style, label, dot_col, tip)) in items.into_iter().enumerate() {
+            let selected = current_style == style;
+            let is_auto_active =
+                matches!(current_style, ProgressBarStyle::Auto) && style == ProgressBarStyle::Fixed(active_genre);
+            let font_id = FontId::proportional(11.3);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_owned(), font_id.clone(), theme::TEXT_PRIMARY);
+            let chip_w = (galley.size().x + 26.0).max(58.0);
+            let chip_h = 26.0;
+            let (rect, resp) = ui.allocate_exact_size(vec2(chip_w, chip_h), Sense::click());
+            let resp = resp
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tip);
+
+            if ui.is_rect_visible(rect) {
+                let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("pb_style_h", idx)), resp.hovered());
+                let active_t = anim::active_t(ui.ctx(), resp.id.with(("pb_style_a", idx)), selected);
+                let fill_top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t.max(hover_t * 0.65));
+                let fill_bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t * 0.65);
+                let border = if selected {
+                    theme::blend_rgb(dot_col, theme::ACTION_BRIGHT, 0.35)
+                } else if is_auto_active {
+                    theme::with_alpha(dot_col, 155)
+                } else {
+                    theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
+                };
+                theme::paint_rounded_gradient_rect(
+                    ui.painter(),
+                    rect,
+                    8.0,
+                    fill_top,
+                    fill_top,
+                    fill_bot,
+                    Stroke::new(if selected { 1.3_f32 } else { 1.0_f32 }, border),
+                );
+                // Luminous genre dot
+                let dot_c = pos2(rect.min.x + 11.0, rect.center().y);
+                if selected || is_auto_active {
+                    ui.painter().circle_filled(dot_c, 5.2, theme::with_alpha(dot_col, 65));
+                }
+                ui.painter().circle_filled(
+                    dot_c,
+                    if selected { 3.3 } else { 2.7 },
+                    if selected || is_auto_active || hover_t > 0.2 {
+                        dot_col
+                    } else {
+                        theme::with_alpha(dot_col, 170)
+                    },
+                );
+                let fg = theme::lerp_rgba(
+                    theme::TEXT_SECONDARY,
+                    theme::TEXT_PRIMARY,
+                    active_t.max(hover_t).max(if is_auto_active { 0.55 } else { 0.0 }),
+                );
+                ui.painter().text(
+                    pos2(rect.min.x + 20.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    font_id,
+                    fg,
+                );
+            }
+
+            if resp.clicked() && !selected {
+                actions.push(UiAction::SetProgressBarStyle(style));
+            }
+        }
+    });
 }
 
 fn render_theme_preset_grid(

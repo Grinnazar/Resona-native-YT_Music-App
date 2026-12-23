@@ -257,6 +257,17 @@ pub struct CachedStream {
     pub expires_at: Instant,
 }
 
+/// Lightweight metadata hints captured passively from InnerTube `/player` responses
+/// (YouTube video keywords, category, and short description) for genre classification.
+#[derive(Debug, Clone, Default)]
+pub struct TrackMetaHints {
+    pub keywords: Vec<String>,
+    pub category: Option<String>,
+    pub short_description: Option<String>,
+}
+
+const MAX_TRACK_META_HINTS: usize = 128;
+
 #[derive(Debug)]
 pub struct InnerClient {
     pub http: reqwest::Client,
@@ -266,6 +277,7 @@ pub struct InnerClient {
     pub session: RwLock<Option<SessionData>>,
     pub visitor_data: RwLock<Option<CachedVisitorData>>,
     pub stream_cache: RwLock<HashMap<String, CachedStream>>,
+    pub track_meta_hints: StdMutex<HashMap<String, TrackMetaHints>>,
     pub in_flight_resolves: StdMutex<HashMap<String, Arc<Notify>>>,
     pub player_cipher: RwLock<Option<PlayerCipher>>,
     pub player_cipher_fetch_lock: AsyncMutex<()>,
@@ -295,6 +307,7 @@ impl InnerClient {
             session: RwLock::new(None),
             visitor_data: RwLock::new(None),
             stream_cache: RwLock::new(HashMap::new()),
+            track_meta_hints: StdMutex::new(HashMap::new()),
             in_flight_resolves: StdMutex::new(HashMap::new()),
             player_cipher: RwLock::new(None),
             player_cipher_fetch_lock: AsyncMutex::new(()),
@@ -321,6 +334,36 @@ impl InnerClient {
             .country_override
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = normalized;
+    }
+
+    /// Stores passively extracted track keywords/category/description from `/player` for `video_id`.
+    pub fn record_track_meta_hints(&self, video_id: &str, hints: TrackMetaHints) {
+        if video_id.is_empty()
+            || (hints.keywords.is_empty()
+                && hints.category.is_none()
+                && hints.short_description.is_none())
+        {
+            return;
+        }
+        let mut map = self
+            .track_meta_hints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_TRACK_META_HINTS && !map.contains_key(video_id) {
+            if let Some(first_key) = map.keys().next().cloned() {
+                map.remove(&first_key);
+            }
+        }
+        map.insert(video_id.to_owned(), hints);
+    }
+
+    /// Reads cached `/player` metadata hints for `video_id`, if already resolved.
+    pub fn get_track_meta_hints(&self, video_id: &str) -> Option<TrackMetaHints> {
+        self.track_meta_hints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(video_id)
+            .cloned()
     }
 
     /// Returns the effective `gl` country code (`country_override` -> `clients.json` -> `None`).

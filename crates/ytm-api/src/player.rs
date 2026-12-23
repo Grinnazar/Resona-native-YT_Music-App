@@ -14,7 +14,8 @@ use crate::browse::{
 };
 use crate::cipher::{self, CipherInput};
 use crate::client::{
-    CachedStream, InnerClient, PlayerClientProfile, WebRemixClientConfig, YTM_API_BASE, YT_API_BASE,
+    CachedStream, InnerClient, PlayerClientProfile, TrackMetaHints, WebRemixClientConfig,
+    YTM_API_BASE, YT_API_BASE,
 };
 
 const DEFAULT_STREAM_TTL: Duration = Duration::from_secs(20 * 60);
@@ -743,6 +744,7 @@ async fn try_web_player_client(
             )
             .await?;
         timings.player_api_ms += api_t0.elapsed().as_millis() as u64;
+        capture_player_meta_hints(client, video_id, &val);
 
         let candidate = select_best_audio_candidate(
             &val,
@@ -867,6 +869,7 @@ async fn try_player_client(
         .native_client_post(YT_API_BASE, "player", profile, visitor_data, body)
         .await?;
     let player_api_ms = api_t0.elapsed().as_millis() as u64;
+    capture_player_meta_hints(client, video_id, &val);
 
     let info = select_best_audio_stream_with_quality(&val, profile, quality)?;
     Ok((
@@ -876,6 +879,42 @@ async fn try_player_client(
             ..Default::default()
         },
     ))
+}
+
+fn capture_player_meta_hints(client: &InnerClient, video_id: &str, val: &Value) {
+    let keywords: Vec<String> = val
+        .pointer("/videoDetails/keywords")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(24)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let category = val
+        .pointer("/microformat/playerMicroformatRenderer/category")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let short_description = val
+        .pointer("/videoDetails/shortDescription")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(480).collect::<String>());
+    client.record_track_meta_hints(
+        video_id,
+        TrackMetaHints {
+            keywords,
+            category,
+            short_description,
+        },
+    );
 }
 
 struct AudioStreamCandidate {

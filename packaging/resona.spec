@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.0.0
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT

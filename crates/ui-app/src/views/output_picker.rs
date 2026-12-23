@@ -14,7 +14,8 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
     let palette = app.palette();
     let screen = ctx.content_rect();
     let pop_w = 296.0_f32.min((screen.width() - 24.0).max(220.0));
-    let max_pop_h = (screen.height() - theme::PLAYER_BAR_HEIGHT - 28.0).max(160.0);
+    let bar_h = app.player_bar_height();
+    let max_pop_h = (screen.height() - bar_h - 28.0).max(160.0);
     let row_count = app.output_devices.len() + 1;
     let est_h = (74.0 + row_count as f32 * 40.0).min(max_pop_h).max(132.0);
     let list_max_h = (max_pop_h - 68.0).max(80.0);
@@ -26,11 +27,11 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
     let anchor_y = app
         .output_button_rect
         .map(|r| r.top() - est_h - 10.0)
-        .unwrap_or(screen.max.y - theme::PLAYER_BAR_HEIGHT - est_h - 12.0);
+        .unwrap_or(screen.max.y - bar_h - est_h - 12.0);
 
     let pop_pos = pos2(
         anchor_x.clamp(screen.min.x + 12.0, (screen.max.x - pop_w - 12.0).max(12.0)),
-        anchor_y.clamp(screen.min.y + 12.0, (screen.max.y - est_h - theme::PLAYER_BAR_HEIGHT - 8.0).max(12.0)),
+        anchor_y.clamp(screen.min.y + 12.0, (screen.max.y - est_h - bar_h - 8.0).max(12.0)),
     );
 
     let default_name = app

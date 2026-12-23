@@ -678,9 +678,12 @@ fn render_compact_scrub(
                     );
                 },
             );
+            let custom_bar = app.settings.custom_progress_bar_enabled;
+            let bar_hit_h = if custom_bar { 24.0 } else { 16.0 };
             let (rect, resp) =
-                ui.allocate_exact_size(vec2(bar_w, 16.0), Sense::click_and_drag());
+                ui.allocate_exact_size(vec2(bar_w, bar_hit_h), Sense::click_and_drag());
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            let mut clicked_frac = None;
             if dur_ms > 0 {
                 if let Some(ptr) = resp.interact_pointer_pos() {
                     let frac = ((ptr.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
@@ -689,6 +692,7 @@ fn render_compact_scrub(
                         app.scrub_dragging_ms = Some(target);
                     } else if resp.drag_stopped() || resp.clicked() {
                         app.scrub_dragging_ms = None;
+                        clicked_frac = Some(frac);
                         actions.push(UiAction::SeekMs(target));
                     }
                 } else if resp.drag_stopped() {
@@ -703,31 +707,60 @@ fn render_compact_scrub(
                 resp.hovered() || resp.dragged(),
             );
             let drag_t = anim::active_t(ui.ctx(), resp.id.with("ov_scrub_d"), resp.dragged());
-            let track_h = 6.5;
-            let rail = Rect::from_center_size(rect.center(), vec2(bar_w, track_h));
-            let r = track_h * 0.5;
-            let cr = CornerRadius::same(r.round() as u8);
-            theme::paint_studio_well(ui.painter(), rail, r, palette);
-            let fill_w = (bar_w * progress).clamp(0.0, bar_w);
-            if fill_w > 1.5 {
-                let fill_rect = Rect::from_min_size(
-                    rail.min + vec2(1.0, 1.5),
-                    vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
+            if custom_bar {
+                let hover_x_norm = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|p| rect.expand(8.0).contains(*p))
+                    .map(|p| ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0))
+                    .unwrap_or(progress);
+                app.progress_bar.report_interaction(
+                    hover_t,
+                    hover_x_norm,
+                    resp.dragged(),
+                    clicked_frac,
                 );
-                ui.painter()
-                    .rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(52));
-                ui.painter().rect_filled(fill_rect, cr, palette.primary);
-            }
-            if dur_ms > 0 {
-                let cap_x = (rail.min.x + fill_w).clamp(rail.min.x + 3.0, rail.max.x - 3.0);
-                theme::paint_fader_cap(
+                let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
+                app.progress_bar.paint(
                     ui.painter(),
-                    pos2(cap_x, rail.center().y),
-                    13.5,
+                    rect,
+                    app.settings.progress_bar_style,
                     palette,
-                    palette.primary,
-                    (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
+                    progress,
+                    is_playing,
+                    hover_t,
+                    hover_x_norm,
+                    drag_t,
+                    dur_ms > 0,
+                    26.0,
+                    20.0,
                 );
+            } else {
+                let track_h = 6.5;
+                let rail = Rect::from_center_size(rect.center(), vec2(bar_w, track_h));
+                let r = track_h * 0.5;
+                let cr = CornerRadius::same(r.round() as u8);
+                theme::paint_studio_well(ui.painter(), rail, r, palette);
+                let fill_w = (bar_w * progress).clamp(0.0, bar_w);
+                if fill_w > 1.5 {
+                    let fill_rect = Rect::from_min_size(
+                        rail.min + vec2(1.0, 1.5),
+                        vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
+                    );
+                    ui.painter()
+                        .rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(52));
+                    ui.painter().rect_filled(fill_rect, cr, palette.primary);
+                }
+                if dur_ms > 0 {
+                    let cap_x = (rail.min.x + fill_w).clamp(rail.min.x + 3.0, rail.max.x - 3.0);
+                    theme::paint_fader_cap(
+                        ui.painter(),
+                        pos2(cap_x, rail.center().y),
+                        13.5,
+                        palette,
+                        palette.primary,
+                        (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
+                    );
+                }
             }
 
             ui.allocate_ui_with_layout(

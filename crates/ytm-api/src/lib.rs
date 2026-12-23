@@ -10,6 +10,7 @@ pub mod player;
 pub mod search;
 
 pub use browser_auth::{detect_installed_browsers, BrowserEngine, DetectedBrowser};
+pub use client::TrackMetaHints;
 pub use explore::{ExploreHistory, ExploreRequest};
 
 #[cfg(test)]
@@ -214,6 +215,11 @@ impl YtmClient {
         lyrics_browse_id: Option<&str>,
     ) -> Result<Lyrics, YtmError> {
         lyrics::get_lyrics(&self.inner, track, lyrics_browse_id).await
+    }
+
+    /// Synchronously returns passively cached `/player` keywords/category/description for `video_id`.
+    pub fn track_meta_hints(&self, video_id: &str) -> Option<TrackMetaHints> {
+        self.inner.get_track_meta_hints(video_id)
     }
 }
 

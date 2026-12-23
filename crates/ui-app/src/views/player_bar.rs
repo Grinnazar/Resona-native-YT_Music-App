@@ -16,7 +16,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
     let palette = app.palette();
 
     egui::TopBottomPanel::bottom("bottom_player_bar")
-        .exact_height(theme::PLAYER_BAR_HEIGHT + 16.0)
+        .exact_height(app.player_bar_height() + 16.0)
         .resizable(false)
         .show_separator_line(false)
         .frame(
@@ -92,8 +92,9 @@ fn render_scrub_bar(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
+    let custom_bar = app.settings.custom_progress_bar_enabled;
     let w = ui.available_width();
-    let hit_h = 12.0;
+    let hit_h = if custom_bar { 28.0 } else { 12.0 };
     let (hit_rect, response) = ui.allocate_exact_size(vec2(w, hit_h), Sense::click_and_drag());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -103,15 +104,21 @@ fn render_scrub_bar(
     let forced_hover = app.demo_scrub_hover && !app.auth_modal.open;
     let hovered = response.hovered() || response.dragged() || forced_hover;
 
+    let bar_h_classic = 5.5;
+    let bar_left = hit_rect.min.x + 12.0;
+    let bar_right = hit_rect.max.x - 12.0;
+    let bar_w = (bar_right - bar_left).max(1.0);
+
+    let mut clicked_frac: Option<f32> = None;
     if dur_ms > 0 {
         if let Some(pointer_pos) = response.interact_pointer_pos() {
-            let frac =
-                ((pointer_pos.x - hit_rect.min.x) / hit_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let frac = ((pointer_pos.x - bar_left) / bar_w).clamp(0.0, 1.0);
             let target_ms = (frac as f64 * dur_ms as f64).round() as u64;
             if response.dragged() {
                 app.scrub_dragging_ms = Some(target_ms);
             } else if response.drag_stopped() || response.clicked() {
                 app.scrub_dragging_ms = None;
+                clicked_frac = Some(frac);
                 actions.push(UiAction::SeekMs(target_ms));
             }
         } else if response.drag_stopped() {
@@ -127,123 +134,200 @@ fn render_scrub_bar(
         } else {
             anim::hover_t_with_duration(ui.ctx(), response.id.with("scrub_h"), hovered, 0.14)
         };
-        let drag_t =
-            anim::active_t_with_duration(ui.ctx(), response.id.with("scrub_d"), response.dragged(), 0.10);
-
-        let bar_h = 5.5 + hover_t * 1.8;
-        let bar_rect = Rect::from_min_max(
-            pos2(hit_rect.min.x + 8.0, hit_rect.min.y + 1.0),
-            pos2(hit_rect.max.x - 8.0, hit_rect.min.y + 1.0 + bar_h),
+        let drag_t = anim::active_t_with_duration(
+            ui.ctx(),
+            response.id.with("scrub_d"),
+            response.dragged(),
+            0.10,
         );
-        let cr = CornerRadius::same((bar_h * 0.5).round() as u8);
 
         let progress = if dur_ms > 0 {
             (pos_ms_f64 / dur_ms as f64).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
-        let buffered_frac = if dur_ms > 0 && app.snapshot.buffered_bytes > 0 {
-            let est_total_bytes = ((dur_ms as f32 / 1000.0) * 16_384.0).max(1.0);
-            (progress + (app.snapshot.buffered_bytes as f32 / est_total_bytes)).clamp(progress, 1.0)
+
+        let bar_rect = if custom_bar {
+            Rect::from_min_max(
+                pos2(bar_left, hit_rect.center().y - 10.0),
+                pos2(bar_right, hit_rect.center().y + 10.0),
+            )
         } else {
-            progress
+            let bar_h = bar_h_classic + hover_t * 1.8;
+            Rect::from_min_max(
+                pos2(hit_rect.min.x + 8.0, hit_rect.min.y + 1.0),
+                pos2(hit_rect.max.x - 8.0, hit_rect.min.y + 1.0 + bar_h),
+            )
         };
 
-        let painter = ui.painter();
-        // Stitch recessed dark groove along top edge of dock
-        theme::paint_studio_well(painter, bar_rect, bar_h * 0.5, palette);
+        let hover_pointer_x = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| hit_rect.expand(8.0).contains(*p))
+            .map(|p| p.x);
+        let hover_x_norm = hover_pointer_x
+            .map(|px| ((px - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0))
+            .unwrap_or(progress);
 
-        if buffered_frac > progress + 0.005 {
-            let buf_w = (bar_rect.width() * buffered_frac).clamp(0.0, bar_rect.width());
-            let buf_rect = Rect::from_min_size(bar_rect.min, vec2(buf_w, bar_h));
-            painter.rect_filled(buf_rect, cr, theme::with_alpha(palette.border_strong, 110));
+        if custom_bar {
+            app.progress_bar.report_interaction(
+                hover_t,
+                hover_x_norm,
+                response.dragged(),
+                clicked_frac,
+            );
+
+            // Paint the unclipped GPU Genre-Adaptive Progress Line on `Order::Middle`
+            // (above main scroll content & player dock so leaves/flames/sparks/dust break out
+            // freely, while staying cleanly below modals, popups, drawers, and tooltips!)
+            if !app.show_artwork_overlay && !app.auth_modal.open {
+                let stage_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Middle,
+                    egui::Id::new("player_bar_adaptive_progress"),
+                ));
+                let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
+                app.progress_bar.paint(
+                    &stage_painter,
+                    bar_rect,
+                    app.settings.progress_bar_style,
+                    palette,
+                    progress,
+                    is_playing,
+                    hover_t,
+                    hover_x_norm,
+                    drag_t,
+                    dur_ms > 0,
+                    34.0,
+                    22.0,
+                );
+            }
+        } else {
+            let bar_h = bar_rect.height();
+            let cr = CornerRadius::same((bar_h * 0.5).round() as u8);
+            let buffered_frac = if dur_ms > 0 && app.snapshot.buffered_bytes > 0 {
+                let est_total_bytes = ((dur_ms as f32 / 1000.0) * 16_384.0).max(1.0);
+                (progress + (app.snapshot.buffered_bytes as f32 / est_total_bytes))
+                    .clamp(progress, 1.0)
+            } else {
+                progress
+            };
+
+            let painter = ui.painter();
+            theme::paint_studio_well(painter, bar_rect, bar_h * 0.5, palette);
+
+            if buffered_frac > progress + 0.005 {
+                let buf_w = (bar_rect.width() * buffered_frac).clamp(0.0, bar_rect.width());
+                let buf_rect = Rect::from_min_size(bar_rect.min, vec2(buf_w, bar_h));
+                painter.rect_filled(buf_rect, cr, theme::with_alpha(palette.border_strong, 110));
+            }
+
+            let fill_w = (bar_rect.width() * progress).clamp(0.0, bar_rect.width());
+            if fill_w > 1.0 {
+                let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
+                painter.rect_filled(
+                    fill_rect.expand(1.5),
+                    cr,
+                    palette.primary_alpha((44.0 + hover_t * 42.0).round() as u8),
+                );
+                painter.rect_filled(
+                    fill_rect,
+                    cr,
+                    theme::blend_rgb(palette.primary, palette.primary_hover, hover_t * 0.35),
+                );
+            }
+
+            if dur_ms > 0 && !app.show_artwork_overlay {
+                let overlay = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("player_bar_scrub_overlay"),
+                ));
+                let cap_x =
+                    (bar_rect.min.x + fill_w).clamp(bar_rect.min.x + 3.0, bar_rect.max.x - 3.0);
+                let cap_center = pos2(cap_x, bar_rect.center().y);
+                theme::paint_fader_cap(
+                    &overlay,
+                    cap_center,
+                    12.5,
+                    palette,
+                    palette.primary,
+                    (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
+                );
+            }
         }
 
-        // Glowing primary fill
-        let fill_w = (bar_rect.width() * progress).clamp(0.0, bar_rect.width());
-        if fill_w > 1.0 {
-            let fill_rect = Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_h));
-            painter.rect_filled(
-                fill_rect.expand(1.5),
-                cr,
-                palette.primary_alpha((44.0 + hover_t * 42.0).round() as u8),
-            );
-            painter.rect_filled(
-                fill_rect,
-                cr,
-                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t * 0.35),
-            );
-        }
-
-        // Smooth metallic fader cap + hover timestamp pill on Foreground layer
-        if dur_ms > 0 && !app.show_artwork_overlay {
-            let overlay = ui.ctx().layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new("player_bar_scrub_overlay"),
-            ));
-            let cap_x = (bar_rect.min.x + fill_w).clamp(bar_rect.min.x + 3.0, bar_rect.max.x - 3.0);
-            let cap_center = pos2(cap_x, bar_rect.center().y);
-            theme::paint_fader_cap(
-                &overlay,
-                cap_center,
-                12.5,
-                palette,
-                palette.primary,
-                (hover_t + drag_t * 0.4).clamp(0.0, 1.0),
-            );
-
-            if hover_t > 0.02 || hovered {
-                let tip_mem_id = response.id.with("scrub_tip_mem");
-                let tip_state = if hovered {
-                    let pointer_x = ui
-                        .input(|i| i.pointer.hover_pos())
-                        .filter(|p| hit_rect.expand(6.0).contains(*p))
-                        .map(|p| p.x);
-                    let (px, pms) = if let Some(px) = pointer_x {
-                        let hover_frac = ((px - bar_rect.min.x) / bar_rect.width().max(1.0))
-                            .clamp(0.0, 1.0);
-                        let hover_ms = (hover_frac as f64 * dur_ms as f64).round() as u64;
-                        (px, hover_ms)
-                    } else {
-                        (cap_x, pos_ms)
-                    };
-                    ui.ctx().data_mut(|d| d.insert_temp(tip_mem_id, (px, pms)));
-                    Some((px, pms))
+        // Hover timestamp tooltip pill on `Order::Tooltip` (for both custom & classic scrub bars)
+        if dur_ms > 0 && !app.show_artwork_overlay && (hover_t > 0.02 || hovered) {
+            let cap_x = (bar_rect.min.x + bar_rect.width() * progress)
+                .clamp(bar_rect.min.x + 3.0, bar_rect.max.x - 3.0);
+            let tip_mem_id = response.id.with("scrub_tip_mem");
+            let tip_state = if hovered {
+                let (px, pms) = if let Some(px) = hover_pointer_x {
+                    let hf = ((px - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                    let hms = (hf as f64 * dur_ms as f64).round() as u64;
+                    (px, hms)
                 } else {
-                    ui.ctx().data(|d| d.get_temp::<(f32, u64)>(tip_mem_id))
+                    (cap_x, pos_ms)
                 };
+                ui.ctx().data_mut(|d| d.insert_temp(tip_mem_id, (px, pms)));
+                Some((px, pms))
+            } else {
+                ui.ctx().data(|d| d.get_temp::<(f32, u64)>(tip_mem_id))
+            };
 
-                if let Some((preview_x, preview_ms)) = tip_state {
-                    let tip_alpha = hover_t.clamp(0.0, 1.0);
-                    if tip_alpha > 0.02 {
-                        let tip_text = format_ms(preview_ms);
-                        let tip_x =
-                            preview_x.clamp(bar_rect.left() + 30.0, bar_rect.right() - 30.0);
-                        let slide_y = (1.0 - tip_alpha) * 3.0;
-                        let tip_rect = Rect::from_center_size(
-                            pos2(tip_x, bar_rect.center().y - 24.0 + slide_y),
-                            vec2(52.0, 22.0),
-                        );
-                        let a_u8 = (tip_alpha * 255.0).round() as u8;
-                        overlay.rect_filled(
-                            tip_rect,
-                            CornerRadius::same(7),
-                            theme::with_alpha(palette.bg_hover, a_u8),
-                        );
-                        overlay.rect_stroke(
-                            tip_rect,
-                            CornerRadius::same(7),
-                            Stroke::new(1.0_f32, theme::with_alpha(palette.primary, a_u8)),
-                            egui::StrokeKind::Inside,
-                        );
-                        overlay.text(
-                            tip_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            tip_text,
-                            egui::FontId::monospace(11.0),
-                            theme::with_alpha(theme::TEXT_PRIMARY, a_u8),
-                        );
-                    }
+            if let Some((preview_x, preview_ms)) = tip_state {
+                let tip_alpha = hover_t.clamp(0.0, 1.0);
+                if tip_alpha > 0.02 {
+                    let tip_overlay = ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("player_bar_scrub_tooltip"),
+                    ));
+                    let tip_text = if custom_bar {
+                        format!(
+                            "{} · {}",
+                            format_ms(preview_ms),
+                            app.active_progress_genre().genre_badge()
+                        )
+                    } else {
+                        format_ms(preview_ms)
+                    };
+                    let tip_font = egui::FontId::monospace(10.8);
+                    let tip_galley = tip_overlay.layout_no_wrap(
+                        tip_text.clone(),
+                        tip_font.clone(),
+                        theme::TEXT_PRIMARY,
+                    );
+                    let pill_w = (tip_galley.size().x + 18.0).max(52.0);
+                    let tip_x = preview_x
+                        .clamp(bar_rect.left() + pill_w * 0.5, bar_rect.right() - pill_w * 0.5);
+                    let lift_y = if custom_bar { 32.0 } else { 24.0 };
+                    let slide_y = (1.0 - tip_alpha) * 3.0;
+                    let tip_rect = Rect::from_center_size(
+                        pos2(tip_x, bar_rect.center().y - lift_y + slide_y),
+                        vec2(pill_w, 22.0),
+                    );
+                    let a_u8 = (tip_alpha * 255.0).round() as u8;
+                    let border_col = if custom_bar {
+                        app.active_progress_genre().playhead_glow()
+                    } else {
+                        palette.primary
+                    };
+                    tip_overlay.rect_filled(
+                        tip_rect,
+                        CornerRadius::same(7),
+                        theme::with_alpha(palette.bg_hover, a_u8),
+                    );
+                    tip_overlay.rect_stroke(
+                        tip_rect,
+                        CornerRadius::same(7),
+                        Stroke::new(1.0_f32, theme::with_alpha(border_col, a_u8)),
+                        egui::StrokeKind::Inside,
+                    );
+                    tip_overlay.text(
+                        tip_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        tip_text,
+                        tip_font,
+                        theme::with_alpha(theme::TEXT_PRIMARY, a_u8),
+                    );
                 }
             }
         }

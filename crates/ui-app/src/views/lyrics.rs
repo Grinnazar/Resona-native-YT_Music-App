@@ -129,7 +129,7 @@ pub fn render_side_panel(
     let t = open_t.clamp(0.0, 1.0);
     let screen = ctx.content_rect();
     let panel_w = (screen.width() * 0.36).clamp(260.0, 356.0);
-    let dock_h = theme::PLAYER_BAR_HEIGHT + 16.0;
+    let dock_h = app.player_bar_height() + 16.0;
     let panel_h = (screen.height() - dock_h - 14.0).max(200.0);
     let slide_x = (1.0 - t) * (panel_w + 16.0);
     let panel_pos = pos2(screen.max.x - panel_w - 10.0 + slide_x, screen.min.y + 10.0);

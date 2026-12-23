@@ -1281,6 +1281,7 @@ mod tests {
             heat: 0.85,
             drop_seq: 1,
             drop_strength: 0.9,
+            ..Default::default()
         };
         let on = tracker.step(
             true,

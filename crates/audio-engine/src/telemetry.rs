@@ -7,6 +7,8 @@ const BASS_CUTOFF_HZ: f32 = 220.0;
 const MID_CUTOFF_HZ: f32 = 2_200.0;
 /// Minimum interval (seconds) between discrete drop/peak pulse triggers.
 const DROP_COOLDOWN_SECS: f32 = 0.26;
+/// Minimum interval (seconds) between regular rhythmic beat/onset triggers (~300 BPM cap).
+const BEAT_COOLDOWN_SECS: f32 = 0.19;
 
 /// Lock-free snapshot of real-time normalized audio energy and peak/drop telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -25,6 +27,14 @@ pub struct AudioTelemetrySnapshot {
     pub drop_seq: u32,
     /// Normalized strength of the latest drop event in `[0.0, 1.0]`.
     pub drop_strength: f32,
+    /// Normalized spectral brightness proxy in `[0.0, 1.0]` (warm/dark -> bright/crisp).
+    pub centroid: f32,
+    /// Instantaneous percussive onset / transient punch in `[0.0, 1.0]`.
+    pub onset: f32,
+    /// Normalized zero-crossing rate in `[0.0, 1.0]` (smooth/tonal -> noisy/distorted/hi-hat rich).
+    pub zcr: f32,
+    /// Monotonically incremented on rhythmic beats/onsets for BPM-synced animations.
+    pub beat_seq: u32,
 }
 
 /// Shared lock-free telemetry channel written by the audio output thread and read by the UI.
@@ -41,6 +51,10 @@ pub struct AudioTelemetry {
     heat_bits: AtomicU32,
     drop_seq: AtomicU32,
     drop_strength_bits: AtomicU32,
+    centroid_bits: AtomicU32,
+    onset_bits: AtomicU32,
+    zcr_bits: AtomicU32,
+    beat_seq: AtomicU32,
 }
 
 impl AudioTelemetry {
@@ -70,8 +84,13 @@ impl AudioTelemetry {
         self.heat_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.drop_strength_bits
             .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.centroid_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.onset_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.zcr_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub(crate) fn publish(
         &self,
@@ -81,6 +100,10 @@ impl AudioTelemetry {
         high: f32,
         heat: f32,
         drop_strength: Option<f32>,
+        centroid: f32,
+        onset: f32,
+        zcr: f32,
+        beat_fired: bool,
     ) {
         self.rms_bits
             .store(rms.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -92,16 +115,26 @@ impl AudioTelemetry {
             .store(high.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.heat_bits
             .store(heat.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.centroid_bits
+            .store(centroid.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.onset_bits
+            .store(onset.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.zcr_bits
+            .store(zcr.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         if let Some(strength) = drop_strength {
             self.drop_strength_bits
                 .store(strength.clamp(0.0, 1.0).to_bits(), Ordering::Release);
             self.drop_seq.fetch_add(1, Ordering::Release);
+        }
+        if beat_fired {
+            self.beat_seq.fetch_add(1, Ordering::Release);
         }
     }
 
     #[inline]
     pub fn snapshot(&self) -> AudioTelemetrySnapshot {
         let drop_seq = self.drop_seq.load(Ordering::Acquire);
+        let beat_seq = self.beat_seq.load(Ordering::Acquire);
         AudioTelemetrySnapshot {
             rms: f32::from_bits(self.rms_bits.load(Ordering::Relaxed)),
             bass: f32::from_bits(self.bass_bits.load(Ordering::Relaxed)),
@@ -110,6 +143,10 @@ impl AudioTelemetry {
             heat: f32::from_bits(self.heat_bits.load(Ordering::Relaxed)),
             drop_seq,
             drop_strength: f32::from_bits(self.drop_strength_bits.load(Ordering::Relaxed)),
+            centroid: f32::from_bits(self.centroid_bits.load(Ordering::Relaxed)),
+            onset: f32::from_bits(self.onset_bits.load(Ordering::Relaxed)),
+            zcr: f32::from_bits(self.zcr_bits.load(Ordering::Relaxed)),
+            beat_seq,
         }
     }
 }
@@ -158,17 +195,24 @@ pub struct PcmAnalyzer {
     sum_bass: f32,
     sum_mid: f32,
     sum_high: f32,
+    zero_crossings: u32,
+    prev_mono: f32,
     // Adaptive envelopes
     env_rms: f32,
     env_bass: f32,
     env_mid: f32,
     env_high: f32,
-    // Rolling energy trackers for drop/heat detection
+    // Rolling energy trackers for drop/heat/beat detection
     fast_energy: f32,
     slow_energy: f32,
+    prev_chunk_energy: f32,
     peak_ref: f32,
     heat: f32,
+    centroid: f32,
+    onset: f32,
+    zcr: f32,
     cooldown_secs: f32,
+    beat_cooldown_secs: f32,
     cleared: bool,
 }
 
@@ -185,15 +229,22 @@ impl PcmAnalyzer {
             sum_bass: 0.0,
             sum_mid: 0.0,
             sum_high: 0.0,
+            zero_crossings: 0,
+            prev_mono: 0.0,
             env_rms: 0.12,
             env_bass: 0.10,
             env_mid: 0.08,
             env_high: 0.06,
             fast_energy: 0.0,
             slow_energy: 0.0,
+            prev_chunk_energy: 0.0,
             peak_ref: 0.12,
             heat: 0.0,
+            centroid: 0.35,
+            onset: 0.0,
+            zcr: 0.0,
             cooldown_secs: 0.0,
+            beat_cooldown_secs: 0.0,
             cleared: true,
         };
         me.configure_rate(sample_rate);
@@ -219,10 +270,17 @@ impl PcmAnalyzer {
         self.sum_bass = 0.0;
         self.sum_mid = 0.0;
         self.sum_high = 0.0;
+        self.zero_crossings = 0;
+        self.prev_mono = 0.0;
         self.fast_energy = 0.0;
         self.slow_energy = 0.0;
+        self.prev_chunk_energy = 0.0;
         self.heat = 0.0;
+        self.centroid = 0.35;
+        self.onset = 0.0;
+        self.zcr = 0.0;
         self.cooldown_secs = 0.0;
+        self.beat_cooldown_secs = 0.0;
     }
 
     /// Marks telemetry silent once when paused, muted, or disabled.
@@ -248,6 +306,11 @@ impl PcmAnalyzer {
         let mid = self.lp_mid - self.lp_bass;
         let high = mono - self.lp_mid;
 
+        if (mono >= 0.0) != (self.prev_mono >= 0.0) {
+            self.zero_crossings += 1;
+        }
+        self.prev_mono = mono;
+
         self.sum_rms += mono * mono;
         self.sum_bass += bass * bass;
         self.sum_mid += mid * mid;
@@ -267,12 +330,16 @@ impl PcmAnalyzer {
         let raw_bass = (self.sum_bass * inv_n).sqrt();
         let raw_mid = (self.sum_mid * inv_n).sqrt();
         let raw_high = (self.sum_high * inv_n).sqrt();
+        // Zero-crossing rate normalized roughly against ~4 kHz upper bound.
+        let raw_zcr = ((self.zero_crossings as f32 * inv_n) * (self.sample_rate as f32 / 8_000.0))
+            .clamp(0.0, 1.0);
 
         self.frames = 0;
         self.sum_rms = 0.0;
         self.sum_bass = 0.0;
         self.sum_mid = 0.0;
         self.sum_high = 0.0;
+        self.zero_crossings = 0;
 
         // Fast-attack, slow-release AGC envelope with a sane noise floor.
         let update_env = |env: &mut f32, val: f32, floor: f32| -> f32 {
@@ -296,6 +363,7 @@ impl PcmAnalyzer {
 
         let energy = 0.60 * raw_bass + 0.40 * raw_rms;
         self.cooldown_secs = (self.cooldown_secs - dt).max(0.0);
+        self.beat_cooldown_secs = (self.beat_cooldown_secs - dt).max(0.0);
 
         let prev_slow = self.slow_energy;
         let drop_strength = if energy > 0.08
@@ -310,6 +378,34 @@ impl PcmAnalyzer {
         } else {
             None
         };
+
+        // Lighter rhythmic beat/onset pulse for tight tempo-synced visuals
+        let delta_energy = (energy - self.prev_chunk_energy).max(0.0);
+        self.prev_chunk_energy = energy;
+        let raw_onset = (delta_energy / self.peak_ref.max(0.08) * 3.2).clamp(0.0, 1.0);
+        let onset_a = if raw_onset > self.onset {
+            smooth_coeff(dt, 0.025)
+        } else {
+            smooth_coeff(dt, 0.14)
+        };
+        self.onset = (self.onset + onset_a * (raw_onset - self.onset)).clamp(0.0, 1.0);
+
+        let beat_fired = energy > 0.045
+            && self.beat_cooldown_secs <= 0.0
+            && (energy > self.fast_energy.max(0.025) * 1.16 || drop_strength.is_some());
+        if beat_fired {
+            self.beat_cooldown_secs = BEAT_COOLDOWN_SECS;
+        }
+
+        let band_sum = raw_bass + raw_mid + raw_high;
+        let raw_centroid = if band_sum > 0.004 {
+            ((raw_mid * 0.45 + raw_high * 1.15) / band_sum).clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
+        let cent_a = smooth_coeff(dt, 0.12);
+        self.centroid = (self.centroid + cent_a * (raw_centroid - self.centroid)).clamp(0.0, 1.0);
+        self.zcr = (self.zcr + cent_a * (raw_zcr - self.zcr)).clamp(0.0, 1.0);
 
         let fast_a = smooth_coeff(dt, 0.11);
         let slow_a = smooth_coeff(dt, 2.1);
@@ -337,7 +433,18 @@ impl PcmAnalyzer {
         };
         self.heat = (self.heat + heat_a * (raw_heat - self.heat)).clamp(0.0, 1.0);
 
-        telemetry.publish(rms, bass, mid, high, self.heat, drop_strength);
+        telemetry.publish(
+            rms,
+            bass,
+            mid,
+            high,
+            self.heat,
+            drop_strength,
+            self.centroid,
+            self.onset,
+            self.zcr,
+            beat_fired,
+        );
         self.cleared = false;
     }
 
