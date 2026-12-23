@@ -339,6 +339,16 @@ impl QueueState {
     }
 }
 
+struct PreloadedTrack {
+    video_id: String,
+    decoder: Box<AudioDecoder>,
+    primed_pcm: Vec<f32>,
+    primed_eof: bool,
+    stream_info: Box<AudioStreamInfo>,
+    buffered_bytes: Arc<AtomicUsize>,
+    stream_cancelled: Arc<AtomicBool>,
+}
+
 enum InternalMsg {
     TrackReady {
         generation: u64,
@@ -354,6 +364,7 @@ enum InternalMsg {
         decoder_open_ms: u64,
         prime_ms: u64,
     },
+    PrefetchReady(PreloadedTrack),
     TrackLoadFailed {
         generation: u64,
         error: String,
@@ -440,7 +451,9 @@ pub(crate) struct EngineActor {
     load_task: Option<TokioJoinHandle<()>>,
     load_cancel: Option<Arc<AtomicBool>>,
     prefetch_task: Option<TokioJoinHandle<()>>,
+    prefetch_cancel: Option<Arc<AtomicBool>>,
     prefetched_video_id: Option<String>,
+    preloaded_next: Option<PreloadedTrack>,
     reusable_output: Option<AudioOutput>,
     active_session: Option<ActiveSession>,
     finished_notify: Arc<Notify>,
@@ -476,7 +489,9 @@ impl EngineActor {
             load_task: None,
             load_cancel: None,
             prefetch_task: None,
+            prefetch_cancel: None,
             prefetched_video_id: None,
+            preloaded_next: None,
             reusable_output: None,
             active_session: None,
             finished_notify: Arc::new(Notify::new()),
@@ -888,6 +903,18 @@ impl EngineActor {
                 // current playback is live.
                 self.schedule_next_track_prefetch();
             }
+            InternalMsg::PrefetchReady(preloaded) => {
+                if self.prefetched_video_id.as_deref() == Some(preloaded.video_id.as_str()) {
+                    debug!(
+                        video_id = %preloaded.video_id,
+                        primed_samples = preloaded.primed_pcm.len(),
+                        "preloaded next track decoder & initial PCM ready for instant switch"
+                    );
+                    self.preloaded_next = Some(preloaded);
+                } else {
+                    preloaded.stream_cancelled.store(true, Ordering::Release);
+                }
+            }
             InternalMsg::TrackLoadFailed { generation, error } => {
                 if generation != self.generation {
                     return;
@@ -940,14 +967,28 @@ impl EngineActor {
         self.start_paused = start_paused;
         self.cancel_active_pipeline(true);
 
-        // If the track we're about to play was NOT the currently prefetched target, drop stale prefetch.
-        if self.prefetched_video_id.as_deref() != Some(track.video_id.as_str()) {
-            self.cancel_prefetch();
-        } else {
-            // Keep any still-in-flight prefetch alive so `resolve_stream` deduplicates against it!
+        // Check if we already preloaded this exact track's HTTP stream + decoder + initial PCM!
+        let hit_preloaded = if self
+            .preloaded_next
+            .as_ref()
+            .is_some_and(|p| p.video_id == track.video_id)
+        {
             self.prefetched_video_id = None;
             self.prefetch_task = None;
-        }
+            self.prefetch_cancel = None;
+            self.preloaded_next.take()
+        } else {
+            // If the track we're about to play was NOT the currently prefetched target, drop stale prefetch.
+            if self.prefetched_video_id.as_deref() != Some(track.video_id.as_str()) {
+                self.cancel_prefetch();
+            } else {
+                // Keep any still-in-flight prefetch alive so `resolve_stream` deduplicates against it!
+                self.prefetched_video_id = None;
+                self.prefetch_task = None;
+                self.prefetch_cancel = None;
+            }
+            None
+        };
 
         let estimated_duration_ms = track
             .duration_secs
@@ -968,6 +1009,25 @@ impl EngineActor {
         let _ = self
             .event_tx
             .send(AudioEvent::StatusChanged(PlaybackStatus::Buffering));
+
+        if let Some(preloaded) = hit_preloaded {
+            self.load_cancel = Some(Arc::clone(&preloaded.stream_cancelled));
+            let _ = self.internal_tx.send(InternalMsg::TrackReady {
+                generation,
+                video_id: preloaded.video_id,
+                decoder: preloaded.decoder,
+                primed_pcm: preloaded.primed_pcm,
+                primed_eof: preloaded.primed_eof,
+                stream_info: preloaded.stream_info,
+                buffered_bytes: preloaded.buffered_bytes,
+                stream_cancelled: preloaded.stream_cancelled,
+                started_at,
+                resolve_ms: 0,
+                decoder_open_ms: 0,
+                prime_ms: 0,
+            });
+            return;
+        }
 
         let stream_cancelled = Arc::new(AtomicBool::new(false));
         self.load_cancel = Some(Arc::clone(&stream_cancelled));
@@ -1267,29 +1327,101 @@ impl EngineActor {
         self.cancel_prefetch();
         let vid = next.video_id;
         self.prefetched_video_id = Some(vid.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.prefetch_cancel = Some(Arc::clone(&cancel));
         let resolver = Arc::clone(&self.resolver);
+        let http = self.http.clone();
+        let rt_handle = self.rt_handle.clone();
+        let internal_tx = self.internal_tx.clone();
         self.prefetch_task = Some(self.rt_handle.spawn(async move {
             let t0 = Instant::now();
-            match resolver.resolve_stream(&vid, false).await {
-                Ok(info) => debug!(
+            let stream_info = match resolver.resolve_stream(&vid, false).await {
+                Ok(info) => info,
+                Err(err) => {
+                    debug!(
+                        video_id = %vid,
+                        error = %err,
+                        "background next-track stream prefetch skipped"
+                    );
+                    return;
+                }
+            };
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let buffered_bytes = Arc::new(AtomicUsize::new(0));
+            let source = ChunkedHttpSource::new(
+                rt_handle.clone(),
+                http,
+                resolver,
+                vid.clone(),
+                stream_info.clone(),
+                Arc::clone(&buffered_bytes),
+                Arc::clone(&cancel),
+            );
+            let mime = (!stream_info.mime_type.is_empty()).then(|| stream_info.mime_type.clone());
+            let cancel_for_open = Arc::clone(&cancel);
+            let probe = tokio::task::spawn_blocking(move || {
+                let mut decoder = AudioDecoder::open(Box::new(source), mime.as_deref())?;
+                let target_samples = ((decoder.sample_rate().max(8_000) as usize * 50) / 1000) * 2;
+                let mut primed_pcm = Vec::with_capacity(target_samples.max(4096));
+                let mut pkt_buf = Vec::with_capacity(4096);
+                let mut primed_eof = false;
+                for _ in 0..3 {
+                    if cancel_for_open.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match decoder.decode_next_stereo(&mut pkt_buf) {
+                        Ok(true) => {
+                            primed_pcm.extend_from_slice(&pkt_buf);
+                            if primed_pcm.len() >= target_samples {
+                                break;
+                            }
+                        }
+                        Ok(false) => {
+                            primed_eof = true;
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                Ok::<_, ytm_core::YtmError>((decoder, primed_pcm, primed_eof))
+            })
+            .await;
+
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok(Ok((decoder, primed_pcm, primed_eof))) = probe {
+                debug!(
                     video_id = %vid,
-                    client = %info.client_name,
-                    itag = info.itag,
+                    client = %stream_info.client_name,
+                    itag = stream_info.itag,
                     prefetch_ms = t0.elapsed().as_millis() as u64,
-                    "prefetched next track stream URL"
-                ),
-                Err(err) => debug!(
-                    video_id = %vid,
-                    error = %err,
-                    "background next-track stream prefetch skipped"
-                ),
+                    "preloaded next track stream + decoder + initial PCM"
+                );
+                let _ = internal_tx.send(InternalMsg::PrefetchReady(PreloadedTrack {
+                    video_id: vid,
+                    decoder: Box::new(decoder),
+                    primed_pcm,
+                    primed_eof,
+                    stream_info: Box::new(stream_info),
+                    buffered_bytes,
+                    stream_cancelled: cancel,
+                }));
             }
         }));
     }
 
     fn cancel_prefetch(&mut self) {
+        if let Some(cancel) = self.prefetch_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
         if let Some(task) = self.prefetch_task.take() {
             task.abort();
+        }
+        if let Some(preloaded) = self.preloaded_next.take() {
+            preloaded.stream_cancelled.store(true, Ordering::Release);
         }
         self.prefetched_video_id = None;
     }

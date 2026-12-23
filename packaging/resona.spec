@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        0.5.1
+Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,12 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Wed Dec 23 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.0.0-1
+- Resona 1.0.0 Obsidian Studio release: seamless full-viewport reactive ambient background, floating 3D Queue & Karaoke overlay drawers with 220ms slide/fade animations, machined 3D keycaps, smooth hardware-anti-aliased fader caps, and recreated Obsidian Studio app logo
+- Add Fetch All Liked Songs with configurable limit (default 2,000) and collapsible Advanced Settings card
+- Preload next track HTTP stream, decoder, and initial PCM in the background for instant gapless track transitions
+- Clickable sidebar Resona logo (navigates to Discover -> Home) and Tab shortcut to hide/show the sidebar
+
 * Tue Dec 22 2026 Grinnazar <grinnazar@users.noreply.github.com> - 0.5.1-1
 - Fix a re-entrant egui::Context write-lock deadlock in WindowWakeTarget::verify_visible_window_size on Linux Wayland startup when inner_rect is None on the first frame
 

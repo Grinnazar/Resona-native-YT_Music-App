@@ -325,16 +325,29 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_filled(pos2(x2 - s * 0.07, yb2), s * 0.10, color);
         }
         Icon::Refresh => {
-            let r = s * 0.28;
-            let mut pts = Vec::with_capacity(18);
-            for i in 0..=16 {
-                let a = -0.5 + (i as f32 / 16.0) * (TAU * 0.78);
+            // Standard clean clockwise refresh icon: 270° arc ending at top-right (-45°)
+            // with crisp horizontal/vertical 90° arrowhead barbs at the tip.
+            let r = s * 0.30;
+            let start_a = std::f32::consts::FRAC_PI_4; // 45° (bottom-right)
+            let sweep = std::f32::consts::PI * 1.5; // 270° clockwise to -45° (top-right)
+            let mut pts = Vec::with_capacity(25);
+            for i in 0..=24 {
+                let a = start_a + (i as f32 / 24.0) * sweep;
                 pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
             }
             painter.add(Shape::line(pts, stroke));
-            let tip = pos2(c.x + (-0.5f32).cos() * r, c.y + (-0.5f32).sin() * r);
-            painter.line_segment([tip, tip + vec2(-s * 0.14, -s * 0.02)], stroke);
-            painter.line_segment([tip, tip + vec2(-s * 0.01, -s * 0.15)], stroke);
+
+            let end_a = start_a + sweep; // -45° (top-right)
+            let tip = pos2(c.x + end_a.cos() * r, c.y + end_a.sin() * r);
+            let arm = s * 0.20;
+            painter.add(Shape::line(
+                vec![
+                    pos2(tip.x - arm, tip.y),
+                    tip,
+                    pos2(tip.x, tip.y - arm),
+                ],
+                stroke,
+            ));
         }
         Icon::Back => {
             let xl = c.x - s * 0.24;
@@ -1022,15 +1035,26 @@ pub fn keycap_icon_button(
         let press_t = if pressed { 1.0 } else { 0.0 };
         let radius = (button_size * 0.27).clamp(6.0, 10.0);
 
-        theme::paint_machined_keycap(
-            ui.painter(),
-            rect,
-            radius,
-            palette,
-            hover_t,
-            active_t,
-            press_t,
-        );
+        if enabled {
+            theme::paint_machined_keycap(
+                ui.painter(),
+                rect,
+                radius,
+                palette,
+                hover_t,
+                active_t,
+                press_t,
+            );
+        } else {
+            let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+            ui.painter().rect(
+                rect,
+                cr,
+                theme::with_alpha(palette.bg_surface, 150),
+                Stroke::new(1.0_f32, theme::with_alpha(palette.border_subtle, 170)),
+                StrokeKind::Inside,
+            );
+        }
 
         let base_fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
         let fg = if !enabled {

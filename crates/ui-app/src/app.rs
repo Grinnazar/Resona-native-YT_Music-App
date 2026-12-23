@@ -39,6 +39,7 @@ pub struct CliOptions {
     pub screenshot: Option<PathBuf>,
     pub demo_view: Option<DemoView>,
     pub demo_cover: Option<DemoCover>,
+    #[allow(dead_code)]
     pub demo_scrub_hover: bool,
     pub demo_scale: Option<f32>,
 }
@@ -94,6 +95,8 @@ pub enum UiAction {
     SetExploreCountry(Option<String>),
     RefreshLiked,
     LoadMoreLiked,
+    FetchAllLiked,
+    SetLikedFetchLimit(usize),
     RefreshPlaylists,
     OpenPlaylist {
         summary: PlaylistSummary,
@@ -151,6 +154,7 @@ pub enum UiAction {
     ResetLyricsOffset,
     SetThemeStyle(ThemeStyle),
     SetUiScale(f32),
+    #[allow(dead_code)]
     ToggleStylePicker,
     CloseStylePicker,
     ToggleSidebar,
@@ -380,6 +384,7 @@ pub struct YtMusicApp {
     tray: TrayController,
     single_instance: SingleInstanceGuard,
     pub demo_mode: bool,
+    #[allow(dead_code)]
     pub demo_scrub_hover: bool,
 
     // In-app updater & desktop integration state
@@ -422,7 +427,9 @@ pub struct YtMusicApp {
     pub liked_songs: Option<PlaylistDetail>,
     pub liked_loading: bool,
     pub liked_loading_more: bool,
+    pub liked_fetching_all: bool,
     pub liked_error: Option<String>,
+    pub settings_show_advanced: bool,
 
     // Playlists & Playlist Detail
     pub playlists: Vec<PlaylistSummary>,
@@ -642,7 +649,9 @@ impl YtMusicApp {
             liked_songs: None,
             liked_loading: false,
             liked_loading_more: false,
+            liked_fetching_all: false,
             liked_error: None,
+            settings_show_advanced: false,
             playlists: Vec::new(),
             playlists_loading: false,
             playlists_error: None,
@@ -1554,18 +1563,40 @@ impl YtMusicApp {
                     match result {
                         Ok(detail) => {
                             self.liked_error = None;
+                            let added_count = detail.tracks.len();
+                            let limit = self.settings.liked_fetch_limit.max(100);
                             if append {
                                 if let Some(existing) = self.liked_songs.as_mut() {
                                     existing.tracks.extend(detail.tracks);
+                                    if existing.tracks.len() > limit {
+                                        existing.tracks.truncate(limit);
+                                    }
                                     existing.continuation = detail.continuation;
                                 } else {
                                     self.liked_songs = Some(detail);
                                 }
                             } else {
+                                self.liked_fetching_all = false;
                                 self.liked_songs = Some(detail);
                             }
+
+                            if self.liked_fetching_all {
+                                let should_continue = self.liked_songs.as_ref().is_some_and(|d| {
+                                    added_count > 0
+                                        && d.continuation.is_some()
+                                        && d.tracks.len() < limit
+                                });
+                                if should_continue {
+                                    self.spawn_load_liked(ctx, true);
+                                } else {
+                                    self.liked_fetching_all = false;
+                                }
+                            }
                         }
-                        Err(err) => self.liked_error = Some(err),
+                        Err(err) => {
+                            self.liked_fetching_all = false;
+                            self.liked_error = Some(err);
+                        }
                     }
                 }
                 AsyncResult::PlaylistsLoaded(result) => {
@@ -2405,6 +2436,7 @@ impl YtMusicApp {
                 }
                 UiAction::RefreshLiked => {
                     if !self.demo_mode && self.account.is_some() {
+                        self.liked_fetching_all = false;
                         self.spawn_load_liked(ctx, false);
                     }
                 }
@@ -2412,6 +2444,22 @@ impl YtMusicApp {
                     if !self.demo_mode && self.account.is_some() {
                         self.spawn_load_liked(ctx, true);
                     }
+                }
+                UiAction::FetchAllLiked => {
+                    if !self.demo_mode && self.account.is_some() && !self.liked_fetching_all {
+                        let limit = self.settings.liked_fetch_limit.max(100);
+                        let has_more = self.liked_songs.as_ref().is_some_and(|d| {
+                            d.continuation.is_some() && d.tracks.len() < limit
+                        });
+                        if has_more {
+                            self.liked_fetching_all = true;
+                            self.spawn_load_liked(ctx, true);
+                        }
+                    }
+                }
+                UiAction::SetLikedFetchLimit(limit) => {
+                    self.settings.liked_fetch_limit = limit.clamp(100, 10_000);
+                    self.persist_settings();
                 }
                 UiAction::RefreshPlaylists => {
                     if !self.demo_mode && self.account.is_some() {
@@ -3211,9 +3259,6 @@ impl YtMusicApp {
                 } else if i.modifiers.command && i.key_pressed(egui::Key::Comma) {
                     actions.push(UiAction::Navigate(NavTab::Settings));
                     global_cmd_consumed = true;
-                } else if i.modifiers.command && i.key_pressed(egui::Key::B) {
-                    actions.push(UiAction::ToggleSidebar);
-                    global_cmd_consumed = true;
                 } else if let Some(next_scale) = resolve_zoom_shortcut(
                     self.settings.ui_scale,
                     i.modifiers.command && !i.modifiers.alt,
@@ -3310,6 +3355,9 @@ impl YtMusicApp {
             }
             if no_mods_strict && i.key_pressed(egui::Key::Q) {
                 actions.push(UiAction::ToggleQueueDrawer);
+            }
+            if no_mods_strict && i.key_pressed(egui::Key::Tab) {
+                actions.push(UiAction::ToggleSidebar);
             }
         });
     }
@@ -3684,45 +3732,70 @@ impl eframe::App for YtMusicApp {
         let mut actions = Vec::new();
         self.handle_keyboard_shortcuts(ctx, &mut actions);
 
+        // 0. Seamless full-viewport obsidian canvas + reactive album-art ambient wash behind ALL panels
+        let palette = self.palette();
+        let screen_rect = ctx.content_rect().expand(1.0);
+        let bg_painter = ctx.layer_painter(egui::LayerId::background());
+        bg_painter.rect_filled(screen_rect, egui::CornerRadius::ZERO, palette.bg_canvas);
+        let (wash_boost, wash_heat) = if reactive_frame.active {
+            (
+                (reactive_frame.bass * 0.55
+                    + reactive_frame.rms * 0.30
+                    + reactive_frame.drop_flash * 0.35)
+                    * reactive_frame.intensity,
+                reactive_frame.heat * reactive_frame.intensity,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        theme::paint_canvas_ambient_wash_reactive(
+            &bg_painter,
+            screen_rect,
+            &palette,
+            wash_boost,
+            wash_heat,
+        );
+
         // 1. Fixed bottom player bar
         views::player_bar::render(self, ctx, &mut actions);
 
-        // 2. Collapsible floating 3D left sidebar navigation rail
-        if !self.settings.sidebar_collapsed {
-            views::sidebar::render(self, ctx, &mut actions);
+        // 2. Collapsible floating 3D left sidebar navigation rail with smooth slide/fade animation
+        let sidebar_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("sidebar_open_anim"),
+            !self.settings.sidebar_collapsed,
+            0.22,
+        );
+        if sidebar_open_t > 0.01 {
+            views::sidebar::render(self, ctx, sidebar_open_t, &mut actions);
         }
 
-        // 3. Optional right-hand drawer (Up Next Queue or Side Karaoke Panel)
-        if self.show_queue_drawer {
-            views::queue::render(self, ctx, &mut actions);
-        } else if self.show_karaoke_panel && self.active_tab != NavTab::Karaoke {
-            views::lyrics::render_side_panel(self, ctx, &mut actions);
+        // 3. Optional right-hand drawer (Up Next Queue or Side Karaoke Panel) with smooth slide/fade animation
+        let queue_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("queue_drawer_open_anim"),
+            self.show_queue_drawer,
+            0.22,
+        );
+        let karaoke_target =
+            self.show_karaoke_panel && self.active_tab != NavTab::Karaoke && !self.show_queue_drawer;
+        let karaoke_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("karaoke_panel_open_anim"),
+            karaoke_target,
+            0.22,
+        );
+        if queue_open_t > 0.01 && (self.show_queue_drawer || karaoke_open_t <= 0.01) {
+            views::queue::render(self, ctx, queue_open_t, &mut actions);
+        } else if karaoke_open_t > 0.01 {
+            views::lyrics::render_side_panel(self, ctx, karaoke_open_t, &mut actions);
         }
 
-        // 4. Primary content canvas with album-art-matched ambient wash & crisp ~130ms view fade
-        let palette = self.palette();
+        // 4. Primary content canvas (transparent so full-viewport ambient wash shows seamlessly)
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(palette.bg_canvas).inner_margin(Margin::ZERO))
+            .frame(Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 let full_rect = ui.max_rect();
-                let (wash_boost, wash_heat) = if reactive_frame.active {
-                    (
-                        (reactive_frame.bass * 0.55
-                            + reactive_frame.rms * 0.30
-                            + reactive_frame.drop_flash * 0.35)
-                            * reactive_frame.intensity,
-                        reactive_frame.heat * reactive_frame.intensity,
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-                theme::paint_canvas_ambient_wash_reactive(
-                    ui.painter(),
-                    full_rect,
-                    &palette,
-                    wash_boost,
-                    wash_heat,
-                );
 
                 let (view_opacity, view_offset_y, transition_active) =
                     if let Some(started) = self.view_transition_started {

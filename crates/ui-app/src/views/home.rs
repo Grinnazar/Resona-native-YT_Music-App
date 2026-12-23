@@ -42,14 +42,13 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                         {
                             actions.push(UiAction::RefreshDiscover);
                         }
-                    } else if icons::icon_button(
+                    } else if icons::keycap_icon_button(
                         ui,
+                        &palette,
                         Icon::Refresh,
                         32.0,
-                        16.0,
-                        theme::TEXT_SECONDARY,
-                        palette.primary_hover,
-                        None,
+                        15.5,
+                        false,
                         "Refresh feed",
                     )
                     .clicked()
@@ -196,14 +195,13 @@ fn render_discover_mode_switch(
 
         if ui.is_rect_visible(seg_rect) {
             let hover_t = anim::hover_t(ui.ctx(), resp.id.with("dm_h"), resp.hovered());
-            let active_t = anim::active_t(ui.ctx(), resp.id.with("dm_a"), active);
 
-            if active_t > 0.01 {
-                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
-                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
+            if active {
+                let top = palette.bg_hover;
+                let bot = palette.bg_surface;
                 let border = theme::with_alpha(
                     theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, 0.55),
-                    (active_t * 215.0).round() as u8,
+                    215,
                 );
                 theme::paint_rounded_gradient_rect(
                     ui.painter(),
@@ -214,24 +212,12 @@ fn render_discover_mode_switch(
                     bot,
                     Stroke::new(1.0_f32, border),
                 );
-                theme::paint_top_specular_line(
-                    ui.painter(),
-                    seg_rect,
-                    7.0,
-                    (active_t * 64.0).round() as u8,
-                );
+                theme::paint_top_specular_line(ui.painter(), seg_rect, 7.0, 64);
                 // Glowing active indicator dot
                 let dot_pos = pos2(seg_rect.min.x + 14.0, seg_rect.center().y);
-                ui.painter().circle_filled(
-                    dot_pos,
-                    4.5,
-                    palette.primary_alpha((active_t * 95.0).round() as u8),
-                );
-                ui.painter().circle_filled(
-                    dot_pos,
-                    2.6,
-                    theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-                );
+                ui.painter()
+                    .circle_filled(dot_pos, 4.5, palette.primary_alpha(95));
+                ui.painter().circle_filled(dot_pos, 2.6, palette.primary);
             } else if hover_t > 0.01 {
                 ui.painter().rect_filled(
                     seg_rect,
@@ -240,8 +226,12 @@ fn render_discover_mode_switch(
                 );
             }
 
-            let fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, active_t.max(hover_t));
-            let text_x = if active_t > 0.2 {
+            let fg = if active {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t)
+            };
+            let text_x = if active {
                 seg_rect.center().x + 5.0
             } else {
                 seg_rect.center().x

@@ -538,6 +538,15 @@ pub const UI_SCALE_DEFAULT: f32 = 1.0;
 /// Discrete UI scale presets offered in Settings and keyboard zoom steps.
 pub const UI_SCALE_PRESETS: &[f32] = &[0.90, 1.00, 1.15, 1.25, 1.40, 1.50];
 
+/// Default maximum tracks loaded by "Fetch All" in Liked Songs.
+pub const LIKED_FETCH_LIMIT_DEFAULT: usize = 2000;
+/// Preset limits offered in Advanced Settings for "Fetch All" Liked Songs.
+pub const LIKED_FETCH_LIMIT_PRESETS: &[usize] = &[500, 1000, 2000, 5000];
+
+pub const fn default_liked_fetch_limit() -> usize {
+    LIKED_FETCH_LIMIT_DEFAULT
+}
+
 pub const fn default_ui_scale() -> f32 {
     UI_SCALE_DEFAULT
 }
@@ -699,6 +708,8 @@ pub struct AppSettings {
     pub audio_quality: ytm_core::AudioQuality,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_liked_fetch_limit")]
+    pub liked_fetch_limit: usize,
 }
 
 impl Default for AppSettings {
@@ -720,6 +731,7 @@ impl Default for AppSettings {
             saved_muted: false,
             audio_quality: ytm_core::AudioQuality::Auto,
             sidebar_collapsed: false,
+            liked_fetch_limit: LIKED_FETCH_LIMIT_DEFAULT,
         }
     }
 }
@@ -1511,6 +1523,7 @@ pub fn recessed_well_frame<R>(
 }
 
 /// Paints a subtle 2px etched hardware divider (1px dark groove + 1px faint highlight below).
+#[allow(dead_code)]
 pub fn paint_etched_divider(painter: &Painter, x0: f32, x1: f32, y: f32, palette: &AlbumPalette) {
     if x1 <= x0 + 1.0 {
         return;
@@ -1977,41 +1990,54 @@ pub fn paint_machined_keycap(
     paint_top_specular_line(painter, key_rect, radius, spec);
 }
 
-/// Paints a vertical machined metallic fader cap with soft glow halo.
+/// Paints a smooth, hardware-anti-aliased metallic fader cap with a soft hover halo.
 pub fn paint_fader_cap(
     painter: &Painter,
     center: Pos2,
     height: f32,
-    palette: &AlbumPalette,
+    _palette: &AlbumPalette,
     glow_color: Color32,
     hover_t: f32,
 ) {
-    let w = 6.5 + hover_t * 1.2;
-    let h = height + hover_t * 2.0;
+    let w = 7.0 + hover_t * 1.2;
+    let h = height + hover_t * 1.8;
     let cap_rect = Rect::from_center_size(center, Vec2::new(w, h));
-    let r = (w * 0.45).clamp(2.0, 4.0);
+    let cr = CornerRadius::same((w * 0.5).round().clamp(3.0, 5.0) as u8);
 
-    // Volumetric glow halo behind cap
-    painter.circle_filled(
-        center,
-        h * 0.55 + hover_t * 3.0,
-        with_alpha(glow_color, (72.0 + hover_t * 58.0).round() as u8),
-    );
-    // Grounded drop shadow
+    // Soft feathered accent halo only when hovered/dragged (avoids muddy dark disc at rest)
+    if hover_t > 0.02 {
+        painter.circle_filled(
+            center,
+            h * 0.62 + hover_t * 2.0,
+            with_alpha(glow_color, (hover_t * 34.0).round() as u8),
+        );
+        painter.circle_filled(
+            center,
+            h * 0.44 + hover_t * 1.0,
+            with_alpha(glow_color, (hover_t * 46.0).round() as u8),
+        );
+    }
+
+    // Subtle soft drop shadow (native feathered rect_filled — no jagged dark pixels)
     painter.rect_filled(
-        cap_rect.translate(Vec2::new(0.0, 1.5)).expand(0.6),
-        CornerRadius::same(r.round() as u8),
-        Color32::from_black_alpha(175),
+        cap_rect.translate(Vec2::new(0.0, 1.0)).expand(0.5),
+        cr,
+        Color32::from_black_alpha(52),
     );
-    // Brushed metallic vertical gradient cap
-    paint_rounded_gradient_rect(
-        painter,
-        cap_rect,
-        r,
-        ACTION_BRIGHT,
-        ACTION_BRIGHT,
-        TEXT_SECONDARY,
-        Stroke::new(1.0_f32, palette.border_strong),
+
+    // Smooth hardware-anti-aliased brushed-silver pill body (no custom un-feathered Mesh or dark stroke)
+    let body_col = blend_rgb(Color32::from_rgb(0xDC, 0xE1, 0xEC), ACTION_BRIGHT, 0.35 + hover_t * 0.55);
+    painter.rect_filled(cap_rect, cr, body_col);
+
+    // Crisp subtle top specular highlight inside the cap
+    let hi_rect = Rect::from_min_max(
+        pos2(cap_rect.min.x + 1.2, cap_rect.min.y + 1.0),
+        pos2(cap_rect.max.x - 1.2, cap_rect.center().y),
+    );
+    painter.rect_filled(
+        hi_rect,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(255, 255, 255, (75.0 + hover_t * 50.0).round() as u8),
     );
 }
 
@@ -2730,6 +2756,7 @@ mod tests {
             saved_muted: true,
             audio_quality: ytm_core::AudioQuality::Normal,
             sidebar_collapsed: true,
+            liked_fetch_limit: 1000,
         };
         save_settings_to_path(&tmp, &saved).expect("save settings");
         let loaded = load_settings_from_path(&tmp);

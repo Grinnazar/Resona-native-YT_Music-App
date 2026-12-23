@@ -24,7 +24,7 @@ use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::theme::{self, AlbumPalette};
 
-/// Browser-style clean Back (`<`) & Forward (`>`) history buttons (without dark background boxes),
+/// Hardware 3D machined Back (`<`) & Forward (`>`) history keycaps matching Stitch,
 /// preceded by a Show Menu keycap whenever the left sidebar is collapsed.
 pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
@@ -35,10 +35,10 @@ pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut V
                 ui,
                 &palette,
                 Icon::PanelOpen,
-                30.0,
+                32.0,
                 15.0,
                 false,
-                "Show menu (Ctrl+B)",
+                "Show menu (Tab)",
             )
             .clicked()
             {
@@ -49,18 +49,13 @@ pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut V
 
         let can_back = app.can_go_back();
         ui.add_enabled_ui(can_back, |ui| {
-            if icons::icon_button(
+            if icons::keycap_icon_button(
                 ui,
+                &palette,
                 Icon::Back,
-                30.0,
+                32.0,
                 15.0,
-                if can_back {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_MUTED
-                },
-                palette.primary_hover,
-                None,
+                false,
                 "Back (Alt+Left)",
             )
             .clicked()
@@ -71,18 +66,13 @@ pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut V
 
         let can_fwd = app.can_go_forward();
         ui.add_enabled_ui(can_fwd, |ui| {
-            if icons::icon_button(
+            if icons::keycap_icon_button(
                 ui,
+                &palette,
                 Icon::Forward,
-                30.0,
+                32.0,
                 15.0,
-                if can_fwd {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_MUTED
-                },
-                palette.primary_hover,
-                None,
+                false,
                 "Forward (Alt+Right)",
             )
             .clicked()

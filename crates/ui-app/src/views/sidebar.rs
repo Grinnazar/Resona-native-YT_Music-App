@@ -5,49 +5,80 @@ use egui::{
 };
 
 use crate::anim;
-use crate::app::{NavTab, UiAction, UpdateUiStatus, YtMusicApp};
+use crate::app::{DiscoverMode, NavTab, UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::theme::{self, AlbumPalette, ThemeStyle};
 use crate::updater;
 
 /// Floating 3D 224px left navigation rail tinted subtly by the active album art palette,
-/// with a top-right Hide Menu toggle to collapse for more workspace.
-pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+/// with a top-right Hide Menu toggle and smooth slide/fade collapse animation (`open_t` in `0.0..=1.0`).
+pub fn render(
+    app: &mut YtMusicApp,
+    ctx: &egui::Context,
+    open_t: f32,
+    actions: &mut Vec<UiAction>,
+) {
     let palette = app.palette();
+    let t = open_t.clamp(0.0, 1.0);
+    let full_w = theme::SIDEBAR_WIDTH + 14.0;
+    let cur_w = (full_w * t).max(1.0);
 
     egui::SidePanel::left("sidebar_rail")
-        .exact_width(theme::SIDEBAR_WIDTH + 14.0)
+        .exact_width(cur_w)
         .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(palette.bg_canvas)
-                .inner_margin(Margin {
-                    left: 10,
-                    right: 4,
-                    top: 10,
-                    bottom: 4,
-                }),
-        )
+        .show_separator_line(false)
+        .frame(Frame::new().fill(Color32::TRANSPARENT))
         .show(ctx, |ui| {
-            let panel_rect = ui.available_rect_before_wrap();
+            let clip_rect = ui.max_rect();
+            ui.set_clip_rect(clip_rect);
+            ui.multiply_opacity(t);
+
+            // Keep full layout width while sliding left during collapse so items never squish/wrap.
+            let slide_x = -(full_w - cur_w);
+            let outer_rect = Rect::from_min_size(
+                pos2(clip_rect.min.x + slide_x, clip_rect.min.y),
+                vec2(full_w, clip_rect.height()),
+            );
+            let panel_rect = Rect::from_min_max(
+                pos2(outer_rect.min.x + 10.0, outer_rect.min.y + 10.0),
+                pos2(outer_rect.max.x - 4.0, outer_rect.max.y - 4.0),
+            );
             theme::paint_floating_panel(ui.painter(), panel_rect, 16.0, &palette);
 
-            Frame::new()
-                .fill(Color32::TRANSPARENT)
-                .inner_margin(Margin::symmetric(12, 12))
-                .show(ui, |ui| {
-                    ui.set_min_size(vec2(
-                        (panel_rect.width() - 24.0).max(160.0),
-                        (panel_rect.height() - 24.0).max(200.0),
-                    ));
-                    // Brand header with embedded Resona app icon + Hide Menu keycap toggle
+            let inner_rect = panel_rect.shrink2(vec2(12.0, 12.0));
+            let mut panel_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner_rect)
+                    .layout(Layout::top_down(Align::LEFT)),
+            );
+            panel_ui.set_clip_rect(clip_rect);
+            let ui = &mut panel_ui;
+            ui.set_min_size(vec2(
+                inner_rect.width().max(160.0),
+                inner_rect.height().max(200.0),
+            ));
+                    // Clickable brand header (Resona logo + title -> Discover Home) + Hide Menu keycap
                     ui.horizontal(|ui| {
-                        let (logo_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                        let brand_w = (ui.available_width() - 36.0).max(110.0);
+                        let (brand_rect, brand_resp) =
+                            ui.allocate_exact_size(vec2(brand_w, 32.0), Sense::click());
+                        let brand_resp = brand_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Go to Discover → Home");
+                        let brand_hover_t = anim::hover_t(
+                            ui.ctx(),
+                            brand_resp.id.with("brand_logo_h"),
+                            brand_resp.hovered(),
+                        );
+
+                        let logo_rect = Rect::from_min_size(
+                            pos2(brand_rect.min.x, brand_rect.center().y - 14.0),
+                            Vec2::splat(28.0),
+                        );
                         ui.painter().rect_filled(
-                            logo_rect.expand(1.5),
+                            logo_rect.expand(1.5 + brand_hover_t * 1.0),
                             CornerRadius::same(9),
-                            palette.primary_alpha(44),
+                            palette.primary_alpha((38.0 + brand_hover_t * 42.0).round() as u8),
                         );
                         if let Some(tex) = &app.brand_icon_texture {
                             Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
@@ -71,22 +102,30 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                             );
                         }
 
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(
-                                RichText::new("Resona")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.label(
-                                RichText::new("STUDIO")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        });
+                        let text_x = logo_rect.max.x + 8.0;
+                        ui.painter().text(
+                            pos2(text_x, brand_rect.center().y - 5.5),
+                            Align2::LEFT_CENTER,
+                            "Resona",
+                            egui::FontId::proportional(15.0),
+                            theme::lerp_rgba(theme::TEXT_PRIMARY, Color32::WHITE, brand_hover_t),
+                        );
+                        ui.painter().text(
+                            pos2(text_x, brand_rect.center().y + 8.5),
+                            Align2::LEFT_CENTER,
+                            "STUDIO",
+                            egui::FontId::proportional(9.5),
+                            theme::lerp_rgba(
+                                theme::TEXT_MUTED,
+                                theme::TEXT_SECONDARY,
+                                brand_hover_t,
+                            ),
+                        );
+
+                        if brand_resp.clicked() {
+                            actions.push(UiAction::Navigate(NavTab::Discover));
+                            actions.push(UiAction::SwitchDiscover(DiscoverMode::Home));
+                        }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icons::keycap_icon_button(
@@ -96,7 +135,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                                 28.0,
                                 14.5,
                                 false,
-                                "Hide menu (Ctrl+B)",
+                                "Hide menu (Tab)",
                             )
                             .clicked()
                             {
@@ -120,13 +159,13 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 ),
             );
             let card_h_id = ui.id().with(footer_key);
-            let default_bottom_h = if app.account.is_some() { 112.0 } else { 126.0 }
+            let default_bottom_h = if app.account.is_some() { 82.0 } else { 96.0 }
                 + if show_install_btn { 30.0 } else { 0.0 };
             let prev_bottom_h = ui
                 .ctx()
                 .data_mut(|d| d.get_temp::<f32>(card_h_id))
                 .unwrap_or(default_bottom_h);
-            let nav_max_h = (ui.available_height() - prev_bottom_h - 6.0).max(84.0);
+            let nav_max_h = (ui.available_height() - prev_bottom_h - 18.0).max(84.0);
             // Tighten nav row rhythm gracefully on compact/high-zoom viewports (e.g. 150% scale)
             // so all 7 nav destinations (including Settings) stay visible without clipping.
             let compact_nav = nav_max_h < 296.0;
@@ -279,7 +318,6 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             if (actual_h - prev_bottom_h).abs() > 0.5 {
                 ui.ctx().request_repaint();
             }
-                });
         });
 }
 
@@ -539,69 +577,9 @@ fn render_sidebar_footer(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
-    // 1. Compact Style swatch selector button
     let w = ui.available_width();
-    let (style_rect, style_resp) = ui.allocate_exact_size(vec2(w, 27.0), Sense::click());
-    app.style_button_rect = Some(style_rect);
-    let style_resp = style_resp
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Change color style or follow album art");
 
-    if ui.is_rect_visible(style_rect) {
-        let active = app.show_style_picker;
-        let hovered = style_resp.hovered();
-        let active_t = anim::active_t(ui.ctx(), style_resp.id.with("st_a"), active);
-        let hover_t = anim::hover_t(ui.ctx(), style_resp.id.with("st_h"), hovered);
-        let base_bg = theme::blend_rgb(palette.bg_surface, palette.bg_hover, hover_t);
-        let bg = theme::blend_rgb(base_bg, palette.primary_soft, active_t);
-        let base_border = theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
-        let border = theme::blend_rgb(base_border, palette.primary, active_t);
-        ui.painter().rect(
-            style_rect,
-            CornerRadius::same(8),
-            bg,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-
-        let swatch_center = pos2(style_rect.min.x + 16.0, style_rect.center().y);
-        paint_theme_swatch(ui.painter(), swatch_center, 6.5, app.theme_style, palette);
-
-        ui.painter().text(
-            pos2(style_rect.min.x + 30.0, style_rect.center().y),
-            Align2::LEFT_CENTER,
-            "Style",
-            egui::FontId::proportional(11.2),
-            theme::TEXT_MUTED,
-        );
-        ui.painter().text(
-            pos2(style_rect.max.x - 24.0, style_rect.center().y),
-            Align2::RIGHT_CENTER,
-            app.theme_style.short_label(),
-            egui::FontId::proportional(11.5),
-            theme::TEXT_PRIMARY,
-        );
-
-        let chev_rect = Rect::from_center_size(
-            pos2(style_rect.max.x - 13.0, style_rect.center().y),
-            Vec2::splat(11.0),
-        );
-        icons::paint_icon(
-            ui.painter(),
-            chev_rect,
-            if app.show_style_picker {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronUp
-            },
-            theme::TEXT_MUTED,
-        );
-    }
-    if style_resp.clicked() {
-        actions.push(UiAction::ToggleStylePicker);
-    }
-
-    // 2. Version + In-App Updater strip
+    // Version + In-App Updater strip (Theme Style lives exclusively in Settings)
     match app.update_status.clone() {
         UpdateUiStatus::Available(release) => {
             let label = format!("Update v{}", release.version);
@@ -873,7 +851,7 @@ fn nav_item(
                 pos2(rect.max.x - 8.0, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 hint,
-                egui::FontId::proportional(10.0),
+                egui::FontId::monospace(10.5),
                 theme::TEXT_MUTED,
             );
         }
@@ -890,13 +868,36 @@ fn render_account_card(
     palette: &AlbumPalette,
     actions: &mut Vec<UiAction>,
 ) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(9))
+    let w = ui.available_width();
+    let card_h_id = ui.id().with(("sidebar_account_card_h", app.account.is_some()));
+    let prev_h = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<f32>(card_h_id))
+        .unwrap_or(if app.account.is_some() { 44.0 } else { 64.0 });
+    let origin = ui.cursor().min;
+    let bg_rect = Rect::from_min_size(origin, vec2(w, prev_h));
+    ui.painter().rect_filled(
+        bg_rect.translate(vec2(0.0, 2.5)),
+        CornerRadius::same(11),
+        Color32::from_black_alpha(105),
+    );
+    theme::paint_rounded_gradient_rect(
+        ui.painter(),
+        bg_rect,
+        11.0,
+        palette.bg_hover,
+        palette.bg_hover,
+        palette.bg_surface,
+        Stroke::new(1.0_f32, palette.border_strong),
+    );
+    theme::paint_top_specular_line(ui.painter(), bg_rect, 11.0, 46);
+
+    let resp = Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(11))
         .inner_margin(Margin::symmetric(8, 7))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((w - 16.0).max(80.0));
             if let Some(account) = app.account.clone() {
                 ui.horizontal(|ui| {
                     let (avatar_rect, _) =
@@ -1002,4 +1003,9 @@ fn render_account_card(
                 });
             }
         });
+    let actual_h = resp.response.rect.height();
+    ui.ctx().data_mut(|d| d.insert_temp(card_h_id, actual_h));
+    if (actual_h - prev_h).abs() > 0.5 {
+        ui.ctx().request_repaint();
+    }
 }

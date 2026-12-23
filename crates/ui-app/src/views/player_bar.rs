@@ -11,17 +11,17 @@ use crate::theme::{self, AlbumPalette};
 use crate::views;
 
 /// Floating 3D Obsidian Studio bottom player dock with recessed glowing scrub fader,
-/// clickable track artists, clean borderless Like/Dislike, machined squircle keycaps,
-/// rotary Play/Pause dial, and recessed glowing volume fader.
+/// clickable track artists, machined squircle keycaps, rotary Play/Pause dial, and recessed volume fader.
 pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
 
     egui::TopBottomPanel::bottom("bottom_player_bar")
         .exact_height(theme::PLAYER_BAR_HEIGHT + 16.0)
         .resizable(false)
+        .show_separator_line(false)
         .frame(
             Frame::new()
-                .fill(palette.bg_canvas)
+                .fill(Color32::TRANSPARENT)
                 .inner_margin(Margin {
                     left: 10,
                     right: 10,
@@ -45,7 +45,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 Color32::TRANSPARENT,
             );
 
-            // 1. Unclipped top-edge genre-adaptive interactive scrub bar
+            // 1. Top-edge recessed glowing interactive scrub bar
             render_scrub_bar(app, ui, &palette, actions);
 
             // 2. Three-column player controls row (never overflows at 125% / 150% zoom)
@@ -166,7 +166,7 @@ fn render_scrub_bar(
             painter.rect_filled(
                 fill_rect.expand(1.5),
                 cr,
-                palette.primary_alpha((52.0 + hover_t * 44.0).round() as u8),
+                palette.primary_alpha((44.0 + hover_t * 42.0).round() as u8),
             );
             painter.rect_filled(
                 fill_rect,
@@ -175,7 +175,7 @@ fn render_scrub_bar(
             );
         }
 
-        // Machined vertical metallic fader cap + hover timestamp pill on Foreground layer
+        // Smooth metallic fader cap + hover timestamp pill on Foreground layer
         if dur_ms > 0 && !app.show_artwork_overlay {
             let overlay = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
@@ -390,26 +390,20 @@ fn render_left_track_cluster(
             },
         );
 
-        // Instant Like (with crisp one-shot pulse on toggle to Liked) / Dislike controls
+        // Machined 3D Like / Dislike keycaps matching Stitch
         let liked = track.like_status == LikeStatus::Liked;
-        if icons::like_icon_button(
+        if icons::keycap_icon_button(
             ui,
+            palette,
             if liked {
                 Icon::ThumbsUpFilled
             } else {
                 Icon::ThumbsUp
             },
             28.0,
-            15.0,
-            if liked {
-                palette.primary
-            } else {
-                theme::TEXT_SECONDARY
-            },
-            palette.primary_hover,
-            None,
+            14.5,
+            liked,
             if liked { "Remove Like" } else { "Like song" },
-            &track.video_id,
         )
         .clicked()
         {
@@ -420,22 +414,17 @@ fn render_left_track_cluster(
         }
 
         let disliked = track.like_status == LikeStatus::Disliked;
-        if icons::icon_button(
+        if icons::keycap_icon_button(
             ui,
+            palette,
             if disliked {
                 Icon::ThumbsDownFilled
             } else {
                 Icon::ThumbsDown
             },
             28.0,
-            15.0,
-            if disliked {
-                palette.primary
-            } else {
-                theme::TEXT_SECONDARY
-            },
-            theme::TEXT_PRIMARY,
-            None,
+            14.5,
+            disliked,
             if disliked {
                 "Remove Dislike"
             } else {
@@ -656,8 +645,8 @@ fn render_right_tools(
 }
 
 fn render_volume_slider(ui: &mut Ui, palette: &AlbumPalette, value: f32) -> Option<f32> {
-    // Leaves room for Mute (28) + Output (30) + Queue (32) + Karaoke (32) + 4×7px spacing = 150px.
-    let slider_w = (ui.available_width() - 150.0).clamp(54.0, 96.0);
+    // Leaves room for Mute (32) + Output (32) + Queue (32) + Karaoke (32) + 4×7px spacing = 156px.
+    let slider_w = (ui.available_width() - 160.0).clamp(54.0, 96.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(slider_w, 24.0), Sense::click_and_drag());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 

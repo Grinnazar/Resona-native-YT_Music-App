@@ -118,91 +118,98 @@ pub fn render_full(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction
         });
 }
 
-/// Toggleable right-hand Karaoke side panel (~356px) that overlays alongside any library page.
-pub fn render_side_panel(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+/// Toggleable floating 3D Karaoke side panel (~356px) with smooth slide/fade animation.
+pub fn render_side_panel(
+    app: &mut YtMusicApp,
+    ctx: &egui::Context,
+    open_t: f32,
+    actions: &mut Vec<UiAction>,
+) {
     let palette = app.palette();
-    let panel_w = (ctx.content_rect().width() * 0.36).clamp(260.0, 356.0);
+    let t = open_t.clamp(0.0, 1.0);
+    let screen = ctx.content_rect();
+    let panel_w = (screen.width() * 0.36).clamp(260.0, 356.0);
+    let dock_h = theme::PLAYER_BAR_HEIGHT + 16.0;
+    let panel_h = (screen.height() - dock_h - 14.0).max(200.0);
+    let slide_x = (1.0 - t) * (panel_w + 16.0);
+    let panel_pos = pos2(screen.max.x - panel_w - 10.0 + slide_x, screen.min.y + 10.0);
 
-    egui::SidePanel::right("karaoke_side_panel")
-        .exact_width(panel_w)
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(palette.bg_sidebar)
-                .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-                .inner_margin(Margin::symmetric(16, 16)),
-        )
+    egui::Area::new(egui::Id::new("karaoke_side_panel"))
+        .fixed_pos(panel_pos)
+        .order(egui::Order::Foreground)
+        .constrain(false)
+        .fade_in(false)
+        .interactable(t > 0.1)
         .show(ctx, |ui| {
-            // Subtle vertical brushed-obsidian drawer chrome + left-edge bevel + top album wash
-            let rect = ui.max_rect();
-            let top = theme::blend_rgb(palette.bg_sidebar, Color32::WHITE, 0.028);
-            let bot = theme::blend_rgb(palette.bg_sidebar, Color32::BLACK, 0.22);
-            theme::paint_vertical_gradient(ui.painter(), rect, top, bot);
-            theme::paint_vertical_gradient(
-                ui.painter(),
-                Rect::from_min_size(rect.min, vec2(rect.width(), 120.0)),
-                palette.primary_alpha(26),
-                Color32::TRANSPARENT,
+            let panel_rect = Rect::from_min_size(panel_pos, vec2(panel_w, panel_h));
+            // Clip above the bottom player dock so the drawer's drop shadow never overlaps the music progress bar.
+            let drawer_clip = Rect::from_min_max(
+                screen.min,
+                pos2(screen.max.x, screen.max.y - dock_h + 2.0),
             );
-            ui.painter().line_segment(
-                [
-                    pos2(rect.min.x + 1.5, rect.min.y),
-                    pos2(rect.min.x + 1.5, rect.max.y),
-                ],
-                Stroke::new(1.0_f32, Color32::from_white_alpha(12)),
+            ui.set_clip_rect(drawer_clip);
+            ui.multiply_opacity(t);
+            theme::paint_floating_panel(ui.painter(), panel_rect, 16.0, &palette);
+
+            let inner_rect = panel_rect.shrink2(vec2(14.0, 14.0));
+            let mut panel_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner_rect)
+                    .layout(Layout::top_down(Align::LEFT)),
             );
+            panel_ui.set_clip_rect(panel_rect.intersect(screen));
+            let ui = &mut panel_ui;
+            ui.set_min_size(vec2(
+                inner_rect.width().max(180.0),
+                inner_rect.height().max(180.0),
+            ));
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Karaoke")
-                        .size(16.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icons::icon_button(
-                        ui,
-                        Icon::Close,
-                        28.0,
-                        13.0,
-                        theme::TEXT_SECONDARY,
-                        theme::TEXT_PRIMARY,
-                        None,
-                        "Close Karaoke panel",
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::ToggleKaraokePanel);
-                    }
-                    if icons::icon_button(
-                        ui,
-                        Icon::Expand,
-                        28.0,
-                        14.0,
-                        theme::TEXT_SECONDARY,
-                        palette.primary_hover,
-                        None,
-                        "Open Full-Stage Karaoke",
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::OpenFullKaraoke);
-                    }
-                });
-            });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Karaoke")
+                                .size(16.5)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icons::keycap_icon_button(
+                                ui,
+                                &palette,
+                                Icon::Close,
+                                28.0,
+                                13.0,
+                                false,
+                                "Close Karaoke panel",
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::ToggleKaraokePanel);
+                            }
+                            if icons::keycap_icon_button(
+                                ui,
+                                &palette,
+                                Icon::Expand,
+                                28.0,
+                                13.5,
+                                false,
+                                "Open Full-Stage Karaoke",
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::OpenFullKaraoke);
+                            }
+                        });
+                    });
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                render_source_badge(ui, &palette, &app.lyrics_state.lyrics);
-            });
-            ui.add_space(8.0);
-            render_offset_controls(ui, &palette, app.lyrics_state.offset_ms, actions);
-            ui.add_space(10.0);
-            let (div_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
-            theme::paint_etched_divider(ui.painter(), div_r.min.x, div_r.max.x, div_r.min.y, &palette);
-            ui.add_space(8.0);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        render_source_badge(ui, &palette, &app.lyrics_state.lyrics);
+                    });
+                    ui.add_space(8.0);
+                    render_offset_controls(ui, &palette, app.lyrics_state.offset_ms, actions);
+                    ui.add_space(10.0);
 
-            render_lyrics_stage(app, ui, &palette, true, actions);
+                    render_lyrics_stage(app, ui, &palette, true, actions);
         });
 }
 

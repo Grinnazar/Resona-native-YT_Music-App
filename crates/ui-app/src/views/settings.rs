@@ -28,7 +28,7 @@ pub const KEYBOARD_SHORTCUTS: &[(&str, &str)] = &[
     ("Toggle Up Next Queue", "Q"),
     ("Navigate Back / Forward", "Alt+Left / Right"),
     ("Open Settings", "Ctrl+,"),
-    ("Hide / Show sidebar", "Ctrl+B"),
+    ("Hide / Show sidebar", "Tab"),
     ("Zoom UI in / out / reset", "Ctrl++ / Ctrl+- / Ctrl+0"),
     ("Quit Resona", "Ctrl+Q"),
 ];
@@ -94,6 +94,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             render_window_system_card(app, ui, &palette, actions);
                             render_playback_audio_card(app, ui, &palette, actions);
                             render_account_storage_card(app, ui, &palette, actions);
+                            render_advanced_card(app, ui, &palette, actions);
                             render_shortcuts_card(ui, &palette);
                             render_about_card(app, ui, &palette, actions);
 
@@ -102,6 +103,198 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                     });
                 });
         });
+}
+
+// ============================================================================
+// Card 4b: Advanced Settings (Collapsed by Default)
+// ============================================================================
+
+fn render_advanced_card(
+    app: &mut YtMusicApp,
+    ui: &mut Ui,
+    palette: &AlbumPalette,
+    actions: &mut Vec<UiAction>,
+) {
+    let expanded = app.settings_show_advanced;
+    let w = ui.available_width();
+    let card_h_id = ui.id().with(("advanced_card_h", expanded));
+    let prev_h = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<f32>(card_h_id))
+        .unwrap_or(if expanded { 220.0 } else { 62.0 });
+    let origin = ui.cursor().min;
+    let bg_rect = Rect::from_min_size(origin, vec2(w, prev_h));
+    theme::paint_3d_card_surface(
+        ui.painter(),
+        bg_rect,
+        14.0,
+        palette.bg_hover,
+        palette.bg_surface,
+        palette.border_strong,
+        1.0,
+        0.0,
+        56,
+    );
+
+    let resp = Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::symmetric(20, 16))
+        .show(ui, |ui| {
+            ui.set_width((w - 40.0).max(200.0));
+
+            // Clickable header row to expand / collapse
+            let header_w = ui.available_width();
+            let (hdr_rect, hdr_resp) =
+                ui.allocate_exact_size(vec2(header_w, 30.0), Sense::click());
+            let hdr_resp = hdr_resp.on_hover_cursor(CursorIcon::PointingHand);
+            if hdr_resp.clicked() {
+                app.settings_show_advanced = !app.settings_show_advanced;
+            }
+
+            if ui.is_rect_visible(hdr_rect) {
+                ui.painter().text(
+                    pos2(hdr_rect.min.x, hdr_rect.center().y - 6.0),
+                    Align2::LEFT_CENTER,
+                    "Advanced Settings",
+                    FontId::proportional(15.0),
+                    theme::TEXT_PRIMARY,
+                );
+                ui.painter().text(
+                    pos2(hdr_rect.min.x, hdr_rect.center().y + 10.0),
+                    Align2::LEFT_CENTER,
+                    if expanded {
+                        "Click to hide advanced limits & power-user options"
+                    } else {
+                        "Liked Songs fetch limit, autoplay & power-user options (click to expand)"
+                    },
+                    FontId::proportional(11.8),
+                    theme::TEXT_MUTED,
+                );
+                let chev_rect = Rect::from_center_size(
+                    pos2(hdr_rect.max.x - 10.0, hdr_rect.center().y),
+                    Vec2::splat(14.0),
+                );
+                icons::paint_icon(
+                    ui.painter(),
+                    chev_rect,
+                    if expanded {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    theme::TEXT_SECONDARY,
+                );
+            }
+
+            if expanded {
+                row_divider(ui, palette);
+
+                // Liked Songs "Fetch All" limit (default 2,000)
+                let cur_limit = app.settings.liked_fetch_limit;
+                setting_row(
+                    ui,
+                    "Liked Songs fetch limit",
+                    "Maximum tracks loaded when clicking Fetch All in Liked Songs (default 2,000)",
+                    236.0,
+                    |ui| {
+                        let seg_w = 54.0;
+                        let seg_h = 26.0;
+                        let pad = 3.0;
+                        let gap = 3.0;
+                        let total_w = pad * 2.0
+                            + seg_w * theme::LIKED_FETCH_LIMIT_PRESETS.len() as f32
+                            + gap * (theme::LIKED_FETCH_LIMIT_PRESETS.len().saturating_sub(1)) as f32;
+                        let (rail, _) =
+                            ui.allocate_exact_size(vec2(total_w, seg_h + pad * 2.0), Sense::hover());
+                        theme::paint_studio_well(ui.painter(), rail, 9.0, palette);
+
+                        for (idx, &preset) in theme::LIKED_FETCH_LIMIT_PRESETS.iter().enumerate() {
+                            let x = rail.min.x + pad + idx as f32 * (seg_w + gap);
+                            let seg_rect =
+                                Rect::from_min_size(pos2(x, rail.min.y + pad), vec2(seg_w, seg_h));
+                            let r = ui
+                                .interact(
+                                    seg_rect,
+                                    ui.id().with(("liked_lim_seg", preset)),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            let selected = cur_limit == preset;
+                            let active_t =
+                                anim::active_t(ui.ctx(), r.id.with("ll_a"), selected);
+                            let hover_t =
+                                anim::hover_t(ui.ctx(), r.id.with("ll_h"), r.hovered());
+
+                            if active_t > 0.01 {
+                                let border = theme::with_alpha(
+                                    theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, 0.7),
+                                    (active_t * 230.0).round() as u8,
+                                );
+                                theme::paint_rounded_gradient_rect(
+                                    ui.painter(),
+                                    seg_rect,
+                                    7.0,
+                                    palette.bg_hover,
+                                    palette.bg_hover,
+                                    palette.bg_surface,
+                                    Stroke::new(1.0_f32, border),
+                                );
+                            } else if hover_t > 0.01 {
+                                ui.painter().rect_filled(
+                                    seg_rect,
+                                    CornerRadius::same(7),
+                                    theme::with_alpha(palette.bg_hover, (hover_t * 140.0).round() as u8),
+                                );
+                            }
+
+                            let label = if preset >= 1000 {
+                                format!("{}K", preset / 1000)
+                            } else {
+                                format!("{preset}")
+                            };
+                            let fg = theme::lerp_rgba(
+                                theme::TEXT_SECONDARY,
+                                theme::TEXT_PRIMARY,
+                                active_t.max(hover_t),
+                            );
+                            ui.painter().text(
+                                seg_rect.center(),
+                                Align2::CENTER_CENTER,
+                                label,
+                                FontId::monospace(11.5),
+                                fg,
+                            );
+
+                            if r.clicked() && !selected {
+                                actions.push(UiAction::SetLikedFetchLimit(preset));
+                            }
+                        }
+                    },
+                );
+
+                row_divider(ui, palette);
+
+                let auto_updates = app.settings.auto_check_updates;
+                setting_row(
+                    ui,
+                    "Automatic update checks",
+                    "Check GitHub Releases on startup for newer Resona builds",
+                    56.0,
+                    |ui| {
+                        if studio_toggle(ui, palette, "adv_toggle_updates", auto_updates) {
+                            actions.push(UiAction::SetAutoCheckUpdates(!auto_updates));
+                        }
+                    },
+                );
+            }
+        });
+
+    let actual_h = resp.response.rect.height();
+    ui.ctx().data_mut(|d| d.insert_temp(card_h_id, actual_h));
+    if (actual_h - prev_h).abs() > 0.5 {
+        ui.ctx().request_repaint();
+    }
 }
 
 // ============================================================================

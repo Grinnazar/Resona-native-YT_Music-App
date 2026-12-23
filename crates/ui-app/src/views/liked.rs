@@ -149,14 +149,38 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                                                 detail.tracks.clone(),
                                             ));
                                         }
-                                        if icons::icon_button(
+                                        if app.liked_fetching_all {
+                                            ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Fetching ({track_count})…"
+                                                    ))
+                                                    .size(12.2)
+                                                    .color(theme::TEXT_SECONDARY),
+                                                );
+                                            });
+                                        } else if detail.continuation.is_some()
+                                            && track_count < app.settings.liked_fetch_limit
+                                        {
+                                            let tip = format!(
+                                                "Fetch up to {} liked songs (configurable in Settings → Advanced)",
+                                                app.settings.liked_fetch_limit
+                                            );
+                                            if theme::clean_pill_button(ui, &palette, "Fetch All")
+                                                .on_hover_text(tip)
+                                                .clicked()
+                                            {
+                                                actions.push(UiAction::FetchAllLiked);
+                                            }
+                                        }
+                                        if icons::keycap_icon_button(
                                             ui,
+                                            &palette,
                                             Icon::Refresh,
-                                            32.0,
-                                            16.0,
-                                            theme::TEXT_SECONDARY,
-                                            palette.primary_hover,
-                                            None,
+                                            34.0,
+                                            15.5,
+                                            false,
                                             "Refresh Liked Songs",
                                         )
                                         .clicked()

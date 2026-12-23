@@ -41,7 +41,7 @@ const VOLUME_ROW_HEIGHT: f32 = 30.0;
 const DECK_PAD_Y: f32 = 16.0;
 const DECK_GAP_SCRUB_TO_TRANSPORT: f32 = 14.0;
 const DECK_GAP_TRANSPORT_TO_VOLUME: f32 = 12.0;
-const TRANSPORT_BTN_RATE: f32 = 34.0;
+const TRANSPORT_BTN_RATE: f32 = 36.0;
 const TRANSPORT_BTN_SKIP: f32 = 38.0;
 const TRANSPORT_BTN_PLAY: f32 = 46.0;
 const TRANSPORT_BTN_GAP: f32 = 12.0;
@@ -268,18 +268,17 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 Color32::TRANSPARENT,
             );
 
-            // Top-right close button (clean, without dark background box behind it)
-            let close_pos = pos2(screen.max.x - 36.0, screen.min.y + 32.0);
-            let close_rect = Rect::from_center_size(close_pos, Vec2::splat(36.0));
+            // Top-right floating 3D machined close keycap matching Stitch
+            let close_pos = pos2(screen.max.x - 38.0, screen.min.y + 34.0);
+            let close_rect = Rect::from_center_size(close_pos, Vec2::splat(38.0));
             let mut close_ui = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
-            if icons::icon_button(
+            if icons::keycap_icon_button(
                 &mut close_ui,
+                &palette,
                 Icon::Close,
-                36.0,
+                38.0,
                 18.0,
-                theme::TEXT_SECONDARY,
-                theme::TEXT_PRIMARY,
-                None,
+                false,
                 "Close artwork (Esc)",
             )
             .clicked()
@@ -357,29 +356,36 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                     );
                 }
 
-                // Soft grounded shadow
-                ui.painter().rect_filled(
-                    art_rect.translate(vec2(0.0, 12.0)).expand(4.0),
-                    CornerRadius::same(20),
-                    Color32::from_black_alpha(135),
+                // Floating 3D metallic-bezel frame around high-res artwork (Stitch)
+                let bezel_rect = art_rect.expand(4.0);
+                theme::paint_3d_card_surface(
+                    ui.painter(),
+                    bezel_rect,
+                    18.0,
+                    palette.bg_hover,
+                    palette.bg_surface,
+                    palette.border_strong,
+                    1.0,
+                    0.8,
+                    78,
                 );
                 // High-res artwork (cached thumbnail renders immediately while hi-res loads)
                 app.art_cache.paint_hires_artwork(
                     ui,
                     art_rect,
                     track.thumbnail_url.as_deref(),
-                    CornerRadius::same(16),
+                    CornerRadius::same(14),
                     &track.video_id,
                 );
                 let border_a = if reactive.active {
                     (64.0 + boost * 96.0).clamp(40.0, 210.0) as u8
                 } else {
-                    68
+                    48
                 };
                 ui.painter().rect_stroke(
                     art_rect,
-                    CornerRadius::same(16),
-                    Stroke::new(1.2_f32, palette.primary_alpha(border_a)),
+                    CornerRadius::same(14),
+                    Stroke::new(1.0_f32, palette.primary_alpha(border_a)),
                     StrokeKind::Inside,
                 );
 
@@ -507,31 +513,25 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 );
                 deck_ui.add_space(DECK_GAP_SCRUB_TO_TRANSPORT);
 
-                // Transport row: Clean Like · Machined Prev · Rotary Play/Pause · Machined Next · Clean Dislike
+                // Transport row: Machined Like · Prev · Rotary Play/Pause · Next · Dislike
                 deck_ui.allocate_ui_with_layout(
                     vec2(TRANSPORT_ROW_WIDTH, layout.transport_h),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = TRANSPORT_BTN_GAP;
                         let liked = track.like_status == LikeStatus::Liked;
-                        if icons::like_icon_button(
+                        if icons::keycap_icon_button(
                             ui,
+                            &palette,
                             if liked {
                                 Icon::ThumbsUpFilled
                             } else {
                                 Icon::ThumbsUp
                             },
                             TRANSPORT_BTN_RATE,
-                            17.0,
-                            if liked {
-                                palette.primary
-                            } else {
-                                theme::TEXT_SECONDARY
-                            },
-                            palette.primary_hover,
-                            None,
+                            16.5,
+                            liked,
                             if liked { "Remove Like" } else { "Like song" },
-                            &track.video_id,
                         )
                         .clicked()
                         {
@@ -582,22 +582,17 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                         }
 
                         let disliked = track.like_status == LikeStatus::Disliked;
-                        if icons::icon_button(
+                        if icons::keycap_icon_button(
                             ui,
+                            &palette,
                             if disliked {
                                 Icon::ThumbsDownFilled
                             } else {
                                 Icon::ThumbsDown
                             },
                             TRANSPORT_BTN_RATE,
-                            17.0,
-                            if disliked {
-                                palette.primary
-                            } else {
-                                theme::TEXT_SECONDARY
-                            },
-                            theme::TEXT_PRIMARY,
-                            None,
+                            16.5,
+                            disliked,
                             if disliked {
                                 "Remove Dislike"
                             } else {
@@ -720,7 +715,7 @@ fn render_compact_scrub(
                     vec2((fill_w - 2.0).max(1.0), (track_h - 3.0).max(2.0)),
                 );
                 ui.painter()
-                    .rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(62));
+                    .rect_filled(fill_rect.expand(1.2), cr, palette.primary_alpha(52));
                 ui.painter().rect_filled(fill_rect, cr, palette.primary);
             }
             if dur_ms > 0 {
