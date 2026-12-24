@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.1.2
+Version:        1.1.3
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,11 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Thu Dec 24 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.1.3-1
+- Add Metal Stage: a music-reactive volcano concert behind the full-screen artwork for rock & metal tracks
+- Add "Metal stage" toggle in Settings -> Appearance
+- Add --demo-record to render the full-screen artwork view for a WAV file into a video
+
 * Thu Dec 24 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.1.2-1
 - Fix square hover shadow clipping on Explore hero pill buttons (#11)
 - Replace protruding straight top specular lines with rounded frame border highlights (#14)
