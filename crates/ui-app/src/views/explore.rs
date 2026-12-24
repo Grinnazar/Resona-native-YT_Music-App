@@ -295,7 +295,14 @@ fn render_spotlight_card(
             .max_rect(text_rect)
             .layout(Layout::top_down(Align::LEFT)),
     );
-    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    // Leave breathing room on the left/top/bottom inside the card so pill button shadows & hover
+    // glows keep their rounded shape instead of getting clipped into a square box.
+    let text_clip = Rect::from_min_max(
+        pos2((text_rect.min.x - 10.0).max(rect.min.x), (text_rect.min.y - 6.0).max(rect.min.y)),
+        pos2(text_rect.max.x + 4.0, (text_rect.max.y + 14.0).min(rect.max.y)),
+    )
+    .intersect(ui.clip_rect());
+    text_ui.set_clip_rect(text_clip);
 
     if let Some(eyebrow) = label {
         theme::badge(&mut text_ui, &card_pal, eyebrow, true);
@@ -544,7 +551,14 @@ fn render_quick_pick_tile(
                 .max_rect(text_rect)
                 .layout(Layout::top_down(Align::LEFT)),
         );
-        text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+        // Leave breathing room on the left/top/bottom inside the card so pill button shadows & hover
+    // glows keep their rounded shape instead of getting clipped into a square box.
+    let text_clip = Rect::from_min_max(
+        pos2((text_rect.min.x - 10.0).max(rect.min.x), (text_rect.min.y - 6.0).max(rect.min.y)),
+        pos2(text_rect.max.x + 4.0, (text_rect.max.y + 14.0).min(rect.max.y)),
+    )
+    .intersect(ui.clip_rect());
+    text_ui.set_clip_rect(text_clip);
         text_ui.spacing_mut().item_spacing.y = 2.0;
         text_ui.add(
             egui::Label::new(

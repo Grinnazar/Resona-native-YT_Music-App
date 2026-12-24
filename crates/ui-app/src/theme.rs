@@ -1082,7 +1082,10 @@ fn push_soft_shadow_shapes(
             continue;
         }
         let sh_rect = rect.translate(Vec2::new(0.0, dy)).expand(expand);
-        let cr = (radius + expand * 0.65).round().clamp(0.0, 255.0) as u8;
+        let cr = (radius + expand)
+            .min(sh_rect.height() * 0.5)
+            .round()
+            .clamp(0.0, 255.0) as u8;
         out.push(Shape::rect_filled(
             sh_rect,
             CornerRadius::same(cr),
@@ -1107,43 +1110,10 @@ pub fn paint_soft_shadow(
     }
 }
 
-fn build_top_specular_rim_shape(rect: Rect, radius: f32, color: Color32) -> Option<Shape> {
-    if rect.width() <= 8.0 || rect.height() <= 4.0 || color.a() == 0 {
-        return None;
-    }
-    let inset = (radius * 0.62).clamp(3.0, rect.width() * 0.28);
-    let x0 = rect.min.x + inset;
-    let x3 = rect.max.x - inset;
-    if x3 <= x0 + 2.0 {
-        return None;
-    }
-    let fade = ((x3 - x0) * 0.22).min(28.0);
-    let x1 = x0 + fade;
-    let x2 = x3 - fade;
-    let y0 = rect.min.y + 0.75;
-    let y1 = y0 + 1.0;
-    let transparent = with_alpha(color, 0);
-
-    let mut mesh = Mesh::default();
-    let xs = [(x0, transparent), (x1, color), (x2, color), (x3, transparent)];
-    for (x, c) in xs {
-        mesh.vertices.push(Vertex {
-            pos: pos2(x, y0),
-            uv: WHITE_UV,
-            color: c,
-        });
-        mesh.vertices.push(Vertex {
-            pos: pos2(x, y1),
-            uv: WHITE_UV,
-            color: c,
-        });
-    }
-    for seg in 0..3u32 {
-        let i = seg * 2;
-        mesh.indices
-            .extend_from_slice(&[i, i + 2, i + 3, i, i + 3, i + 1]);
-    }
-    Some(Shape::mesh(mesh))
+fn build_top_specular_rim_shape(_rect: Rect, _radius: f32, _color: Color32) -> Option<Shape> {
+    // Removed straight horizontal top specular line because it protruded past rounded corners.
+    // Rounded frame borders now carry the subtle rim highlight cleanly along the full corner radius.
+    None
 }
 
 /// Paints a subtle 1px top-edge specular catchlight that fades gracefully toward the corners,
@@ -1255,6 +1225,11 @@ pub fn paint_floating_card_surface(
     }
 
     // 2. Sculpted floating card body with vertical studio lighting gradient & crisp rim
+    let rim_border = if highlight_alpha > 0 {
+        blend_rgb(border, Color32::WHITE, (highlight_alpha as f32 / 255.0) * 0.28)
+    } else {
+        border
+    };
     build_rounded_gradient_shapes(
         &mut shapes,
         rect,
@@ -1262,7 +1237,7 @@ pub fn paint_floating_card_surface(
         top_fill,
         top_fill,
         bottom_fill,
-        Stroke::new(border_width, border),
+        Stroke::new(border_width, rim_border),
     );
 
     // 3. Subtle inner bottom bevel shadow to reinforce overhead light direction
@@ -1802,6 +1777,7 @@ pub fn paint_hero_card_backdrop(
     let bottom = blend_rgb(palette.bg_sidebar, palette.bg_surface, 0.65);
     let border = blend_rgb(palette.border_strong, palette.primary, 0.28);
 
+    let lit_border = blend_rgb(border, Color32::WHITE, 0.08);
     paint_rounded_gradient_rect(
         painter,
         rect,
@@ -1809,34 +1785,14 @@ pub fn paint_hero_card_backdrop(
         top_left,
         top_right,
         bottom,
-        Stroke::new(1.0_f32, border),
+        Stroke::new(1.0_f32, lit_border),
     );
     paint_top_specular_line(painter, rect, radius, 64);
 }
 
-/// Paints a 1px fading white specular catchlight along the top edge of a 3D panel/card/keycap.
-pub fn paint_top_specular_line(painter: &Painter, rect: Rect, radius: f32, peak_alpha: u8) {
-    let inset = (radius * 0.65).max(3.0);
-    let x0 = rect.min.x + inset;
-    let x1 = rect.max.x - inset;
-    if x1 <= x0 + 2.0 || peak_alpha == 0 {
-        return;
-    }
-    let y = rect.min.y + 1.0;
-    let xm = (x0 + x1) * 0.5;
-    let edge = Color32::from_rgba_unmultiplied(255, 255, 255, peak_alpha / 3);
-    let mid = Color32::from_rgba_unmultiplied(255, 255, 255, peak_alpha);
-    painter.line_segment([pos2(x0, y), pos2(xm, y)], Stroke::new(1.0_f32, mid));
-    painter.line_segment([pos2(xm, y), pos2(x1, y)], Stroke::new(1.0_f32, mid));
-    painter.line_segment(
-        [pos2((x0 - 2.0).max(rect.min.x + 2.0), y), pos2(x0, y)],
-        Stroke::new(1.0_f32, edge),
-    );
-    painter.line_segment(
-        [pos2(x1, y), pos2((x1 + 2.0).min(rect.max.x - 2.0), y)],
-        Stroke::new(1.0_f32, edge),
-    );
-}
+/// Previously painted a straight 1px top specular line; now a no-op because straight lines
+/// protruded past rounded corners. Rounded frame borders carry the subtle highlight instead.
+pub fn paint_top_specular_line(_painter: &Painter, _rect: Rect, _radius: f32, _peak_alpha: u8) {}
 
 /// Paints a floating 3D Obsidian Studio chrome panel (sidebar rail, bottom player dock, glass deck).
 pub fn paint_floating_panel(
@@ -1863,6 +1819,7 @@ pub fn paint_floating_panel(
     // Subtle brushed vertical surface -> chrome gradient
     let top = blend_rgb(palette.bg_surface, palette.bg_hover, 0.32);
     let bottom = palette.bg_sidebar;
+    let lit_border = blend_rgb(palette.border_strong, Color32::WHITE, 0.08);
     paint_rounded_gradient_rect(
         painter,
         rect,
@@ -1870,7 +1827,7 @@ pub fn paint_floating_panel(
         top,
         top,
         bottom,
-        Stroke::new(1.0_f32, palette.border_strong),
+        Stroke::new(1.0_f32, lit_border),
     );
     paint_top_specular_line(painter, rect, radius, 66);
 }
@@ -1907,6 +1864,15 @@ pub fn paint_3d_card_surface(
     // 2px dark underside slab lip
     painter.rect_filled(rect.translate(Vec2::new(0.0, 2.2)), cr, ETCHED_DARK);
 
+    let lit_border = if specular_alpha > 0 {
+        blend_rgb(
+            border_color,
+            Color32::WHITE,
+            (specular_alpha as f32 / 255.0) * 0.30,
+        )
+    } else {
+        border_color
+    };
     paint_rounded_gradient_rect(
         painter,
         rect,
@@ -1914,7 +1880,7 @@ pub fn paint_3d_card_surface(
         top_color,
         top_color,
         bottom_color,
-        Stroke::new(border_w, border_color),
+        Stroke::new(border_w, lit_border),
     );
     paint_top_specular_line(painter, rect, radius, specular_alpha);
 }
@@ -2351,7 +2317,7 @@ pub fn accent_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> R
         let alpha_scale = if enabled { 0.95 + hover_t * 0.25 } else { 0.45 };
 
         // Grounded soft shadow + subtle accent glow on hover
-        paint_soft_shadow(ui.painter(), draw_rect, radius, 4.5 + hover_t * 2.0, alpha_scale);
+        paint_soft_shadow(ui.painter(), draw_rect, radius, 3.0 + hover_t * 1.5, alpha_scale);
         if hover_t > 0.01 {
             ui.painter().rect_filled(
                 draw_rect.expand(2.5),

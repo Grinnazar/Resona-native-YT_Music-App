@@ -137,6 +137,12 @@ pub enum UiAction {
         video_id: String,
         target: LikeStatus,
     },
+    ToggleSavePlaylist {
+        playlist_id: String,
+        browse_id: String,
+        title: String,
+        save: bool,
+    },
     OpenAuthModal,
     CloseAuthModal,
     StartBrowserSignIn(usize),
@@ -228,6 +234,12 @@ enum AsyncResult {
     TrackRated {
         video_id: String,
         previous: LikeStatus,
+        result: Result<(), String>,
+    },
+    PlaylistSaved {
+        playlist_id: String,
+        title: String,
+        save: bool,
         result: Result<(), String>,
     },
     UpdateChecked {
@@ -442,6 +454,7 @@ pub struct YtMusicApp {
     pub playlists_loading: bool,
     pub playlists_error: Option<String>,
     pub playlist_detail: PlaylistDetailState,
+    pub saving_playlists: std::collections::HashSet<String>,
 
     // Artist page & lightweight in-memory LRU cache
     pub artist_page: ArtistPageState,
@@ -665,6 +678,7 @@ impl YtMusicApp {
             playlists_loading: false,
             playlists_error: None,
             playlist_detail: PlaylistDetailState::default(),
+            saving_playlists: std::collections::HashSet::new(),
             artist_page: ArtistPageState::default(),
             artist_cache: HashMap::new(),
             demo_artists: HashMap::new(),
@@ -720,6 +734,23 @@ impl YtMusicApp {
 
     /// Returns the currently active adaptive progress bar genre concept.
     #[inline]
+    /// Returns `true` if a playlist/album (by `browse_id` or `playlist_id`) is already in the
+    /// user's saved YouTube Music library playlists.
+    pub fn is_playlist_saved(&self, browse_id: &str, playlist_id: &str) -> bool {
+        fn norm(s: &str) -> &str {
+            let t = s.trim();
+            t.strip_prefix("VL").unwrap_or(t)
+        }
+        let target_b = norm(browse_id);
+        let target_p = norm(playlist_id);
+        self.playlists.iter().any(|pl| {
+            let pb = norm(&pl.browse_id);
+            let pp = norm(&pl.playlist_id);
+            (!target_b.is_empty() && (pb == target_b || pp == target_b))
+                || (!target_p.is_empty() && (pb == target_p || pp == target_p))
+        })
+    }
+
     pub fn active_progress_genre(&self) -> ProgressGenre {
         self.progress_bar
             .active_genre(self.settings.progress_bar_style)
@@ -1688,6 +1719,28 @@ impl YtMusicApp {
                             }
                         }
                         Err(err) => self.playlist_detail.error = Some(err),
+                    }
+                }
+                AsyncResult::PlaylistSaved {
+                    playlist_id,
+                    title,
+                    save,
+                    result,
+                } => {
+                    self.saving_playlists.remove(&playlist_id);
+                    match result {
+                        Ok(()) => {
+                            let msg = if save {
+                                format!("Saved \"{title}\" to your library")
+                            } else {
+                                format!("Removed \"{title}\" from your library")
+                            };
+                            self.show_toast(msg, false, false);
+                            self.spawn_load_playlists(ctx);
+                        }
+                        Err(err) => {
+                            self.show_toast(format!("Couldn't update playlist: {err}"), true, false);
+                        }
                     }
                 }
                 AsyncResult::ArtistLoaded {
@@ -2800,6 +2853,77 @@ impl YtMusicApp {
                     } else {
                         self.engine.send(AudioCommand::ClearQueue);
                     }
+                }
+                UiAction::ToggleSavePlaylist {
+                    playlist_id,
+                    browse_id,
+                    title,
+                    save,
+                } => {
+                    if self.demo_mode {
+                        if save {
+                            if !self.is_playlist_saved(&browse_id, &playlist_id) {
+                                self.playlists.push(PlaylistSummary {
+                                    browse_id: browse_id.clone(),
+                                    playlist_id: playlist_id.clone(),
+                                    title: title.clone(),
+                                    subtitle: "Saved playlist".to_owned(),
+                                    track_count: None,
+                                    thumbnail_url: self
+                                        .playlist_detail
+                                        .detail
+                                        .as_ref()
+                                        .and_then(|d| d.thumbnail_url.clone()),
+                                    artist_refs: Vec::new(),
+                                });
+                            }
+                            self.show_toast(
+                                format!("Saved \"{title}\" to your library"),
+                                false,
+                                false,
+                            );
+                        } else {
+                            let norm = |s: &str| s.trim().strip_prefix("VL").unwrap_or(s.trim()).to_owned();
+                            let tb = norm(&browse_id);
+                            let tp = norm(&playlist_id);
+                            self.playlists.retain(|pl| {
+                                let pb = norm(&pl.browse_id);
+                                let pp = norm(&pl.playlist_id);
+                                pb != tb && pp != tb && pb != tp && pp != tp
+                            });
+                            self.show_toast(
+                                format!("Removed \"{title}\" from your library"),
+                                false,
+                                false,
+                            );
+                        }
+                        continue;
+                    }
+                    if self.account.is_none() {
+                        self.show_toast("Sign in with Google to save playlists", false, true);
+                        continue;
+                    }
+                    if self.saving_playlists.contains(&playlist_id) {
+                        continue;
+                    }
+                    self.saving_playlists.insert(playlist_id.clone());
+                    let client = self.client.clone();
+                    let tx = self.async_tx.clone();
+                    let ctx = ctx.clone();
+                    let pid = playlist_id.clone();
+                    self.rt_handle.spawn(async move {
+                        let res = client
+                            .save_playlist(&pid, save)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(AsyncResult::PlaylistSaved {
+                            playlist_id: pid,
+                            title,
+                            save,
+                            result: res,
+                        });
+                        ctx.request_repaint();
+                    });
                 }
                 UiAction::RateTrack { video_id, target } => {
                     if self.account.is_none() {

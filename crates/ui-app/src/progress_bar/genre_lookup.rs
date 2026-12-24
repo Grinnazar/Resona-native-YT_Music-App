@@ -19,7 +19,7 @@ const MAX_CACHED_TRACKS: usize = 2000;
 const MAX_CACHED_ARTISTS: usize = 1000;
 const MB_MIN_INTERVAL: Duration = Duration::from_millis(1100);
 const MB_USER_AGENT: &str =
-    "Resona/1.1.1 (https://github.com/Grinnazar/Resona-native-YT_Music-App)";
+    "Resona/1.1.2 (https://github.com/Grinnazar/Resona-native-YT_Music-App)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedGenre {

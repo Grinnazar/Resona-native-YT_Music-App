@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.1.1
+Version:        1.1.2
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,11 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Thu Dec 24 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.1.2-1
+- Fix square hover shadow clipping on Explore hero pill buttons (#11)
+- Replace protruding straight top specular lines with rounded frame border highlights (#14)
+- Add Save Playlist / Save Album button to save or remove collections in YouTube Music library (#15)
+
 * Thu Dec 24 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.1.1-1
 - Fix Audio Output popover positioning directly above the output button without shadow over buttons
 - Add "Always use high-resolution images" option for medium+ artwork & banners

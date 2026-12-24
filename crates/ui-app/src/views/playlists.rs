@@ -322,6 +322,63 @@ fn render_detail(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>)
                                                 tracks.clone(),
                                             ));
                                         }
+
+                                        // Save / Saved playlist toggle (hidden for Liked Songs)
+                                        let resolved_pid = fallback
+                                            .as_ref()
+                                            .map(|s| s.playlist_id.as_str())
+                                            .filter(|id| !id.is_empty() && !id.starts_with("MPREb_"))
+                                            .or_else(|| {
+                                                tracks
+                                                    .first()
+                                                    .and_then(|t| t.playlist_id.as_deref())
+                                                    .filter(|id| !id.is_empty())
+                                            })
+                                            .or_else(|| {
+                                                let s = browse_seed
+                                                    .strip_prefix("VL")
+                                                    .unwrap_or(browse_seed.as_str());
+                                                (!s.is_empty() && !s.starts_with("MPREb_"))
+                                                    .then_some(s)
+                                            })
+                                            .map(str::to_owned);
+                                        if let Some(pid) = resolved_pid {
+                                            let is_liked = pid == "LM" || browse_seed == "VLLM";
+                                            if !is_liked {
+                                                let is_saved =
+                                                    app.is_playlist_saved(&browse_seed, &pid);
+                                                let is_saving =
+                                                    app.saving_playlists.contains(&pid);
+                                                let save_label = if is_saving {
+                                                    if is_saved { "Removing…" } else { "Saving…" }
+                                                } else if is_saved {
+                                                    "Saved"
+                                                } else if is_album {
+                                                    "Save Album"
+                                                } else {
+                                                    "Save Playlist"
+                                                };
+                                                let save_resp = ui
+                                                    .add_enabled_ui(!is_saving, |ui| {
+                                                        theme::pill_button(
+                                                            ui,
+                                                            &hero_pal,
+                                                            save_label,
+                                                            is_saved,
+                                                        )
+                                                    })
+                                                    .inner;
+                                                if save_resp.clicked() {
+                                                    actions.push(UiAction::ToggleSavePlaylist {
+                                                        playlist_id: pid,
+                                                        browse_id: browse_seed.clone(),
+                                                        title: title.clone(),
+                                                        save: !is_saved,
+                                                    });
+                                                }
+                                            }
+                                        }
+
                                         if !tracks.is_empty() {
                                             ui.add_space(6.0);
                                             ui.label(

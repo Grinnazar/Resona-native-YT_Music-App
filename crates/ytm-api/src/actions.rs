@@ -87,3 +87,32 @@ pub async fn rate_track(
     let _ = client.web_remix_post(endpoint, body, true).await?;
     Ok(())
 }
+
+/// Saves (`save = true`) or removes (`save = false`) a playlist/album in the user's
+/// YouTube Music library (`like/like` or `like/removelike` with `target.playlistId`).
+pub async fn save_playlist(
+    client: &InnerClient,
+    playlist_id: &str,
+    save: bool,
+) -> Result<(), YtmError> {
+    if client.session.read().await.is_none() {
+        return Err(YtmError::AuthRequired(
+            "sign in to save playlists".into(),
+        ));
+    }
+
+    let clean_id = playlist_id
+        .trim()
+        .strip_prefix("VL")
+        .unwrap_or(playlist_id.trim());
+    if clean_id.is_empty() {
+        return Err(YtmError::Api("playlist_id is empty".into()));
+    }
+
+    let endpoint = if save { "like/like" } else { "like/removelike" };
+    let mut body = Map::new();
+    body.insert("target".into(), json!({ "playlistId": clean_id }));
+
+    let _ = client.web_remix_post(endpoint, body, true).await?;
+    Ok(())
+}

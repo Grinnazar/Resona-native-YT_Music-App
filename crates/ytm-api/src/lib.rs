@@ -193,6 +193,10 @@ impl YtmClient {
         actions::rate_track(&self.inner, video_id, status).await
     }
 
+    pub async fn save_playlist(&self, playlist_id: &str, save: bool) -> Result<(), YtmError> {
+        actions::save_playlist(&self.inner, playlist_id, save).await
+    }
+
     pub async fn get_next_queue(
         &self,
         video_id: &str,
