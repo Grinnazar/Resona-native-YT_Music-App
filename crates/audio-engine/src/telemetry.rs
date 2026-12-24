@@ -2,6 +2,9 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+pub use crate::spectral::SILENCE_DB;
+use crate::spectral::{SpectralAnalyzer, SpectralFrame};
+
 /// Cutoff frequencies (Hz) for the lightweight 3-band 1-pole IIR crossover.
 const BASS_CUTOFF_HZ: f32 = 220.0;
 const MID_CUTOFF_HZ: f32 = 2_200.0;
@@ -11,7 +14,7 @@ const DROP_COOLDOWN_SECS: f32 = 0.26;
 const BEAT_COOLDOWN_SECS: f32 = 0.19;
 
 /// Lock-free snapshot of real-time normalized audio energy and peak/drop telemetry.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioTelemetrySnapshot {
     /// Overall normalized loudness in `[0.0, 1.0]`.
     pub rms: f32,
@@ -35,13 +38,47 @@ pub struct AudioTelemetrySnapshot {
     pub zcr: f32,
     /// Monotonically incremented on rhythmic beats/onsets for BPM-synced animations.
     pub beat_seq: u32,
+    /// Absolute (not auto-gained) perceptual loudness over ~400 ms in dBFS. Unlike `rms` this keeps
+    /// quiet verses quiet, so the UI can tell song sections apart. [`SILENCE_DB`] when silent.
+    pub loudness_db: f32,
+    /// Broadband spectral flux in `[0.0, 1.0]`: how much *new* energy just appeared in the spectrum.
+    pub flux: f32,
+    /// Spectral flatness in `[0.0, 1.0]`: clean tones -> low, distortion and cymbals -> high.
+    pub flatness: f32,
+    /// Monotonically incremented on kick-drum style low-band onsets.
+    pub kick_seq: u32,
+    /// Monotonically incremented on snare/clap style mid + noise onsets.
+    pub snare_seq: u32,
+}
+
+impl Default for AudioTelemetrySnapshot {
+    fn default() -> Self {
+        Self {
+            rms: 0.0,
+            bass: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            heat: 0.0,
+            drop_seq: 0,
+            drop_strength: 0.0,
+            centroid: 0.0,
+            onset: 0.0,
+            zcr: 0.0,
+            beat_seq: 0,
+            loudness_db: SILENCE_DB,
+            flux: 0.0,
+            flatness: 0.0,
+            kick_seq: 0,
+            snare_seq: 0,
+        }
+    }
 }
 
 /// Shared lock-free telemetry channel written by the audio output thread and read by the UI.
 ///
 /// When `enabled` is `false`, the audio thread checks a single `Relaxed` atomic load and
 /// bypasses all DSP analysis completely.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AudioTelemetry {
     enabled: AtomicBool,
     rms_bits: AtomicU32,
@@ -55,6 +92,36 @@ pub struct AudioTelemetry {
     onset_bits: AtomicU32,
     zcr_bits: AtomicU32,
     beat_seq: AtomicU32,
+    loudness_bits: AtomicU32,
+    flux_bits: AtomicU32,
+    flatness_bits: AtomicU32,
+    kick_seq: AtomicU32,
+    snare_seq: AtomicU32,
+}
+
+impl Default for AudioTelemetry {
+    fn default() -> Self {
+        Self {
+            enabled: AtomicBool::new(false),
+            rms_bits: AtomicU32::new(0),
+            bass_bits: AtomicU32::new(0),
+            mid_bits: AtomicU32::new(0),
+            high_bits: AtomicU32::new(0),
+            heat_bits: AtomicU32::new(0),
+            drop_seq: AtomicU32::new(0),
+            drop_strength_bits: AtomicU32::new(0),
+            centroid_bits: AtomicU32::new(0),
+            onset_bits: AtomicU32::new(0),
+            zcr_bits: AtomicU32::new(0),
+            beat_seq: AtomicU32::new(0),
+            // `0.0` would read as full-scale loudness, so silence has to be spelled out.
+            loudness_bits: AtomicU32::new(SILENCE_DB.to_bits()),
+            flux_bits: AtomicU32::new(0),
+            flatness_bits: AtomicU32::new(0),
+            kick_seq: AtomicU32::new(0),
+            snare_seq: AtomicU32::new(0),
+        }
+    }
 }
 
 impl AudioTelemetry {
@@ -88,6 +155,27 @@ impl AudioTelemetry {
             .store(0.0f32.to_bits(), Ordering::Relaxed);
         self.onset_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.zcr_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.loudness_bits
+            .store(SILENCE_DB.to_bits(), Ordering::Relaxed);
+        self.flux_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.flatness_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn publish_spectral(&self, frame: SpectralFrame) {
+        self.loudness_bits
+            .store(frame.loudness_db.to_bits(), Ordering::Relaxed);
+        self.flux_bits
+            .store(frame.flux.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.flatness_bits
+            .store(frame.flatness.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        if frame.kicks > 0 {
+            self.kick_seq.fetch_add(frame.kicks, Ordering::Release);
+        }
+        if frame.snares > 0 {
+            self.snare_seq.fetch_add(frame.snares, Ordering::Release);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +235,11 @@ impl AudioTelemetry {
             onset: f32::from_bits(self.onset_bits.load(Ordering::Relaxed)),
             zcr: f32::from_bits(self.zcr_bits.load(Ordering::Relaxed)),
             beat_seq,
+            loudness_db: f32::from_bits(self.loudness_bits.load(Ordering::Relaxed)),
+            flux: f32::from_bits(self.flux_bits.load(Ordering::Relaxed)),
+            flatness: f32::from_bits(self.flatness_bits.load(Ordering::Relaxed)),
+            kick_seq: self.kick_seq.load(Ordering::Acquire),
+            snare_seq: self.snare_seq.load(Ordering::Acquire),
         }
     }
 }
@@ -182,8 +275,8 @@ impl AudioTelemetryHandle {
 
 /// Zero-allocation audio-thread analyzer using a 3-band 1-pole IIR crossover,
 /// fast-attack/slow-release AGC normalization, and rolling-baseline drop detection.
-#[derive(Debug, Clone)]
 pub struct PcmAnalyzer {
+    spectral: SpectralAnalyzer,
     sample_rate: u32,
     a_bass: f32,
     a_mid: f32,
@@ -219,6 +312,7 @@ pub struct PcmAnalyzer {
 impl PcmAnalyzer {
     pub fn new(sample_rate: u32) -> Self {
         let mut me = Self {
+            spectral: SpectralAnalyzer::new(sample_rate),
             sample_rate: 0,
             a_bass: 0.0,
             a_mid: 0.0,
@@ -257,12 +351,14 @@ impl PcmAnalyzer {
             return;
         }
         self.sample_rate = sr;
+        self.spectral.configure_rate(sr);
         let srf = sr as f32;
         self.a_bass = (1.0 - (-TAU * BASS_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
         self.a_mid = (1.0 - (-TAU * MID_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
     }
 
     pub fn reset(&mut self) {
+        self.spectral.reset();
         self.lp_bass = 0.0;
         self.lp_mid = 0.0;
         self.frames = 0;
@@ -300,6 +396,7 @@ impl PcmAnalyzer {
         if !mono.is_finite() {
             return;
         }
+        self.spectral.push(mono);
         self.lp_bass += self.a_bass * (mono - self.lp_bass);
         self.lp_mid += self.a_mid * (mono - self.lp_mid);
         let bass = self.lp_bass;
@@ -445,6 +542,7 @@ impl PcmAnalyzer {
             self.zcr,
             beat_fired,
         );
+        telemetry.publish_spectral(self.spectral.take_frame());
         self.cleared = false;
     }
 
@@ -464,6 +562,33 @@ impl PcmAnalyzer {
             self.push_stereo_frame(frame[0], frame[1]);
         }
         self.finish_chunk(telemetry);
+    }
+}
+
+/// Runs the exact same analysis as the live output thread over a PCM buffer, without an audio device.
+/// Used by demo recordings and tests so visuals react to the same telemetry users get.
+pub struct OfflineAnalyzer {
+    analyzer: PcmAnalyzer,
+    telemetry: AudioTelemetry,
+}
+
+impl OfflineAnalyzer {
+    pub fn new(sample_rate: u32) -> Self {
+        let telemetry = AudioTelemetry::new();
+        telemetry.set_enabled(true);
+        Self {
+            analyzer: PcmAnalyzer::new(sample_rate),
+            telemetry,
+        }
+    }
+
+    /// Feeds interleaved stereo samples in device-sized chunks and returns the resulting snapshot.
+    pub fn feed(&mut self, interleaved: &[f32]) -> AudioTelemetrySnapshot {
+        for chunk in interleaved.chunks(1024) {
+            self.analyzer
+                .process_interleaved(chunk, false, &self.telemetry);
+        }
+        self.telemetry.snapshot()
     }
 }
 

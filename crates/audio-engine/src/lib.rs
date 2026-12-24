@@ -2,11 +2,12 @@ pub mod decoder;
 pub mod engine;
 pub mod media_controls;
 pub mod output;
+pub mod spectral;
 pub mod stream;
 pub mod telemetry;
 
 pub use output::list_output_devices;
-pub use telemetry::{AudioTelemetryHandle, AudioTelemetrySnapshot};
+pub use telemetry::{AudioTelemetryHandle, AudioTelemetrySnapshot, OfflineAnalyzer};
 
 use std::sync::Arc;
 

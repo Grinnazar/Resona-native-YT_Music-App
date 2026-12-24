@@ -692,6 +692,9 @@ pub struct AppSettings {
     pub custom_progress_bar_enabled: bool,
     #[serde(default)]
     pub progress_bar_style: crate::progress_bar::ProgressBarStyle,
+    /// Animated volcano / band / crowd scene behind the full-screen artwork for rock & metal.
+    #[serde(default = "default_true")]
+    pub metal_stage_enabled: bool,
     #[serde(default)]
     pub music_reactive_enabled: bool,
     #[serde(default)]
@@ -730,6 +733,7 @@ impl Default for AppSettings {
             always_high_res_images: false,
             custom_progress_bar_enabled: true,
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
+            metal_stage_enabled: true,
             music_reactive_enabled: false,
             music_reactive_level: ReactiveLevel::default(),
             output_device: None,
@@ -2726,6 +2730,7 @@ mod tests {
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Fixed(
                 crate::progress_bar::ProgressGenre::MetalHardRock,
             ),
+            metal_stage_enabled: false,
             music_reactive_enabled: true,
             music_reactive_level: ReactiveLevel::Vivid,
             output_device: Some("sink-headset".to_owned()),
@@ -2768,6 +2773,7 @@ mod tests {
         assert!(parsed.close_to_tray);
         assert!(parsed.animations_enabled);
         assert!(parsed.custom_progress_bar_enabled);
+        assert!(parsed.metal_stage_enabled);
         assert_eq!(
             parsed.progress_bar_style,
             crate::progress_bar::ProgressBarStyle::Auto

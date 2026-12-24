@@ -185,6 +185,11 @@ impl ProgressBarController {
         self.context_hint = hint;
     }
 
+    /// Genre of the current track itself, no matter which bar style the user locked in.
+    pub fn track_genre(&self) -> ProgressGenre {
+        self.classified_genre
+    }
+
     /// Returns the currently active progress bar style (`Fixed(g)` override or classified track genre).
     #[inline]
     pub fn active_genre(&self, style_setting: ProgressBarStyle) -> ProgressGenre {

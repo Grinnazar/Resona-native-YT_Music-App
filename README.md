@@ -81,6 +81,9 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - **Interface animations**: live 3-bar organic playing equalizer, smooth sub-millisecond scrub-bar interpolation, subtle artwork & karaoke breathing accents, smooth album-art fade-ins, tactile hover/press feedback, like pulse, and crisp view/toast transitions.
   - **Opt-in Music-Reactive Animations**: independent toggle in **Settings → Appearance** (Off by default) with **Subtle**, **Dynamic**, and **Vivid** intensity levels driven by a lock-free, zero-allocation PCM analyzer — powering live reactive EQ bars, pulsing artwork aura/scale, ambient canvas wash, expanding peak/drop ripple rings, and an elevated symmetric spectrum + orbiting sparks in the full-screen artwork and Karaoke views (`Dynamic` / `Vivid`).
   - **Strictly focus-gated**: continuous playback and reactive repaints pause immediately to zero continuous repaints whenever unfocused, minimized/hidden in tray, paused, muted, or disabled in Settings.
+- **Metal Stage (full-screen artwork, rock & metal only)**:
+  - A live concert on lava behind the artwork: guitarist, singer, a dancing couple, a circle pit, a lava golem, a dragon and a volcano, all choreographed from the song itself (beat tracking, spectral flux, loudness, noise-vs-tone). The volcano erupts at most once per song, and only on a truly heavy drop.
+  - Cut-out puppets animated on the GPU (`crates/ui-app/src/stage`), with nothing but the ~1 MB painted atlas shipped. It draws only while the overlay is open and focused, draws a third fewer frames on the `Subtle` animation level and frees its GPU memory when closed. Toggle: **Settings → Appearance → Metal stage**.
 - **Clickable Artist Pages**:
   - Click any artist link (Player Bar, Karaoke stage, Discover, Search, Liked Songs, Playlists/Albums, Queue) to open full YouTube Music Artist pages with hero banners, subscriber counts, expandable bio, **Top Songs** (*See all songs*), **Albums**, **Singles & EPs**, and **Fans Might Also Like**.
 - **Interactive UI Polish**:
@@ -192,6 +195,10 @@ OPTIONS:
                                                                                     Select demo cover art palette
     --demo-scrub-hover                                                              Show hovered scrub knob & timestamp pill in demo mode
     --demo-scale <0.85..1.50>                                                       Override UI scale factor for screenshots & previews
+    --demo-record <out.mp4|out/%03d.png>                                            Render the artwork overlay to a video or stills (needs ffmpeg)
+    --demo-audio <file.wav>                                                         16-bit WAV that drives the recording
+    --demo-from <secs> / --demo-to <secs> / --demo-fps <n>                          Range and frame rate of the recording
+    --demo-size <WxH>                                                               Window size for demos & recordings
     -V, --version                                                                   Print version information
     -h, --help                                                                      Print help message
 ```

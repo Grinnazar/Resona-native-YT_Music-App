@@ -139,6 +139,7 @@ typography:
   - **Search**: Recessed 3D search input well, category filter rail, and result cards/rows.
   - **Karaoke Lyrics (Full Stage)**: Split layout with Now Playing focus card + synchronized lyrics sweep stage and `-0.25s / 0.0s / +0.25s` sync controls.
   - **Full-Screen Artwork Overlay**: Ambient dual-glow vignette, 3D metallic-bezel framed high-res square cover, reactive spectrum/dots, metadata, and Floating Obsidian Glass Control Deck (`r=18`) with scrub bar, machined transport row, and volume row.
+  - **Metal Stage** (rock & metal tracks only): painted lava landscape behind the same overlay layout. Ink-outlined cut-out characters, embers `#FF8C1A`→`#FFDB66` on bruised purple `#3A3245`; the scene stays dim in quiet parts so the metadata and control deck keep their contrast.
   - **Settings**: 3D studio cards for Appearance (10 theme presets, UI scale, animations, music-reactive intensity), Window & System, Playback & Audio, Account & Storage, collapsible **Advanced Settings** (hidden by default; Liked Songs fetch limit & update checks), Shortcuts, and About.
 
 ```yaml

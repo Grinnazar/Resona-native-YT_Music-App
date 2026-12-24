@@ -247,26 +247,38 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             } else {
                 0.0
             };
+            let stage_on = app.metal_stage_wanted();
+            if stage_on {
+                // Behind the song title: from below the artwork down to the control deck.
+                let shade = Rect::from_min_max(
+                    pos2(layout.stage_rect.center().x - 210.0, layout.stage_rect.min.y + layout.base_side + 6.0),
+                    pos2(layout.stage_rect.center().x + 210.0, layout.stage_rect.min.y + layout.base_side + 118.0),
+                );
+                app.metal_stage.paint(painter, screen, shade);
+            }
             let cx = screen.center().x;
             let cy = layout.stage_rect.min.y + layout.base_side * 0.5;
-            theme::paint_radial_glow(
-                painter,
-                screen,
-                pos2(cx - screen.width() * 0.08, cy),
-                screen.width() * (0.42 + boost * 0.08),
-                screen.height() * (0.46 + boost * 0.10),
-                palette.primary_alpha((48.0 + boost * 42.0).clamp(16.0, 145.0) as u8),
-                Color32::TRANSPARENT,
-            );
-            theme::paint_radial_glow(
-                painter,
-                screen,
-                pos2(cx + screen.width() * 0.12, cy + screen.height() * 0.04),
-                screen.width() * (0.34 + heat * 0.09),
-                screen.height() * (0.38 + heat * 0.10),
-                palette.secondary_alpha((32.0 + heat * 36.0 + boost * 18.0).clamp(12.0, 120.0) as u8),
-                Color32::TRANSPARENT,
-            );
+            // The metal stage brings its own light; album-coloured glows are for the plain backdrop.
+            if !stage_on {
+                theme::paint_radial_glow(
+                    painter,
+                    screen,
+                    pos2(cx - screen.width() * 0.08, cy),
+                    screen.width() * (0.42 + boost * 0.08),
+                    screen.height() * (0.46 + boost * 0.10),
+                    palette.primary_alpha((48.0 + boost * 42.0).clamp(16.0, 145.0) as u8),
+                    Color32::TRANSPARENT,
+                );
+                theme::paint_radial_glow(
+                    painter,
+                    screen,
+                    pos2(cx + screen.width() * 0.12, cy + screen.height() * 0.04),
+                    screen.width() * (0.34 + heat * 0.09),
+                    screen.height() * (0.38 + heat * 0.10),
+                    palette.secondary_alpha((32.0 + heat * 36.0 + boost * 18.0).clamp(12.0, 120.0) as u8),
+                    Color32::TRANSPARENT,
+                );
+            }
 
             // Top-right floating 3D machined close keycap matching Stitch
             let close_pos = pos2(screen.max.x - 38.0, screen.min.y + 34.0);
@@ -313,7 +325,9 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 let center = art_rect.center();
 
                 // Reactive halo, drop ripples, and hot-section orbiting sparks behind artwork
-                if reactive.active {
+                if stage_on {
+                    // Only the bezel's own shadow over the scene.
+                } else if reactive.active {
                     theme::paint_radial_glow(
                         ui.painter(),
                         art_rect.expand(art_side * 0.48),

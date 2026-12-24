@@ -10,7 +10,9 @@ mod demo;
 mod icons;
 mod install;
 mod progress_bar;
+mod recorder;
 mod single_instance;
+mod stage;
 mod theme;
 mod tray;
 mod updater;
@@ -119,6 +121,34 @@ where
             opts.demo_scale = Some(parse_demo_scale(&val)?);
         } else if let Some(val) = arg.strip_prefix("--demo-scale=") {
             opts.demo_scale = Some(parse_demo_scale(val)?);
+        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-fps" | "--demo-size")) =
+            Some(arg.split('=').next().unwrap_or_default())
+        {
+            let val = match arg.split_once('=') {
+                Some((_, v)) => v.to_owned(),
+                None => iter.next().ok_or_else(|| format!("missing value after {name}"))?,
+            };
+            let number = || {
+                val.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| format!("invalid {name} '{val}'; expected a positive number"))
+            };
+            let rec = opts.record.get_or_insert_with(Default::default);
+            match name {
+                "--demo-record" => rec.out = PathBuf::from(&val),
+                "--demo-audio" => rec.audio = PathBuf::from(&val),
+                "--demo-from" => rec.from_secs = number()?,
+                "--demo-to" => rec.to_secs = Some(number()?),
+                "--demo-fps" => rec.fps = Some(number()?),
+                _ => {
+                    let (w, h) = val
+                        .split_once('x')
+                        .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)))
+                        .ok_or_else(|| format!("invalid --demo-size '{val}'; expected e.g. 1920x1080"))?;
+                    opts.demo_size = Some([f32::from(w), f32::from(h)]);
+                }
+            }
         } else if arg == "--demo-progress" {
             let val = iter
                 .next()
@@ -141,6 +171,13 @@ where
         }
     }
 
+    if let Some(rec) = &opts.record {
+        if rec.out.as_os_str().is_empty() || rec.audio.as_os_str().is_empty() {
+            return Err("--demo-record <video.mp4> and --demo-audio <song.wav> belong together".to_owned());
+        }
+        opts.demo_view.get_or_insert(DemoView::Artwork);
+    }
+
     Ok(ParseOutcome::Run(opts))
 }
 
@@ -161,6 +198,9 @@ fn print_usage() {
          \t--demo-scale <0.85..1.50>                                  Override UI scale factor for screenshots & previews\n\
          \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|constellation>\n\
          \t                                                           Override adaptive progress bar concept for previews\n\
+         \t--demo-record <video.mp4> --demo-audio <song.wav>          Render the artwork view for a song into a video (needs ffmpeg)\n\
+         \t--demo-from <s> --demo-to <s> --demo-fps <n> --demo-size <WxH>\n\
+         \t                                                           Part, frame rate and window size of that video\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
         updater::CURRENT_VERSION
@@ -238,7 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Resona — Native YouTube Music")
         .with_app_id("resona")
-        .with_inner_size([1280.0, 760.0])
+        .with_inner_size(cli.demo_size.unwrap_or([1280.0, 760.0]))
         .with_min_inner_size([960.0, 620.0])
         .with_icon(theme::load_app_icon());
 

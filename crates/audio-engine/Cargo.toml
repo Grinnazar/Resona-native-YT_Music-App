@@ -10,6 +10,7 @@ reqwest.workspace = true
 tokio.workspace = true
 symphonia.workspace = true
 rtrb.workspace = true
+rustfft.workspace = true
 rand.workspace = true
 souvlaki.workspace = true
 raw-window-handle.workspace = true

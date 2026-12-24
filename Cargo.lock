@@ -453,6 +453,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rtrb",
+ "rustfft",
  "souvlaki",
  "symphonia",
  "tokio",

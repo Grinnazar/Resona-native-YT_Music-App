@@ -418,6 +418,21 @@ fn render_appearance_card(
 
             row_divider(ui, palette);
 
+            let metal_stage = app.settings.metal_stage_enabled;
+            setting_row(
+                ui,
+                "Metal stage",
+                "Rock & metal songs get a live volcano, band and crowd behind the full-screen artwork (GPU use only while open)",
+                56.0,
+                |ui| {
+                    if studio_toggle(ui, palette, "toggle_metal_stage", metal_stage) {
+                        actions.push(UiAction::SetMetalStageEnabled(!metal_stage));
+                    }
+                },
+            );
+
+            row_divider(ui, palette);
+
             let reactive_enabled = app.settings.music_reactive_enabled;
             setting_row(
                 ui,
