@@ -362,6 +362,21 @@ fn render_appearance_card(
 
             row_divider(ui, palette);
 
+            let always_hires = app.settings.always_high_res_images;
+            setting_row(
+                ui,
+                "Always use high-resolution images",
+                "Load crisp full-resolution cover art & banners everywhere (uses more bandwidth & VRAM)",
+                56.0,
+                |ui| {
+                    if studio_toggle(ui, palette, "toggle_always_high_res_images", always_hires) {
+                        actions.push(UiAction::SetAlwaysHighResImages(!always_hires));
+                    }
+                },
+            );
+
+            row_divider(ui, palette);
+
             let custom_progress = app.settings.custom_progress_bar_enabled;
             let active_genre = app.active_progress_genre();
             let custom_desc = if custom_progress {

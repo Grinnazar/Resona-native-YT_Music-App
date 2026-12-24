@@ -14,25 +14,26 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
     let palette = app.palette();
     let screen = ctx.content_rect();
     let pop_w = 296.0_f32.min((screen.width() - 24.0).max(220.0));
-    let bar_h = app.player_bar_height();
-    let max_pop_h = (screen.height() - bar_h - 28.0).max(160.0);
-    let row_count = app.output_devices.len() + 1;
-    let est_h = (74.0 + row_count as f32 * 40.0).min(max_pop_h).max(132.0);
-    let list_max_h = (max_pop_h - 68.0).max(80.0);
-
+    let half_w = pop_w * 0.5;
+    let min_x = screen.min.x + half_w + 12.0;
+    let max_x = (screen.max.x - half_w - 12.0).max(min_x);
     let anchor_x = app
         .output_button_rect
-        .map(|r| r.right() - pop_w)
-        .unwrap_or(screen.max.x - pop_w - 20.0);
+        .map(|r| r.center().x)
+        .unwrap_or(max_x)
+        .clamp(min_x, max_x);
+
+    let min_y = (screen.min.y + 120.0).min(screen.max.y - 12.0);
+    let max_y = (screen.max.y - 12.0).max(min_y);
     let anchor_y = app
         .output_button_rect
-        .map(|r| r.top() - est_h - 10.0)
-        .unwrap_or(screen.max.y - bar_h - est_h - 12.0);
+        .map(|r| r.top() - 8.0)
+        .unwrap_or(screen.max.y - 54.0)
+        .clamp(min_y, max_y);
 
-    let pop_pos = pos2(
-        anchor_x.clamp(screen.min.x + 12.0, (screen.max.x - pop_w - 12.0).max(12.0)),
-        anchor_y.clamp(screen.min.y + 12.0, (screen.max.y - est_h - bar_h - 8.0).max(12.0)),
-    );
+    // Keep the scroll list compact and ensure the popover never overflows the top edge.
+    let list_max_h = (anchor_y - screen.min.y - 84.0).clamp(80.0, 320.0);
+    let anchor_pos = pos2(anchor_x, anchor_y);
 
     let default_name = app
         .output_devices
@@ -42,10 +43,17 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
     let active_id = app.snapshot.output_device_id.as_deref();
 
     let area_resp = egui::Area::new(Id::new("audio_output_picker_popover"))
-        .fixed_pos(pop_pos)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(anchor_pos)
         .order(Order::Foreground)
         .fade_in(false)
         .show(ctx, |ui| {
+            // Keep the popover's drop shadow from darkening the player bar buttons below it.
+            if let Some(btn_rect) = app.output_button_rect {
+                let mut clip = ui.clip_rect();
+                clip.max.y = clip.max.y.min(btn_rect.top());
+                ui.set_clip_rect(clip);
+            }
             let (pop_top, pop_bot) = theme::elevated_surface_tones(&palette, 0.35);
             theme::elevated_card_frame(
                 ui,
@@ -56,7 +64,7 @@ pub fn render_popover(app: &YtMusicApp, ctx: &egui::Context, actions: &mut Vec<U
                 palette.border_strong,
                 1.0,
                 40,
-                12.0,
+                6.0,
                 |ui| {
                     ui.set_min_width(pop_w - 24.0);
                     ui.set_max_width(pop_w - 24.0);

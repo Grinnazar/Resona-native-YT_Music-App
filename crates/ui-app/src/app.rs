@@ -162,6 +162,7 @@ pub enum UiAction {
     ToggleSidebar,
     SetCloseToTray(bool),
     SetAnimationsEnabled(bool),
+    SetAlwaysHighResImages(bool),
     SetCustomProgressBarEnabled(bool),
     SetProgressBarStyle(ProgressBarStyle),
     SetMusicReactiveEnabled(bool),
@@ -517,7 +518,8 @@ impl YtMusicApp {
             tray.clone(),
         );
 
-        let art_cache = ArtCache::new(rt_handle.clone());
+        let mut art_cache = ArtCache::new(rt_handle.clone());
+        let progress_bar = ProgressBarController::with_runtime(rt_handle.clone());
         let demo_mode = cli.demo_view.is_some();
         let demo_scrub_hover = cli.demo_scrub_hover;
         let mut saved_settings = if demo_mode {
@@ -525,6 +527,7 @@ impl YtMusicApp {
         } else {
             theme::load_settings()
         };
+        art_cache.set_always_high_res(saved_settings.always_high_res_images);
         saved_settings.ui_scale = saved_settings.sanitized_ui_scale();
         if let Some(scale) = cli.demo_scale {
             saved_settings.ui_scale = theme::clamp_ui_scale(scale);
@@ -614,7 +617,7 @@ impl YtMusicApp {
             snapshot: initial_snapshot,
             telemetry,
             reactive_tracker: ReactiveTracker::default(),
-            progress_bar: ProgressBarController::new(),
+            progress_bar,
             smooth_progress,
             cached_position_ms: initial_pos_ms as f64,
             view_transition_started: None,
@@ -2984,6 +2987,12 @@ impl YtMusicApp {
                     }
                     self.persist_settings();
                 }
+                UiAction::SetAlwaysHighResImages(enabled) => {
+                    self.settings.always_high_res_images = enabled;
+                    self.art_cache.set_always_high_res(enabled);
+                    self.persist_settings();
+                    ctx.request_repaint();
+                }
                 UiAction::SetCustomProgressBarEnabled(enabled) => {
                     self.settings.custom_progress_bar_enabled = enabled;
                     if !enabled && !self.settings.music_reactive_enabled {
@@ -3816,7 +3825,7 @@ impl eframe::App for YtMusicApp {
             .and_then(|t| self.client.track_meta_hints(&t.video_id));
         self.progress_bar
             .set_context_hint(self.current_genre_context_hint());
-        self.progress_bar.update_frame(
+        if self.progress_bar.update_frame(
             custom_progress_enabled,
             self.settings.progress_bar_style,
             self.snapshot.current_track.as_ref(),
@@ -3827,7 +3836,9 @@ impl eframe::App for YtMusicApp {
             audio_snap,
             self.screenshot.is_active(),
             Instant::now(),
-        );
+        ) {
+            ctx.request_repaint();
+        }
 
         self.drain_async_results(ctx);
         self.art_cache.poll(ctx);

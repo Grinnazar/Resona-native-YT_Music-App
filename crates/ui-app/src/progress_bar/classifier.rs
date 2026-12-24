@@ -657,22 +657,22 @@ pub fn classify_track(
     context_hint: Option<&str>,
     meta_hints: Option<&TrackMetaHints>,
 ) -> ClassificationOutcome {
-    let title_l = track.title.to_ascii_lowercase();
-    let artists_l = track.artists.join(" ").to_ascii_lowercase();
+    let title_l = track.title.to_lowercase();
+    let artists_l = track.artists.join(" ").to_lowercase();
     let album_l = track
         .album
         .as_deref()
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    let ctx_l = context_hint.unwrap_or_default().to_ascii_lowercase();
+        .to_lowercase();
+    let ctx_l = context_hint.unwrap_or_default().to_lowercase();
 
     let (kw_l, desc_l) = if let Some(h) = meta_hints {
         (
-            h.keywords.join(" ").to_ascii_lowercase(),
+            h.keywords.join(" ").to_lowercase(),
             h.short_description
                 .as_deref()
                 .unwrap_or_default()
-                .to_ascii_lowercase(),
+                .to_lowercase(),
         )
     } else {
         (String::new(), String::new())

@@ -1,4 +1,5 @@
 pub mod classifier;
+pub mod genre_lookup;
 pub mod gpu;
 pub mod sim;
 
@@ -7,11 +8,13 @@ use std::time::Instant;
 
 use audio_engine::AudioTelemetrySnapshot;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
+use tokio::runtime::Handle;
 use ytm_api::TrackMetaHints;
 use ytm_core::Track;
 
 pub use classifier::{ProgressBarStyle, ProgressGenre};
 use classifier::{EarlyAudioAccumulator, classify_track};
+use genre_lookup::GenreLookupService;
 use gpu::{ProgressDrawPayload, ProgressGpuBank};
 use sim::{ProgressSimulation, SimFrameOutputs, SimInput};
 
@@ -98,11 +101,14 @@ pub struct ProgressBarController {
     sim: ProgressSimulation,
     audio: ProgressAudioSmoother,
     early_audio: EarlyAudioAccumulator,
+    genre_lookup: Option<GenreLookupService>,
 
     classified_genre: ProgressGenre,
     classified_confident: bool,
     refined_from_audio: bool,
     applied_meta_hints: bool,
+    needs_sim_reset: bool,
+    last_sim_progress: f32,
     track_id: Option<String>,
     track_seed: f32,
     context_hint: Option<String>,
@@ -130,10 +136,13 @@ impl Default for ProgressBarController {
             sim,
             audio: ProgressAudioSmoother::default(),
             early_audio: EarlyAudioAccumulator::default(),
+            genre_lookup: None,
             classified_genre: ProgressGenre::default(),
             classified_confident: false,
             refined_from_audio: false,
             applied_meta_hints: false,
+            needs_sim_reset: false,
+            last_sim_progress: 0.0,
             track_id: None,
             track_seed: 0.37,
             context_hint: None,
@@ -152,8 +161,17 @@ impl Default for ProgressBarController {
 }
 
 impl ProgressBarController {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a controller with background iTunes + MusicBrainz + disk-cached genre lookup.
+    pub fn with_runtime(rt_handle: Handle) -> Self {
+        Self {
+            genre_lookup: Some(GenreLookupService::new(rt_handle)),
+            ..Self::default()
+        }
     }
 
     /// Cleanly destroys GL programs/textures on app shutdown.
@@ -204,8 +222,9 @@ impl ProgressBarController {
         }
     }
 
-    /// Classifies the track when a new song starts, applies optional late `/player` metadata hints,
-    /// and advances the active physics simulation for this frame.
+    /// Classifies the track when a new song starts, applies cached/remote genre lookups and
+    /// optional late `/player` metadata hints, and advances the active physics simulation for this frame.
+    /// Returns `true` if an async genre lookup resolved for the current track (caller should repaint).
     #[allow(clippy::too_many_arguments)]
     pub fn update_frame(
         &mut self,
@@ -219,12 +238,34 @@ impl ProgressBarController {
         snap: AudioTelemetrySnapshot,
         screenshot_mode: bool,
         now: Instant,
-    ) {
+    ) -> bool {
         let dt = now
             .saturating_duration_since(self.last_tick)
             .as_secs_f32()
             .clamp(0.001, 0.05);
         self.last_tick = now;
+
+        let mut remote_updated = false;
+
+        // 0. Poll completed async iTunes / MusicBrainz genre lookups
+        if let Some(svc) = self.genre_lookup.as_mut() {
+            for res in svc.poll() {
+                if self.track_id.as_deref() == Some(res.video_id.as_str()) {
+                    if let Some(hit) = res.resolved {
+                        self.classified_genre = hit.genre;
+                        self.classified_confident = true;
+                        remote_updated = true;
+                        tracing::info!(
+                            video_id = %res.video_id,
+                            genre = ?hit.genre,
+                            raw = %hit.raw_label,
+                            source = %hit.source,
+                            "resolved track genre from remote metadata"
+                        );
+                    }
+                }
+            }
+        }
 
         // 1. Detect song change -> classify immediately on song start!
         let new_id = track.map(|t| t.video_id.as_str());
@@ -232,22 +273,47 @@ impl ProgressBarController {
             self.track_id = new_id.map(str::to_owned);
             self.applied_meta_hints = false;
             self.refined_from_audio = false;
+            self.needs_sim_reset = true;
             self.early_audio.reset(snap.beat_seq);
             self.prewarmed_for_screenshot = false;
 
             if let Some(tr) = track {
-                let res = classify_track(tr, self.context_hint.as_deref(), meta_hints);
-                self.classified_genre = res.genre;
-                self.classified_confident = res.confident;
-                self.track_seed = res.seed;
+                let primary_artist = tr.artists.first().map(String::as_str);
+                let local = classify_track(tr, self.context_hint.as_deref(), meta_hints);
+                self.track_seed = local.seed;
                 self.applied_meta_hints = meta_hints.is_some();
-                tracing::info!(
-                    video_id = %tr.video_id,
-                    title = %tr.title,
-                    genre = ?res.genre,
-                    confident = res.confident,
-                    "classified track for adaptive progress bar"
-                );
+
+                // Check local disk cache (track or artist) first for instant, accurate genre
+                if let Some(cached) = self
+                    .genre_lookup
+                    .as_ref()
+                    .and_then(|svc| svc.cached_lookup(&tr.video_id, primary_artist))
+                    .cloned()
+                {
+                    self.classified_genre = cached.genre;
+                    self.classified_confident = true;
+                    tracing::info!(
+                        video_id = %tr.video_id,
+                        title = %tr.title,
+                        genre = ?cached.genre,
+                        raw = %cached.raw_label,
+                        source = %cached.source,
+                        "classified track from local genre cache"
+                    );
+                } else {
+                    self.classified_genre = local.genre;
+                    self.classified_confident = local.confident;
+                    if let Some(svc) = self.genre_lookup.as_mut() {
+                        svc.request_lookup(&tr.video_id, &tr.title, primary_artist);
+                    }
+                    tracing::info!(
+                        video_id = %tr.video_id,
+                        title = %tr.title,
+                        genre = ?local.genre,
+                        confident = local.confident,
+                        "classified track locally; queued remote genre lookup"
+                    );
+                }
             }
         } else if !self.applied_meta_hints {
             // If YouTube `/player` finished resolving ~100ms after track switch, upgrade classification once!
@@ -297,15 +363,22 @@ impl ProgressBarController {
             self.pending_hover_t = 0.0;
             self.pending_dragging = false;
             self.pending_click_x = None;
-            return;
+            return remote_updated;
         }
 
         let target_genre = self.active_genre(style_setting);
-        if self.sim.genre() != target_genre {
+        let progress_delta = (progress - self.last_sim_progress).abs();
+        let big_progress_jump = progress_delta > 0.06;
+
+        if self.sim.genre() != target_genre || self.needs_sim_reset || big_progress_jump {
             self.sim.reset(target_genre, self.track_seed);
+            self.needs_sim_reset = false;
             self.prewarmed_for_screenshot = false;
-            // Pre-warm live style switch so the new effect is instantly rich & animated!
-            self.sim.prewarm(progress, self.track_seed, 95);
+            // Pre-warm live style switch / focus-restore jump / seek so visuals match `progress` immediately!
+            let warm_steps = if progress > 0.01 { 85 } else { 15 };
+            self.sim.prewarm(progress, self.track_seed, warm_steps);
+            self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
+            self.last_sim_progress = progress;
         }
 
         if screenshot_mode {
@@ -340,16 +413,19 @@ impl ProgressBarController {
                     seed: self.track_seed,
                 });
                 self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
+                self.last_sim_progress = progress;
                 self.prewarmed_for_screenshot = true;
             }
-            return;
+            return remote_updated;
         }
 
-        // Advance simulation clock & physics smoothly when playing OR during hover/click settle
+        // Advance simulation clock & physics smoothly when playing, during hover/click settle,
+        // OR whenever playback progress moved (e.g. seek while paused or unfocused position sync).
+        let progress_moved = progress_delta > 0.001;
         let interactive_active =
             self.pending_hover_t > 0.05 || self.pending_dragging || self.pending_click_x.is_some()
                 || self.wants_interactive_repaint(now);
-        if is_playing || interactive_active {
+        if is_playing || interactive_active || progress_moved {
             self.sim_time += dt;
             let beat_fired =
                 self.audio
@@ -376,6 +452,7 @@ impl ProgressBarController {
             };
             self.last_outputs = self.sim.step(input);
             self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
+            self.last_sim_progress = progress;
         } else {
             self.pending_click_x = None;
         }
@@ -383,6 +460,7 @@ impl ProgressBarController {
         // Clear per-frame interaction accumulators for the next render pass
         self.pending_hover_t = 0.0;
         self.pending_dragging = false;
+        remote_updated
     }
 
     /// Paints the unclipped GPU Genre-Adaptive Progress Line + Stitch glowing playhead pill.

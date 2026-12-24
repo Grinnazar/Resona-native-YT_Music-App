@@ -21,11 +21,20 @@ pub const MAX_CACHED_TEXTURES: usize = 64;
 pub const MAX_THUMB_DIM: u32 = 256;
 /// Separate bounded LRU for on-demand full-screen high-resolution album artwork.
 pub const MAX_HIRES_TEXTURES: usize = 2;
+/// Expanded high-res LRU cap when "Always use high-resolution images" is enabled.
+pub const MAX_HIRES_TEXTURES_ALWAYS: usize = 32;
+/// Minimum rendered dimension (in logical px) to use high-res artwork when `always_high_res` is on.
+/// Smaller thumbnails (e.g. track rows, mini player cover, profile avatar) stay at 256×256 to avoid
+/// downscaling aliasing artifacts.
+pub const HIRES_MIN_DISPLAY_PX: f32 = 96.0;
 /// Maximum width/height in pixels for full-screen high-resolution artwork.
 pub const MAX_HIRES_DIM: u32 = 1024;
 /// Maximum width/height for wide Artist hero banners (keeps VRAM < 600 KB per banner).
 pub const MAX_BANNER_W: u32 = 640;
 pub const MAX_BANNER_H: u32 = 260;
+/// Higher cap for wide Artist hero banners when "Always use high-resolution images" is enabled.
+pub const MAX_HIRES_BANNER_W: u32 = 1280;
+pub const MAX_HIRES_BANNER_H: u32 = 520;
 const MAX_FAILED_CACHE: usize = 256;
 const MAX_PALETTE_CACHE: usize = 256;
 
@@ -83,6 +92,7 @@ pub struct ArtCache {
     in_flight: HashSet<String>,
     failed: HashSet<String>,
     access_tick: u64,
+    always_high_res: bool,
     tx: mpsc::UnboundedSender<DecodedArt>,
     rx: mpsc::UnboundedReceiver<DecodedArt>,
 }
@@ -104,9 +114,24 @@ impl ArtCache {
             in_flight: HashSet::new(),
             failed: HashSet::new(),
             access_tick: 0,
+            always_high_res: false,
             tx,
             rx,
         }
+    }
+
+    /// Toggles whether medium+ thumbnails and banners should always be fetched and decoded at high resolution.
+    pub fn set_always_high_res(&mut self, enabled: bool) {
+        if self.always_high_res == enabled {
+            return;
+        }
+        self.always_high_res = enabled;
+        if !enabled {
+            self.evict_hires_if_needed();
+        }
+        // Clear cached banners so they reload at the new resolution; keep standard small thumbnails intact.
+        self.entries.retain(|k, _| !k.starts_with("banner:"));
+        self.failed.clear();
     }
 
     /// Drains completed thumbnail decodes, uploads textures, caches extracted palettes,
@@ -236,7 +261,7 @@ impl ArtCache {
         let ctx_clone = ctx.clone();
 
         self.rt_handle.spawn(async move {
-            let result = fetch_and_decode(&http, &source_url, false).await;
+            let result = fetch_and_decode(&http, &source_url, false, false).await;
             let _ = tx.send(DecodedArt {
                 cache_key,
                 source_url,
@@ -276,7 +301,12 @@ impl ArtCache {
         }
 
         if let Some(tag) = url.strip_prefix("demo://") {
-            let img = generate_demo_banner(tag, 512, 200);
+            let (bw, bh) = if self.always_high_res {
+                (1024, 400)
+            } else {
+                (512, 200)
+            };
+            let img = generate_demo_banner(tag, bw, bh);
             let palette = extract_palette_from_color_image(&img);
             let size = img.size;
             self.access_tick = self.access_tick.wrapping_add(1);
@@ -308,8 +338,9 @@ impl ArtCache {
         let tx = self.tx.clone();
         let ctx_clone = ctx.clone();
 
+        let always_high_res = self.always_high_res;
         self.rt_handle.spawn(async move {
-            let result = fetch_and_decode(&http, &source_url, true).await;
+            let result = fetch_and_decode(&http, &source_url, true, always_high_res).await;
             let _ = tx.send(DecodedArt {
                 cache_key,
                 source_url,
@@ -324,7 +355,24 @@ impl ArtCache {
 
     /// Paints rounded cover art with a smooth ~180ms fade-in when newly loaded, or a crisp
     /// studio placeholder while pending/unavailable.
+    /// When `always_high_res` is enabled, medium+ artwork (`>= 96 px`) automatically uses
+    /// high-resolution textures while small thumbnails stay at 256×256 to avoid downscaling artifacts.
     pub fn paint_thumbnail(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        url: Option<&str>,
+        corner_radius: CornerRadius,
+        fallback_seed: &str,
+    ) {
+        if self.always_high_res && rect.width().max(rect.height()) >= HIRES_MIN_DISPLAY_PX {
+            self.paint_hires_artwork(ui, rect, url, corner_radius, fallback_seed);
+            return;
+        }
+        self.paint_standard_thumbnail(ui, rect, url, corner_radius, fallback_seed);
+    }
+
+    fn paint_standard_thumbnail(
         &mut self,
         ui: &Ui,
         rect: Rect,
@@ -432,7 +480,7 @@ impl ArtCache {
                 return;
             }
         }
-        self.paint_thumbnail(ui, rect, url, corner_radius, fallback_seed);
+        self.paint_standard_thumbnail(ui, rect, url, corner_radius, fallback_seed);
     }
 
     /// Paints a wide hero banner with aspect-preserving cover-fit cropping (no distortion)
@@ -538,7 +586,12 @@ impl ArtCache {
     }
 
     fn evict_hires_if_needed(&mut self) {
-        while self.hires_entries.len() > MAX_HIRES_TEXTURES {
+        let cap = if self.always_high_res {
+            MAX_HIRES_TEXTURES_ALWAYS
+        } else {
+            MAX_HIRES_TEXTURES
+        };
+        while self.hires_entries.len() > cap {
             let oldest_key = self
                 .hires_entries
                 .iter()
@@ -644,28 +697,53 @@ async fn fetch_and_decode(
     http: &reqwest::Client,
     url: &str,
     wide_banner: bool,
+    high_res: bool,
 ) -> Option<(ColorImage, AlbumPalette)> {
-    let resp = http.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    let mut candidates = Vec::with_capacity(2);
+    if high_res {
+        if let Some(upgraded) = upgrade_artwork_url(url) {
+            candidates.push(upgraded);
+        }
     }
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-        return None;
-    }
+    candidates.push(url.to_owned());
 
-    tokio::task::spawn_blocking(move || {
-        let img = if wide_banner {
-            decode_banner(&bytes)?
-        } else {
-            decode_and_downscale(&bytes)?
+    let max_bytes = if high_res {
+        16 * 1024 * 1024
+    } else {
+        8 * 1024 * 1024
+    };
+
+    for candidate in candidates {
+        let Ok(resp) = http.get(&candidate).send().await else {
+            continue;
         };
-        let palette = extract_palette_from_color_image(&img);
-        Some((img, palette))
-    })
-    .await
-    .ok()
-    .flatten()
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > max_bytes {
+            continue;
+        }
+
+        let decoded = tokio::task::spawn_blocking(move || {
+            let img = if wide_banner {
+                decode_banner(&bytes, high_res)?
+            } else {
+                decode_and_downscale(&bytes)?
+            };
+            let palette = extract_palette_from_color_image(&img);
+            Some((img, palette))
+        })
+        .await
+        .ok()
+        .flatten();
+        if decoded.is_some() {
+            return decoded;
+        }
+    }
+    None
 }
 
 /// Decodes an image buffer, center-crops to square if needed, and downscales to `<= 256x256`.
@@ -698,16 +776,21 @@ pub fn decode_and_downscale(bytes: &[u8]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }
 
-/// Decodes a wide banner image preserving its aspect ratio, bounded to `<= 640x260`.
-fn decode_banner(bytes: &[u8]) -> Option<ColorImage> {
+/// Decodes a wide banner image preserving its aspect ratio.
+fn decode_banner(bytes: &[u8], high_res: bool) -> Option<ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
     let w = img.width();
     let h = img.height();
     if w == 0 || h == 0 {
         return None;
     }
-    let resized = if w > MAX_BANNER_W || h > MAX_BANNER_H {
-        img.resize(MAX_BANNER_W, MAX_BANNER_H, FilterType::Triangle)
+    let (max_w, max_h, filter) = if high_res {
+        (MAX_HIRES_BANNER_W, MAX_HIRES_BANNER_H, FilterType::CatmullRom)
+    } else {
+        (MAX_BANNER_W, MAX_BANNER_H, FilterType::Triangle)
+    };
+    let resized = if w > max_w || h > max_h {
+        img.resize(max_w, max_h, filter)
     } else {
         img
     };

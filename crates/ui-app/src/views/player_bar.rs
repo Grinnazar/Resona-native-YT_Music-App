@@ -680,7 +680,11 @@ fn render_right_tools(
         // Audio output device picker machined keycap
         let out_open = app.show_output_picker;
         let out_custom = app.snapshot.output_device_id.is_some();
-        let out_tip = format!("Audio output: {}", app.active_output_device_label());
+        let out_tip = if out_open {
+            String::new()
+        } else {
+            format!("Audio output: {}", app.active_output_device_label())
+        };
         let out_resp = icons::keycap_icon_button(
             ui,
             palette,

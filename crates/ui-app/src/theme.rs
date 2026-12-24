@@ -686,6 +686,8 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub animations_enabled: bool,
+    #[serde(default)]
+    pub always_high_res_images: bool,
     #[serde(default = "default_true")]
     pub custom_progress_bar_enabled: bool,
     #[serde(default)]
@@ -725,6 +727,7 @@ impl Default for AppSettings {
             ui_scale: UI_SCALE_DEFAULT,
             close_to_tray: true,
             animations_enabled: true,
+            always_high_res_images: false,
             custom_progress_bar_enabled: true,
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
             music_reactive_enabled: false,
@@ -2752,6 +2755,7 @@ mod tests {
             ui_scale: 1.25,
             close_to_tray: false,
             animations_enabled: false,
+            always_high_res_images: true,
             custom_progress_bar_enabled: false,
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Fixed(
                 crate::progress_bar::ProgressGenre::MetalHardRock,
