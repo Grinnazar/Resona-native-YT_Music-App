@@ -249,24 +249,49 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             };
             let cx = screen.center().x;
             let cy = layout.stage_rect.min.y + layout.base_side * 0.5;
-            theme::paint_radial_glow(
-                painter,
-                screen,
-                pos2(cx - screen.width() * 0.08, cy),
-                screen.width() * (0.42 + boost * 0.08),
-                screen.height() * (0.46 + boost * 0.10),
-                palette.primary_alpha((48.0 + boost * 42.0).clamp(16.0, 145.0) as u8),
-                Color32::TRANSPARENT,
-            );
-            theme::paint_radial_glow(
-                painter,
-                screen,
-                pos2(cx + screen.width() * 0.12, cy + screen.height() * 0.04),
-                screen.width() * (0.34 + heat * 0.09),
-                screen.height() * (0.38 + heat * 0.10),
-                palette.secondary_alpha((32.0 + heat * 36.0 + boost * 18.0).clamp(12.0, 120.0) as u8),
-                Color32::TRANSPARENT,
-            );
+            let active_genre = app.active_progress_genre();
+            let has_cinematic_stage = app.artwork_stage.has_scene_for(active_genre);
+            let cur_progress = if app.snapshot.duration_ms > 0 {
+                (app.effective_position_ms_f64() / app.snapshot.duration_ms as f64).clamp(0.0, 1.0)
+                    as f32
+            } else {
+                0.0
+            };
+
+            // The ambient glow carries the view until the cinematic stage has faded in.
+            if !has_cinematic_stage || app.artwork_stage.opacity() < 1.0 {
+                theme::paint_radial_glow(
+                    painter,
+                    screen,
+                    pos2(cx - screen.width() * 0.08, cy),
+                    screen.width() * (0.42 + boost * 0.08),
+                    screen.height() * (0.46 + boost * 0.10),
+                    palette.primary_alpha((48.0 + boost * 42.0).clamp(16.0, 145.0) as u8),
+                    Color32::TRANSPARENT,
+                );
+                theme::paint_radial_glow(
+                    painter,
+                    screen,
+                    pos2(cx + screen.width() * 0.12, cy + screen.height() * 0.04),
+                    screen.width() * (0.34 + heat * 0.09),
+                    screen.height() * (0.38 + heat * 0.10),
+                    palette.secondary_alpha(
+                        (32.0 + heat * 36.0 + boost * 18.0).clamp(12.0, 120.0) as u8,
+                    ),
+                    Color32::TRANSPARENT,
+                );
+            }
+            if has_cinematic_stage {
+                app.artwork_stage.paint(
+                    painter,
+                    screen,
+                    pos2(cx, cy),
+                    layout.base_side,
+                    layout.stage_rect,
+                    &palette,
+                    cur_progress,
+                );
+            }
 
             // Top-right floating 3D machined close keycap matching Stitch
             let close_pos = pos2(screen.max.x - 38.0, screen.min.y + 34.0);
@@ -313,47 +338,50 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 let center = art_rect.center();
 
                 // Reactive halo, drop ripples, and hot-section orbiting sparks behind artwork
-                if reactive.active {
-                    theme::paint_radial_glow(
-                        ui.painter(),
-                        art_rect.expand(art_side * 0.48),
-                        center,
-                        art_side * (0.72 + boost * 0.14),
-                        art_side * (0.72 + boost * 0.14),
-                        palette.primary_alpha((54.0 + boost * 62.0).clamp(20.0, 175.0) as u8),
-                        Color32::TRANSPARENT,
-                    );
-                    anim::paint_drop_ripples(
-                        ui.painter(),
-                        center,
-                        art_side * 0.54,
-                        art_side * 0.36,
-                        &palette,
-                        &reactive,
-                    );
-                    anim::paint_hot_aura_sparks(
-                        ui.painter(),
-                        center,
-                        art_side * 0.54,
-                        now_t,
-                        &palette,
-                        &reactive,
-                    );
-                } else {
-                    let breath = anim::playing_breath(
-                        ui.ctx(),
-                        ui.id().with("overlay_art_breath"),
-                        is_playing,
-                    );
-                    theme::paint_radial_glow(
-                        ui.painter(),
-                        art_rect.expand(64.0),
-                        center,
-                        art_side * (0.66 + breath * 0.04),
-                        art_side * (0.66 + breath * 0.04),
-                        palette.primary_alpha((34.0 + breath * 26.0).round() as u8),
-                        Color32::TRANSPARENT,
-                    );
+                // (skipped when the dedicated cinematic GPU stage already renders full 3D lava & shockwaves)
+                if !has_cinematic_stage {
+                    if reactive.active {
+                        theme::paint_radial_glow(
+                            ui.painter(),
+                            art_rect.expand(art_side * 0.48),
+                            center,
+                            art_side * (0.72 + boost * 0.14),
+                            art_side * (0.72 + boost * 0.14),
+                            palette.primary_alpha((54.0 + boost * 62.0).clamp(20.0, 175.0) as u8),
+                            Color32::TRANSPARENT,
+                        );
+                        anim::paint_drop_ripples(
+                            ui.painter(),
+                            center,
+                            art_side * 0.54,
+                            art_side * 0.36,
+                            &palette,
+                            &reactive,
+                        );
+                        anim::paint_hot_aura_sparks(
+                            ui.painter(),
+                            center,
+                            art_side * 0.54,
+                            now_t,
+                            &palette,
+                            &reactive,
+                        );
+                    } else {
+                        let breath = anim::playing_breath(
+                            ui.ctx(),
+                            ui.id().with("overlay_art_breath"),
+                            is_playing,
+                        );
+                        theme::paint_radial_glow(
+                            ui.painter(),
+                            art_rect.expand(64.0),
+                            center,
+                            art_side * (0.66 + breath * 0.04),
+                            art_side * (0.66 + breath * 0.04),
+                            palette.primary_alpha((34.0 + breath * 26.0).round() as u8),
+                            Color32::TRANSPARENT,
+                        );
+                    }
                 }
 
                 // Floating 3D metallic-bezel frame around high-res artwork (Stitch)

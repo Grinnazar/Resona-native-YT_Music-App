@@ -19,6 +19,7 @@ use ytm_core::{
 
 use crate::anim::{self, ReactiveTracker, SmoothProgress};
 use crate::art_cache::ArtCache;
+use crate::artwork_stage::{ArtworkStageController, StageDemo, StageInput};
 use crate::demo::{DemoCover, DemoView, build_demo_seed};
 use crate::icons::{self, Icon};
 use crate::install::{self, DesktopIntegrationStatus};
@@ -44,6 +45,7 @@ pub struct CliOptions {
     pub demo_scrub_hover: bool,
     pub demo_scale: Option<f32>,
     pub demo_progress: Option<ProgressGenre>,
+    pub demo_stage: Option<StageDemo>,
 }
 
 /// Top-level workspace navigation destination.
@@ -393,6 +395,7 @@ pub struct YtMusicApp {
     telemetry: AudioTelemetryHandle,
     reactive_tracker: ReactiveTracker,
     pub progress_bar: ProgressBarController,
+    pub artwork_stage: ArtworkStageController,
     smooth_progress: SmoothProgress,
     cached_position_ms: f64,
     view_transition_started: Option<Instant>,
@@ -631,6 +634,7 @@ impl YtMusicApp {
             telemetry,
             reactive_tracker: ReactiveTracker::default(),
             progress_bar,
+            artwork_stage: ArtworkStageController::new(cli.demo_stage),
             smooth_progress,
             cached_position_ms: initial_pos_ms as f64,
             view_transition_started: None,
@@ -3757,6 +3761,8 @@ impl YtMusicApp {
         //    STRICTLY pauses (zero continuous repaints) when unfocused, paused, hidden, or disabled.
         let reactive_enabled = self.settings.music_reactive_enabled;
         let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
+        let stage_live = self.show_artwork_overlay
+            && self.artwork_stage.has_scene_for(self.active_progress_genre());
         if custom_progress_enabled && focused && self.progress_bar.wants_interactive_repaint(Instant::now()) {
             ctx.request_repaint_after(anim::TRANSITION_REPAINT_INTERVAL);
             return;
@@ -3765,9 +3771,9 @@ impl YtMusicApp {
             ctx,
             is_playing,
             animations_enabled,
-            reactive_enabled || custom_progress_enabled,
+            reactive_enabled || custom_progress_enabled || (stage_live && animations_enabled),
         ) {
-            let interval = if custom_progress_enabled {
+            let interval = if custom_progress_enabled || stage_live {
                 anim::TRANSITION_REPAINT_INTERVAL
             } else {
                 anim::playing_repaint_interval(reactive_enabled, self.settings.music_reactive_level)
@@ -3900,8 +3906,10 @@ impl eframe::App for YtMusicApp {
 
         // Update lock-free audio telemetry gate & sample per-frame music-reactive + progress bar state.
         let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
+        let stage_wants_audio = self.show_artwork_overlay
+            && self.artwork_stage.has_scene_for(self.active_progress_genre());
         let telemetry_live = !self.demo_mode
-            && (self.settings.music_reactive_enabled || custom_progress_enabled)
+            && (self.settings.music_reactive_enabled || custom_progress_enabled || stage_wants_audio)
             && focused
             && window_visible
             && is_playing
@@ -3963,6 +3971,24 @@ impl eframe::App for YtMusicApp {
         ) {
             ctx.request_repaint();
         }
+
+        let active_genre = self.active_progress_genre();
+        self.artwork_stage.update(
+            ctx,
+            StageInput {
+                active: self.show_artwork_overlay && window_visible,
+                genre: active_genre,
+                track_id: self.snapshot.current_track.as_ref().map(|t| t.video_id.as_str()),
+                track_seed: self.progress_bar.track_seed(),
+                is_playing: is_playing && focused && window_visible,
+                animations_enabled: self.settings.animations_enabled,
+                live_telemetry: telemetry_live,
+                snap: audio_snap,
+                level: self.settings.music_reactive_level,
+                screenshot: self.screenshot.is_active(),
+                now: Instant::now(),
+            },
+        );
 
         self.drain_async_results(ctx);
         self.art_cache.poll(ctx);
@@ -4102,6 +4128,7 @@ impl eframe::App for YtMusicApp {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(gl) = gl {
             self.progress_bar.destroy_gl(gl);
+            self.artwork_stage.destroy_gl(gl);
         }
         self.flush_debounced_volume_save(true);
         self.cancel_browser_sign_in();

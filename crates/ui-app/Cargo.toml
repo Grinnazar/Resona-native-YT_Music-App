@@ -30,3 +30,7 @@ ksni.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 tray-icon.workspace = true
 windows-sys.workspace = true
+
+# Offscreen EGL context for the artwork-stage render lab (`cargo test ... stage_lab -- --ignored`).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+glutin = { version = "0.32", default-features = false, features = ["egl"] }

@@ -4802,6 +4802,7 @@ dependencies = [
  "directories",
  "eframe",
  "egui",
+ "glutin",
  "image",
  "ksni",
  "raw-window-handle",

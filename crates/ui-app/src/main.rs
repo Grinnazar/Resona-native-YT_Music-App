@@ -6,6 +6,7 @@
 mod anim;
 mod app;
 mod art_cache;
+mod artwork_stage;
 mod demo;
 mod icons;
 mod install;
@@ -26,6 +27,7 @@ use ytm_api::YtmClient;
 use ytm_core::StreamResolver;
 
 use crate::app::{CliOptions, YtMusicApp};
+use crate::artwork_stage::StageDemo;
 use crate::demo::{DemoCover, DemoView};
 use crate::progress_bar::ProgressGenre;
 use crate::single_instance::{AcquireOutcome, SingleInstanceGuard};
@@ -136,6 +138,17 @@ where
                 )
             })?;
             opts.demo_progress = Some(genre);
+        } else if arg == "--demo-stage" || arg.starts_with("--demo-stage=") {
+            let val = match arg.strip_prefix("--demo-stage=") {
+                Some(v) => v.to_owned(),
+                None => iter
+                    .next()
+                    .ok_or_else(|| "missing scenario after --demo-stage".to_owned())?,
+            };
+            let stage = StageDemo::parse(&val).ok_or_else(|| {
+                format!("unknown --demo-stage '{val}'; expected calm, groove, heavy, eruption, or guests")
+            })?;
+            opts.demo_stage = Some(stage);
         } else {
             return Err(format!("unknown argument '{arg}' (use --help for usage)"));
         }
@@ -161,6 +174,8 @@ fn print_usage() {
          \t--demo-scale <0.85..1.50>                                  Override UI scale factor for screenshots & previews\n\
          \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|constellation>\n\
          \t                                                           Override adaptive progress bar concept for previews\n\
+         \t--demo-stage <calm|groove|heavy|eruption|guests>\n\
+         \t                                                           Fullscreen lava stage scenario (with --demo-view artwork --demo-progress lava)\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
         updater::CURRENT_VERSION

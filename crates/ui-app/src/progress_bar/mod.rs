@@ -194,6 +194,12 @@ impl ProgressBarController {
         }
     }
 
+    /// Returns the deterministic per-track seed in `[0.0, 1.0)`.
+    #[inline]
+    pub fn track_seed(&self) -> f32 {
+        self.track_seed
+    }
+
     /// Returns `true` if recent hover/click interaction still wants smooth repaints while paused.
     pub fn wants_interactive_repaint(&self, now: Instant) -> bool {
         self.interactive_settle_until.is_some_and(|until| now < until)
