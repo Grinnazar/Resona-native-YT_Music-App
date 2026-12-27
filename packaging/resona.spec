@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.1.3
+Version:        1.2.0
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,12 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Sun Dec 27 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.0-1
+- Rebuild all 10 custom progress bar styles as small living scenes with real physics (particle liquids, smoke, springs, strings) that follow the real spectrum, notes and drums of the song
+- Add 3 progress bar styles: Pixel Sea (chiptune), Candle Fog (goth / darkwave / emo) and Jelly Candy (pop / K-pop / latin)
+- Redraw the Metal Stage band and crowd: new singer, skeleton drummer and pit, simulated hair, and powers for guitar and microphone
+- Pick volcano eruptions from the loudness of the whole song: one per song, sometimes two, and a second volcano that erupts along
+
 * Thu Dec 24 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.1.3-1
 - Add Metal Stage: a music-reactive volcano concert behind the full-screen artwork for rock & metal tracks
 - Add "Metal stage" toggle in Settings -> Appearance
