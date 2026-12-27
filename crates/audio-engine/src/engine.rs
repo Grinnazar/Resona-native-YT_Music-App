@@ -15,6 +15,7 @@ use ytm_core::{
 };
 
 use crate::decoder::{ring_buffer_capacity_samples, AudioDecoder};
+use crate::loudness::StreamTaps;
 use crate::media_controls::OsMediaControls;
 use crate::output::{AudioOutput, PlaybackClock};
 use crate::stream::{build_stream_http_client, ChunkedHttpSource};
@@ -459,9 +460,11 @@ pub(crate) struct EngineActor {
     finished_notify: Arc<Notify>,
     desired_device_id: Option<String>,
     telemetry: Arc<AudioTelemetry>,
+    taps: StreamTaps,
 }
 
 impl EngineActor {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         rt_handle: Handle,
         resolver: Arc<dyn StreamResolver>,
@@ -470,6 +473,7 @@ impl EngineActor {
         event_tx: broadcast::Sender<AudioEvent>,
         media_controls: OsMediaControls,
         telemetry: Arc<AudioTelemetry>,
+        taps: StreamTaps,
     ) -> Self {
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
         Self {
@@ -497,6 +501,7 @@ impl EngineActor {
             finished_notify: Arc::new(Notify::new()),
             desired_device_id: None,
             telemetry,
+            taps,
         }
     }
 
@@ -1037,6 +1042,7 @@ impl EngineActor {
         let rt_handle = self.rt_handle.clone();
         let internal_tx = self.internal_tx.clone();
         let video_id = track.video_id.clone();
+        let taps = self.taps.clone();
 
         let task = self.rt_handle.spawn(async move {
             let resolve_t0 = Instant::now();
@@ -1068,6 +1074,7 @@ impl EngineActor {
                 Arc::clone(&buffered_bytes),
                 Arc::clone(&stream_cancelled),
             );
+            taps.remember(&video_id, source.tap());
             let mime = (!stream_info.mime_type.is_empty()).then(|| stream_info.mime_type.clone());
             let cancel_for_open = Arc::clone(&stream_cancelled);
 
@@ -1326,6 +1333,7 @@ impl EngineActor {
         }
         self.cancel_prefetch();
         let vid = next.video_id;
+        let taps = self.taps.clone();
         self.prefetched_video_id = Some(vid.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         self.prefetch_cancel = Some(Arc::clone(&cancel));
@@ -1359,6 +1367,7 @@ impl EngineActor {
                 Arc::clone(&buffered_bytes),
                 Arc::clone(&cancel),
             );
+            taps.remember(&vid, source.tap());
             let mime = (!stream_info.mime_type.is_empty()).then(|| stream_info.mime_type.clone());
             let cancel_for_open = Arc::clone(&cancel);
             let probe = tokio::task::spawn_blocking(move || {

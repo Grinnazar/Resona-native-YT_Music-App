@@ -1,372 +1,383 @@
+//! OpenGL side of the custom progress bars: uploads one [`Picture`] and draws it.
+//!
+//! Works with desktop GL 3.1 and GLES 3.0. A style's shader is compiled the first time it is shown.
+
 use std::sync::{Arc, Mutex};
 
 use eframe::egui_glow::{self, ShaderVersion};
 use eframe::glow::{self, HasContext};
 
 use super::classifier::ProgressGenre;
-use super::sim::{DATA_TEX_H, DATA_TEX_W};
+use super::scene::sprites::{Sprite, SPRITE_FLOATS};
+use super::scene::{Picture, ROW_LEN, ROWS};
 
-const COMMON_GLSL: &str = include_str!("shaders/common.glsl");
+const COMMON: &str = include_str!("shaders/common.glsl");
+const SPRITE_VERT: &str = include_str!("shaders/sprite.vert");
+const SPRITE_FRAG: &str = include_str!("shaders/sprite.frag");
 
-const FRAG_SOURCES: [&str; 10] = [
+/// One shader per style, in the order of [`ProgressGenre::ALL`].
+const BODIES: [&str; ProgressGenre::ALL.len()] = [
     include_str!("shaders/01_vine.frag"),
     include_str!("shaders/02_piano.frag"),
     include_str!("shaders/03_lava.frag"),
-    include_str!("shaders/04_spark.frag"),
+    include_str!("shaders/04_electric.frag"),
     include_str!("shaders/05_water.frag"),
     include_str!("shaders/06_tube.frag"),
-    include_str!("shaders/07_eq.frag"),
+    include_str!("shaders/07_bass.frag"),
     include_str!("shaders/08_laser.frag"),
-    include_str!("shaders/09_firefly.frag"),
-    include_str!("shaders/10_constellation.frag"),
+    include_str!("shaders/09_meadow.frag"),
+    include_str!("shaders/10_stars.frag"),
+    include_str!("shaders/11_pixel.frag"),
+    include_str!("shaders/12_goth.frag"),
+    include_str!("shaders/13_candy.frag"),
 ];
 
-const VERT_BODY: &str = r#"
-out vec2 v_uv;
+/// Covers the whole viewport and hands the position in points to the style's shader.
+const BODY_VERT: &str = r"
+uniform vec4 u[12];
+out vec2 v_p;
 void main() {
-    vec2 pos = vec2(
-        (gl_VertexID == 1) ? 3.0 : -1.0,
-        (gl_VertexID == 2) ? 3.0 : -1.0
-    );
-    gl_Position = vec4(pos, 0.0, 1.0);
-    v_uv = pos * 0.5 + 0.5;
+    vec2 c = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    gl_Position = vec4(c, 0.0, 1.0);
+    vec2 t = c * 0.5 + 0.5;
+    v_p = vec2(mix(-u[0].w, u[0].x + u[0].w, t.x), mix(-u[0].z, u[0].y, t.y));
 }
-"#;
+";
 
-/// Per-draw uniforms + simulation data snapshot cloned cleanly into each `egui::PaintCallback`.
+pub const UNIFORMS: usize = 12;
+/// Texels per row of the sprite texture; a sprite takes three.
+const SPRITE_ROW: usize = 510;
+const SPRITE_ROWS: usize = 32;
+const MAX_SPRITES: usize = SPRITE_ROW / 3 * SPRITE_ROWS;
+
+/// One draw of the bar.
 #[derive(Clone)]
-pub struct ProgressDrawPayload {
+pub struct Frame {
     pub genre: ProgressGenre,
-    pub rect_uniform: [f32; 4], // (bar_u0, bar_u1, rail_v, bar_w_pt)
-    pub size_pt: [f32; 2],      // (viewport_w_pt, viewport_h_pt)
-    pub progress: f32,
-    pub time: f32,
-    pub audio: [f32; 4],        // (rms, bass, mid, high)
-    pub audio2: [f32; 4],       // (heat, drop_flash, beat_pulse, hover_t)
-    pub interact: [f32; 4],     // (hover_x_norm, dragging_t, is_playing, particle_count)
-    pub accent: [f32; 4],       // (primary_r, primary_g, primary_b, cap_recoil_x)
-    pub extra: [f32; 4],        // (cap_melt_heat, global_warmth, track_seed, master_alpha)
-    pub data_rgba: Arc<[f32]>,  // DATA_TEX_W * DATA_TEX_H * 4 floats
+    pub pic: Arc<Picture>,
+    /// Changes whenever `pic` does, so an unchanged picture is not uploaded again.
+    pub serial: u64,
+    /// Always on top: the playhead.
+    pub over: Vec<Sprite>,
+    pub uniforms: [[f32; 4]; UNIFORMS],
 }
 
-struct CompiledProgram {
-    program: glow::Program,
-    u_data: Option<glow::UniformLocation>,
-    u_rect: Option<glow::UniformLocation>,
-    u_size: Option<glow::UniformLocation>,
-    u_progress: Option<glow::UniformLocation>,
-    u_time: Option<glow::UniformLocation>,
-    u_audio: Option<glow::UniformLocation>,
-    u_audio2: Option<glow::UniformLocation>,
-    u_interact: Option<glow::UniformLocation>,
-    u_accent: Option<glow::UniformLocation>,
-    u_extra: Option<glow::UniformLocation>,
+struct Program {
+    id: glow::Program,
+    uniforms: Option<glow::UniformLocation>,
+    base: Option<glow::UniformLocation>,
 }
 
-struct GpuResources {
+/// A texture that grows with what is uploaded into it.
+struct Canvas {
+    id: glow::Texture,
+    size: [usize; 2],
+}
+
+struct Resources {
+    header: &'static str,
     vao: glow::VertexArray,
-    data_tex: glow::Texture,
-    programs: [Option<CompiledProgram>; 10],
+    rows: glow::Texture,
+    sprites: glow::Texture,
+    field: Canvas,
+    pixels: Canvas,
+    sprite_program: Program,
+    /// `None`: not needed yet. `Some(None)`: does not compile on this machine.
+    bodies: [Option<Option<Program>>; BODIES.len()],
+    uploaded: u64,
+    instances: Vec<Sprite>,
+    halves: Vec<u16>,
 }
 
-/// Thread-safe lazy OpenGL 3.3 / GLSL 140 / GLES 3.00 shader bank for all 10 progress bars.
+/// Shared handle that creates its GL objects lazily on the render thread.
 #[derive(Default)]
-pub struct ProgressGpuBank {
-    inner: Mutex<Option<GpuResources>>,
-    failed: Mutex<bool>,
+pub struct Gpu {
+    state: Mutex<State>,
 }
 
-impl ProgressGpuBank {
+#[derive(Default)]
+enum State {
+    #[default]
+    Fresh,
+    Ready(Box<Resources>),
+    Failed,
+}
+
+impl Gpu {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    /// Compiles shaders lazily on the OpenGL render thread and executes the draw for `payload`.
-    pub fn paint(self: &Arc<Self>, gl: &glow::Context, payload: &ProgressDrawPayload) {
-        if *self.failed.lock().unwrap_or_else(|e| e.into_inner()) {
-            return;
-        }
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            match init_gpu_resources(gl) {
-                Ok(res) => *guard = Some(res),
+    pub fn paint(&self, gl: &glow::Context, frame: &Frame) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*state, State::Fresh) {
+            *state = match unsafe { Resources::new(gl) } {
+                Ok(res) => State::Ready(Box::new(res)),
                 Err(err) => {
-                    tracing::error!(error = %err, "failed to initialize adaptive progress bar GL shaders");
-                    *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                    return;
+                    tracing::error!("custom progress bar needs newer graphics drivers: {err}");
+                    State::Failed
                 }
-            }
+            };
         }
-        let Some(res) = guard.as_ref() else {
-            return;
-        };
-        let Some(prog) = res.programs[payload.genre.index()].as_ref() else {
-            return;
-        };
-
-        unsafe {
-            // Upload 256 x 4 RGBA32F simulation + particle data texture (~16 KB, <0.01ms!)
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(res.data_tex));
-            let bytes: &[u8] = std::slice::from_raw_parts(
-                payload.data_rgba.as_ptr() as *const u8,
-                payload.data_rgba.len() * std::mem::size_of::<f32>(),
-            );
-            gl.tex_sub_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                0,
-                0,
-                DATA_TEX_W as i32,
-                DATA_TEX_H as i32,
-                glow::RGBA,
-                glow::FLOAT,
-                glow::PixelUnpackData::Slice(Some(bytes)),
-            );
-
-            // Premultiplied alpha compositing (exact match with egui_glow):
-            // src.rgb * 1 + dst.rgb * (1 - src.a) => solid surfaces occlude & emissive glows ADD!
-            gl.enable(glow::BLEND);
-            gl.blend_equation_separate(glow::FUNC_ADD, glow::FUNC_ADD);
-            gl.blend_func_separate(
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE_MINUS_DST_ALPHA,
-                glow::ONE,
-            );
-            gl.disable(glow::DEPTH_TEST);
-            gl.disable(glow::CULL_FACE);
-
-            gl.use_program(Some(prog.program));
-            gl.uniform_1_i32(prog.u_data.as_ref(), 0);
-            gl.uniform_4_f32(
-                prog.u_rect.as_ref(),
-                payload.rect_uniform[0],
-                payload.rect_uniform[1],
-                payload.rect_uniform[2],
-                payload.rect_uniform[3],
-            );
-            gl.uniform_2_f32(prog.u_size.as_ref(), payload.size_pt[0], payload.size_pt[1]);
-            gl.uniform_1_f32(prog.u_progress.as_ref(), payload.progress);
-            gl.uniform_1_f32(prog.u_time.as_ref(), payload.time);
-            gl.uniform_4_f32(
-                prog.u_audio.as_ref(),
-                payload.audio[0],
-                payload.audio[1],
-                payload.audio[2],
-                payload.audio[3],
-            );
-            gl.uniform_4_f32(
-                prog.u_audio2.as_ref(),
-                payload.audio2[0],
-                payload.audio2[1],
-                payload.audio2[2],
-                payload.audio2[3],
-            );
-            gl.uniform_4_f32(
-                prog.u_interact.as_ref(),
-                payload.interact[0],
-                payload.interact[1],
-                payload.interact[2],
-                payload.interact[3],
-            );
-            gl.uniform_4_f32(
-                prog.u_accent.as_ref(),
-                payload.accent[0],
-                payload.accent[1],
-                payload.accent[2],
-                payload.accent[3],
-            );
-            gl.uniform_4_f32(
-                prog.u_extra.as_ref(),
-                payload.extra[0],
-                payload.extra[1],
-                payload.extra[2],
-                payload.extra[3],
-            );
-
-            gl.bind_vertex_array(Some(res.vao));
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            gl.bind_vertex_array(None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.use_program(None);
+        if let State::Ready(res) = &mut *state {
+            unsafe { res.draw(gl, frame) };
         }
     }
 
-    /// Cleanly releases OpenGL resources on window exit.
+    /// Releases the GL objects on window exit.
     pub fn destroy(&self, gl: &glow::Context) {
-        if let Some(res) = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let state = std::mem::take(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        if let State::Ready(res) = state {
             unsafe {
-                for p in res.programs.into_iter().flatten() {
-                    gl.delete_program(p.program);
+                for p in res.bodies.into_iter().flatten().flatten().chain([res.sprite_program]) {
+                    gl.delete_program(p.id);
                 }
-                gl.delete_texture(res.data_tex);
+                for t in [res.rows, res.sprites, res.field.id, res.pixels.id] {
+                    gl.delete_texture(t);
+                }
                 gl.delete_vertex_array(res.vao);
             }
         }
     }
 
-    /// Creates an `egui::PaintCallback` ready to hand to `painter.add(...)`.
-    pub fn make_callback(
-        self: &Arc<Self>,
-        rect: egui::Rect,
-        payload: ProgressDrawPayload,
-    ) -> egui::PaintCallback {
-        let bank = Arc::clone(self);
+    /// Creates a paint callback ready to hand to `painter.add(...)`.
+    pub fn callback(self: &Arc<Self>, rect: egui::Rect, frame: Frame) -> egui::PaintCallback {
+        let gpu = Arc::clone(self);
         egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
-                bank.paint(painter.gl(), &payload);
+                gpu.paint(painter.gl(), &frame);
             })),
         }
     }
 }
 
-fn glsl_header(ver: ShaderVersion) -> &'static str {
-    match ver {
-        ShaderVersion::Es300 => "#version 300 es\nprecision highp float;\nprecision highp int;\n",
-        ShaderVersion::Gl140 => "#version 140\n",
-        ShaderVersion::Gl120 | ShaderVersion::Es100 => "#version 140\n",
-    }
+/// Any plain-number slice as bytes for a GL upload.
+fn bytes<T: Copy>(values: &[T]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), std::mem::size_of_val(values)) }
 }
 
-fn init_gpu_resources(gl: &glow::Context) -> Result<GpuResources, String> {
-    let ver = ShaderVersion::get(gl);
-    let header = glsl_header(ver);
-    let vert_src = format!("{header}{VERT_BODY}");
+/// Converts to a 16-bit float; tiny values become zero.
+#[inline]
+fn half(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = (bits >> 16) & 0x8000;
+    let exp = ((bits >> 23) & 0xFF) as i32 - 112;
+    let magnitude = match exp {
+        i32::MIN..=0 => 0,
+        1..=30 => ((exp as u32) << 10) | ((bits >> 13) & 0x3FF),
+        _ => 0x7BFF,
+    };
+    (sign | magnitude) as u16
+}
 
-    unsafe {
-        let vao = gl
-            .create_vertex_array()
-            .map_err(|e| format!("create_vertex_array: {e}"))?;
-
-        let data_tex = gl
-            .create_texture()
-            .map_err(|e| format!("create_texture: {e}"))?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(data_tex));
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_WRAP_S,
-            glow::CLAMP_TO_EDGE as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_WRAP_T,
-            glow::CLAMP_TO_EDGE as i32,
-        );
-        let zeros = vec![0u8; DATA_TEX_W * DATA_TEX_H * 4 * std::mem::size_of::<f32>()];
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA32F as i32,
-            DATA_TEX_W as i32,
-            DATA_TEX_H as i32,
-            0,
-            glow::RGBA,
-            glow::FLOAT,
-            glow::PixelUnpackData::Slice(Some(&zeros)),
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
-
-        let mut programs: [Option<CompiledProgram>; 10] = Default::default();
-        let mut compiled_ok = 0usize;
-        for (idx, frag_body) in FRAG_SOURCES.iter().enumerate() {
-            let frag_src = format!("{header}{COMMON_GLSL}\n{frag_body}");
-            match compile_program(gl, &vert_src, &frag_src, idx) {
-                Ok(p) => {
-                    programs[idx] = Some(p);
-                    compiled_ok += 1;
-                }
-                Err(err) => {
-                    tracing::error!(shader_index = idx + 1, error = %err, "progress bar GLSL compile failed");
-                }
+impl Resources {
+    unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        let header = match ShaderVersion::get(gl) {
+            ShaderVersion::Es300 | ShaderVersion::Es100 => {
+                "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
             }
-        }
-        if compiled_ok == 0 {
-            gl.delete_texture(data_tex);
-            gl.delete_vertex_array(vao);
-            return Err("all 10 progress bar GLSL shaders failed to compile".into());
-        }
-        tracing::info!(
-            compiled_ok,
-            ?ver,
-            "initialized Genre-Adaptive Progress Lines OpenGL shader bank"
-        );
-        Ok(GpuResources {
+            ShaderVersion::Gl140 | ShaderVersion::Gl120 => "#version 140\n",
+        };
+        let sprite_program = compile(gl, header, SPRITE_VERT, SPRITE_FRAG)?;
+        let vao = gl.create_vertex_array()?;
+        let rows = texture(gl, glow::NEAREST)?;
+        allocate(gl, glow::RGBA32F, glow::FLOAT, [ROW_LEN, ROWS]);
+        let sprites = texture(gl, glow::NEAREST)?;
+        allocate(gl, glow::RGBA32F, glow::FLOAT, [SPRITE_ROW, SPRITE_ROWS]);
+        Ok(Self {
+            header,
             vao,
-            data_tex,
-            programs,
+            rows,
+            sprites,
+            field: Canvas { id: texture(gl, glow::LINEAR)?, size: [0, 0] },
+            pixels: Canvas { id: texture(gl, glow::NEAREST)?, size: [0, 0] },
+            sprite_program,
+            bodies: Default::default(),
+            uploaded: u64::MAX,
+            instances: Vec::new(),
+            halves: Vec::new(),
         })
     }
+
+    unsafe fn upload(&mut self, gl: &glow::Context, frame: &Frame) {
+        let pic = &frame.pic;
+        self.instances.clear();
+        let room = MAX_SPRITES - frame.over.len();
+        let back = pic.back.len().min(room);
+        self.instances.extend_from_slice(&pic.back[..back]);
+        self.instances.extend(pic.front.iter().take(room - back));
+        self.instances.extend_from_slice(&frame.over);
+        // Whole texture rows only.
+        const PER_ROW: usize = SPRITE_ROW / 3;
+        let lines = self.instances.len().div_ceil(PER_ROW);
+        self.instances.resize(lines * PER_ROW, Sprite::default());
+        if lines > 0 {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.sprites));
+            write(gl, glow::FLOAT, [SPRITE_ROW, lines], bytes(&self.instances));
+        }
+        if frame.serial == self.uploaded {
+            return;
+        }
+        self.uploaded = frame.serial;
+        if !pic.rows.is_empty() {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.rows));
+            write(gl, glow::FLOAT, [ROW_LEN, pic.rows.len() / ROW_LEN], bytes(&pic.rows));
+        }
+        if !pic.field.is_empty() {
+            self.halves.clear();
+            self.halves.extend(pic.field.texels.iter().flatten().map(|v| half(*v)));
+            self.field.fill(gl, glow::RGBA16F, glow::HALF_FLOAT, [pic.field.w, pic.field.h], bytes(&self.halves));
+        }
+        if !pic.pixels.px.is_empty() {
+            self.pixels.fill(gl, glow::RGBA8, glow::UNSIGNED_BYTE, [pic.pixels.w, pic.pixels.h], bytes(&pic.pixels.px));
+        }
+    }
+
+    unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame) {
+        let slot = &mut self.bodies[frame.genre.index()];
+        if slot.is_none() {
+            let source = BODIES[frame.genre.index()];
+            *slot = Some(match compile(gl, self.header, BODY_VERT, source) {
+                Ok(p) => Some(p),
+                Err(err) => {
+                    tracing::error!(style = ?frame.genre, "progress bar shader failed: {err}");
+                    None
+                }
+            });
+        }
+        gl.active_texture(glow::TEXTURE0);
+        self.upload(gl, frame);
+
+        // Premultiplied alpha: solid things cover what is behind them, light only adds.
+        gl.enable(glow::BLEND);
+        gl.blend_equation_separate(glow::FUNC_ADD, glow::FUNC_ADD);
+        gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE_MINUS_DST_ALPHA, glow::ONE);
+        gl.disable(glow::DEPTH_TEST);
+        gl.disable(glow::CULL_FACE);
+        gl.bind_vertex_array(Some(self.vao));
+        for (unit, tex) in [self.rows, self.field.id, self.pixels.id, self.sprites].into_iter().enumerate() {
+            gl.active_texture(glow::TEXTURE0 + unit as u32);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        }
+
+        let back = frame.pic.back.len().min(MAX_SPRITES - frame.over.len());
+        let front = frame.pic.front.len().min(MAX_SPRITES - frame.over.len() - back);
+        let uniforms = frame.uniforms.as_flattened();
+        let sprites = |from: usize, count: usize| {
+            if count > 0 {
+                gl.use_program(Some(self.sprite_program.id));
+                gl.uniform_4_f32_slice(self.sprite_program.uniforms.as_ref(), uniforms);
+                gl.uniform_1_i32(self.sprite_program.base.as_ref(), from as i32);
+                gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count as i32);
+            }
+        };
+        sprites(0, back);
+        if let Some(Some(body)) = &self.bodies[frame.genre.index()] {
+            gl.use_program(Some(body.id));
+            gl.uniform_4_f32_slice(body.uniforms.as_ref(), uniforms);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+        sprites(back, front + frame.over.len());
+
+        for unit in (0..4).rev() {
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        gl.bind_vertex_array(None);
+        gl.use_program(None);
+    }
 }
 
-unsafe fn compile_program(
-    gl: &glow::Context,
-    vert_src: &str,
-    frag_src: &str,
-    idx: usize,
-) -> Result<CompiledProgram, String> {
-    let vs = gl
-        .create_shader(glow::VERTEX_SHADER)
-        .map_err(|e| format!("vs create: {e}"))?;
-    gl.shader_source(vs, vert_src);
-    gl.compile_shader(vs);
-    if !gl.get_shader_compile_status(vs) {
-        let log = gl.get_shader_info_log(vs);
-        gl.delete_shader(vs);
-        return Err(format!("vs[{idx}] compile error: {log}"));
+impl Canvas {
+    unsafe fn fill(&mut self, gl: &glow::Context, format: u32, kind: u32, size: [usize; 2], data: &[u8]) {
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.id));
+        if self.size != size {
+            self.size = size;
+            allocate(gl, format, kind, size);
+        }
+        write(gl, kind, size, data);
     }
+}
 
-    let fs = gl
-        .create_shader(glow::FRAGMENT_SHADER)
-        .map_err(|e| format!("fs create: {e}"))?;
-    gl.shader_source(fs, frag_src);
-    gl.compile_shader(fs);
-    if !gl.get_shader_compile_status(fs) {
-        let log = gl.get_shader_info_log(fs);
-        gl.delete_shader(vs);
-        gl.delete_shader(fs);
-        return Err(format!("fs[{idx}] compile error: {log}"));
+unsafe fn texture(gl: &glow::Context, filter: u32) -> Result<glow::Texture, String> {
+    let id = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_2D, Some(id));
+    for (key, value) in [
+        (glow::TEXTURE_MIN_FILTER, filter),
+        (glow::TEXTURE_MAG_FILTER, filter),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+    ] {
+        gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
     }
+    Ok(id)
+}
 
-    let program = gl
-        .create_program()
-        .map_err(|e| format!("program create: {e}"))?;
-    gl.attach_shader(program, vs);
-    gl.attach_shader(program, fs);
-    gl.link_program(program);
-    gl.detach_shader(program, vs);
-    gl.detach_shader(program, fs);
-    gl.delete_shader(vs);
-    gl.delete_shader(fs);
+unsafe fn allocate(gl: &glow::Context, format: u32, kind: u32, size: [usize; 2]) {
+    let (w, h) = (size[0] as i32, size[1] as i32);
+    gl.tex_image_2d(glow::TEXTURE_2D, 0, format as i32, w, h, 0, glow::RGBA, kind, glow::PixelUnpackData::Slice(None));
+}
 
-    if !gl.get_program_link_status(program) {
-        let log = gl.get_program_info_log(program);
-        gl.delete_program(program);
-        return Err(format!("link[{idx}] error: {log}"));
+unsafe fn write(gl: &glow::Context, kind: u32, size: [usize; 2], data: &[u8]) {
+    let (w, h) = (size[0] as i32, size[1] as i32);
+    let data = glow::PixelUnpackData::Slice(Some(data));
+    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::RGBA, kind, data);
+}
+
+unsafe fn compile(gl: &glow::Context, header: &str, vert: &str, frag: &str) -> Result<Program, String> {
+    let stage = |kind, source: String| -> Result<glow::Shader, String> {
+        let shader = gl.create_shader(kind)?;
+        gl.shader_source(shader, &source);
+        gl.compile_shader(shader);
+        if gl.get_shader_compile_status(shader) {
+            return Ok(shader);
+        }
+        let log = gl.get_shader_info_log(shader);
+        gl.delete_shader(shader);
+        Err(log)
+    };
+    let vs = stage(glow::VERTEX_SHADER, format!("{header}{vert}"))?;
+    let fs = stage(glow::FRAGMENT_SHADER, format!("{header}{COMMON}\n#line 1\n{frag}")).inspect_err(|_| gl.delete_shader(vs))?;
+    let id = gl.create_program()?;
+    for s in [vs, fs] {
+        gl.attach_shader(id, s);
     }
+    gl.link_program(id);
+    for s in [vs, fs] {
+        gl.detach_shader(id, s);
+        gl.delete_shader(s);
+    }
+    if !gl.get_program_link_status(id) {
+        let log = gl.get_program_info_log(id);
+        gl.delete_program(id);
+        return Err(log);
+    }
+    gl.use_program(Some(id));
+    for (unit, name) in ["u_rows", "u_field", "u_pixels", "u_sprites"].into_iter().enumerate() {
+        gl.uniform_1_i32(gl.get_uniform_location(id, name).as_ref(), unit as i32);
+    }
+    gl.use_program(None);
+    Ok(Program { id, uniforms: gl.get_uniform_location(id, "u"), base: gl.get_uniform_location(id, "u_base") })
+}
 
-    Ok(CompiledProgram {
-        u_data: gl.get_uniform_location(program, "u_data"),
-        u_rect: gl.get_uniform_location(program, "u_rect"),
-        u_size: gl.get_uniform_location(program, "u_size"),
-        u_progress: gl.get_uniform_location(program, "u_progress"),
-        u_time: gl.get_uniform_location(program, "u_time"),
-        u_audio: gl.get_uniform_location(program, "u_audio"),
-        u_audio2: gl.get_uniform_location(program, "u_audio2"),
-        u_interact: gl.get_uniform_location(program, "u_interact"),
-        u_accent: gl.get_uniform_location(program, "u_accent"),
-        u_extra: gl.get_uniform_location(program, "u_extra"),
-        program,
-    })
+const _: () = assert!(std::mem::size_of::<Sprite>() == SPRITE_FLOATS * 4);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_floats_round_trip() {
+        let back = |h: u16| {
+            let (sign, exp, frac) = (h >> 15, i32::from(h >> 10 & 31), f32::from(h & 1023) / 1024.0);
+            let v = if exp == 0 { 0.0 } else { (1.0 + frac) * 2f32.powi(exp - 15) };
+            if sign == 1 { -v } else { v }
+        };
+        for v in [0.0, 0.5, 1.0, -1.0, 0.123, 3.75, -260.0, 1234.5] {
+            assert!((back(half(v)) - v).abs() <= v.abs() * 0.001, "{v}");
+        }
+        assert_eq!(half(1e-7), 0);
+        assert!(back(half(1e9)) > 60_000.0);
+    }
 }

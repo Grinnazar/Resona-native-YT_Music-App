@@ -9,7 +9,7 @@ use std::ops::{Add, Mul, Sub};
 use serde::Deserialize;
 
 /// Upper bound on bones per character; mirrors `MAX_BONES` in `sprite.vert`.
-pub const MAX_BONES: usize = 32;
+pub const MAX_BONES: usize = 48;
 pub const VERTEX_STRIDE: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -101,6 +101,13 @@ impl Affine {
         }
     }
 
+    /// Lays the line `from` on the line `to`, stretching only along it.
+    pub fn span(from: (V2, V2), to: (V2, V2)) -> Affine {
+        let (f, t) = (from.1 - from.0, to.1 - to.0);
+        let flat = Affine::pivot(from.0, v2(0.0, 0.0), -f.angle(), v2(1.0, 1.0));
+        Affine::pivot(v2(0.0, 0.0), to.0, t.angle(), v2(t.len() / f.len().max(1e-3), 1.0)).then_inner(&flat)
+    }
+
     pub fn rotation(&self) -> f32 {
         self.b.atan2(self.a)
     }
@@ -113,10 +120,27 @@ pub struct Joint {
     pub tip: V2,
 }
 
+/// One painted lock of hair: a strip of the atlas and the line it follows in the painting.
+#[derive(Debug, Clone)]
+pub struct Lock {
+    /// Falls in front of the body instead of behind it.
+    pub front: bool,
+    pub bone: usize,
+    pub width: f32,
+    /// Left, root, right, tip.
+    pub uv: [f32; 4],
+    pub path: Vec<V2>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Skeleton {
     pub first_index: i32,
     pub index_count: i32,
+    /// Where the front hair goes between the parts, as a position in the index buffer.
+    pub hair_index: Option<i32>,
+    pub locks: Vec<Lock>,
+    /// Atlas strips with a few loose strands: left, root, right, tip.
+    pub wisps: Vec<[f32; 4]>,
     pub joints: Vec<Joint>,
     names: HashMap<String, usize>,
 }
@@ -142,11 +166,25 @@ struct BoneJson {
 }
 
 #[derive(Deserialize)]
+struct LockJson {
+    group: String,
+    bone: usize,
+    width: f32,
+    uv: [f32; 4],
+    path: Vec<[f32; 2]>,
+}
+
+#[derive(Deserialize)]
 struct CharacterJson {
     name: String,
     first: i32,
     count: i32,
     bones: Vec<BoneJson>,
+    hair: Option<i32>,
+    #[serde(default)]
+    locks: Vec<LockJson>,
+    #[serde(default)]
+    wisps: Vec<[f32; 4]>,
 }
 
 #[derive(Deserialize)]
@@ -172,9 +210,23 @@ pub fn parse_skeletons(json: &str) -> Result<HashMap<String, Skeleton>, String> 
             names.insert(b.name, i);
             joints.push(Joint { parent, pos: v2(b.x, b.y), tip: v2(b.ex, b.ey) });
         }
+        if c.locks.iter().any(|l| l.bone >= joints.len() || l.path.len() < 3) {
+            return Err(format!("{}: broken lock of hair", c.name));
+        }
+        let locks = c
+            .locks
+            .into_iter()
+            .map(|l| Lock {
+                front: l.group == "front",
+                bone: l.bone,
+                width: l.width,
+                uv: l.uv,
+                path: l.path.iter().map(|p| v2(p[0], p[1])).collect(),
+            })
+            .collect();
         out.insert(
             c.name,
-            Skeleton { first_index: c.first, index_count: c.count, joints, names },
+            Skeleton { first_index: c.first, index_count: c.count, hair_index: c.hair, locks, wisps: c.wisps, joints, names },
         );
     }
     Ok(out)
@@ -294,7 +346,7 @@ pub struct StrandFeel {
     pub max_bend: f32,
 }
 
-fn wrap_angle(a: f32) -> f32 {
+pub fn wrap_angle(a: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     (a + PI).rem_euclid(TAU) - PI
 }
@@ -315,8 +367,8 @@ impl Strand {
         };
         if !self.ready {
             self.ready = true;
-            for i in 0..=n {
-                self.pts[i] = (head.apply(rest(i)), v2(0.0, 0.0));
+            for (i, p) in self.pts.iter_mut().enumerate().take(n + 1) {
+                *p = (head.apply(rest(i)), v2(0.0, 0.0));
             }
         }
         // Substeps keep the springs stable when the frame rate drops.
@@ -361,6 +413,9 @@ mod tests {
         Skeleton {
             first_index: 0,
             index_count: 0,
+            hair_index: None,
+            locks: Vec::new(),
+            wisps: Vec::new(),
             joints: vec![j(None, 0.0, 0.0), j(Some(0), 0.0, 0.0), j(Some(1), 12.0, 50.0), j(Some(2), 0.0, 100.0)],
             names: HashMap::new(),
         }
@@ -398,13 +453,15 @@ mod tests {
         let skeletons = parse_skeletons(super::super::assets::RIGS_JSON).unwrap();
         let (verts, idx) = parse_mesh(super::super::assets::RIGS_BIN).unwrap();
         let nv = verts.len() / VERTEX_STRIDE;
-        for i in idx.chunks_exact(2) {
-            assert!((u16::from_le_bytes([i[0], i[1]]) as usize) < nv);
+        for i in idx.as_chunks::<2>().0 {
+            assert!((u16::from_le_bytes(*i) as usize) < nv);
         }
         for (name, sk) in &skeletons {
             assert!((sk.first_index + sk.index_count) as usize * 2 <= idx.len(), "{name}");
-            for i in idx[sk.first_index as usize * 2..][..sk.index_count as usize * 2].chunks_exact(2) {
-                let v = &verts[u16::from_le_bytes([i[0], i[1]]) as usize * VERTEX_STRIDE..][..VERTEX_STRIDE];
+            assert_eq!(sk.hair_index.is_some(), !sk.locks.is_empty(), "{name}");
+            assert!(sk.hair_index.is_none_or(|h| h > sk.first_index && h < sk.first_index + sk.index_count && h % 3 == 0), "{name}");
+            for i in idx[sk.first_index as usize * 2..][..sk.index_count as usize * 2].as_chunks::<2>().0 {
+                let v = &verts[u16::from_le_bytes(*i) as usize * VERTEX_STRIDE..][..VERTEX_STRIDE];
                 let bones_ok = (0..4).all(|k| v[12 + k] == 0 || (v[8 + k] as usize) < sk.joints.len());
                 assert!(bones_ok, "{name}: weight on a missing bone");
                 assert_eq!(v[12..16].iter().map(|&w| u32::from(w)).sum::<u32>(), 255, "{name}");

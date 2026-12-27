@@ -65,6 +65,33 @@ impl OnsetGate {
     }
 }
 
+/// Cheap K-weighting stand-in: high-pass against sub rumble, then a +4 dB high shelf.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Weighting {
+    hp_state: f32,
+    hp_coeff: f32,
+    shelf_state: f32,
+    shelf_coeff: f32,
+}
+
+impl Weighting {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            hp_coeff: 1.0 - (-TAU * 60.0 / sample_rate).exp(),
+            shelf_coeff: 1.0 - (-TAU * 1_500.0 / sample_rate).exp(),
+            ..Default::default()
+        }
+    }
+
+    #[inline]
+    pub fn apply(&mut self, mono: f32) -> f32 {
+        self.hp_state += self.hp_coeff * (mono - self.hp_state);
+        let hp = mono - self.hp_state;
+        self.shelf_state += self.shelf_coeff * (hp - self.shelf_state);
+        hp + 0.58 * (hp - self.shelf_state)
+    }
+}
+
 pub(crate) struct SpectralAnalyzer {
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
@@ -75,11 +102,7 @@ pub(crate) struct SpectralAnalyzer {
     scratch: Vec<Complex<f32>>,
     prev_mag: Vec<f32>,
     sample_rate: f32,
-    // Cheap K-weighting stand-in: high-pass against sub rumble, then a +4 dB high shelf.
-    hp_state: f32,
-    hp_coeff: f32,
-    shelf_state: f32,
-    shelf_coeff: f32,
+    weighting: Weighting,
     mean_square: f32,
     ms_coeff: f32,
     flux: f32,
@@ -108,10 +131,7 @@ impl SpectralAnalyzer {
             scratch,
             prev_mag: vec![0.0; BINS],
             sample_rate: 48_000.0,
-            hp_state: 0.0,
-            hp_coeff: 0.0,
-            shelf_state: 0.0,
-            shelf_coeff: 0.0,
+            weighting: Weighting::default(),
             mean_square: 0.0,
             ms_coeff: 0.0,
             flux: 0.0,
@@ -129,8 +149,7 @@ impl SpectralAnalyzer {
     pub fn configure_rate(&mut self, sample_rate: u32) {
         let sr = sample_rate.max(8_000) as f32;
         self.sample_rate = sr;
-        self.hp_coeff = 1.0 - (-TAU * 60.0 / sr).exp();
-        self.shelf_coeff = 1.0 - (-TAU * 1_500.0 / sr).exp();
+        self.weighting = Weighting::new(sr);
         self.ms_coeff = 1.0 - (-1.0 / (LOUDNESS_TAU_SECS * sr)).exp();
     }
 
@@ -139,8 +158,7 @@ impl SpectralAnalyzer {
         self.prev_mag.fill(0.0);
         self.write = 0;
         self.since_hop = 0;
-        self.hp_state = 0.0;
-        self.shelf_state = 0.0;
+        self.weighting = Weighting::new(self.sample_rate);
         self.mean_square = 0.0;
         self.flux = 0.0;
         self.flux_ref = 0.1;
@@ -153,10 +171,7 @@ impl SpectralAnalyzer {
 
     #[inline]
     pub fn push(&mut self, mono: f32) {
-        self.hp_state += self.hp_coeff * (mono - self.hp_state);
-        let hp = mono - self.hp_state;
-        self.shelf_state += self.shelf_coeff * (hp - self.shelf_state);
-        let weighted = hp + 0.58 * (hp - self.shelf_state);
+        let weighted = self.weighting.apply(mono);
         self.mean_square += self.ms_coeff * (weighted * weighted - self.mean_square);
 
         self.ring[self.write] = mono;

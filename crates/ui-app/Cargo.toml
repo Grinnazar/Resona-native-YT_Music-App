@@ -23,6 +23,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 raw-window-handle.workspace = true
 directories.workspace = true
+rapier2d.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true

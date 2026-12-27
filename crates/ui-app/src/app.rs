@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use audio_engine::{AudioEngineHandle, AudioTelemetryHandle, AudioTelemetrySnapshot};
+use audio_engine::{AudioSpectrum, AudioEngineHandle, AudioTelemetryHandle, AudioTelemetrySnapshot};
 use egui::{Align2, Frame, Margin, PointerButton, RichText, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
@@ -30,6 +30,7 @@ use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, ReactiveLevel,
 use crate::tray::{self, CloseDecision, TrayController, WindowWakeTarget};
 use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress};
 use crate::views;
+use crate::views::bar_gallery::BarGallery;
 
 const MAX_NAV_HISTORY: usize = 50;
 const MAX_ARTIST_CACHE: usize = 16;
@@ -400,6 +401,8 @@ pub struct YtMusicApp {
     pub progress_bar: ProgressBarController,
     /// Living backdrop of the full-screen artwork view for rock & metal.
     pub metal_stage: MetalStage,
+    /// Only for `--demo-view bars`.
+    bar_gallery: Option<BarGallery>,
     smooth_progress: SmoothProgress,
     cached_position_ms: f64,
     view_transition_started: Option<Instant>,
@@ -704,6 +707,7 @@ impl YtMusicApp {
             scrub_dragging_ms: None,
             toast: None,
             metal_stage: MetalStage::default(),
+            bar_gallery: None,
             screenshot: ScreenshotState::new(cli.screenshot),
             recorder: None,
         };
@@ -721,8 +725,11 @@ impl YtMusicApp {
                 app.snapshot.position_ms = (dur as f64 * 0.56).round() as u64;
                 app.cached_position_ms = app.snapshot.position_ms as f64;
             }
+            if demo_view == DemoView::Bars {
+                app.bar_gallery = Some(BarGallery::new(cli.demo_progress, cli.demo_scrub_hover, cli.demo_size));
+            }
             if let Some(opts) = cli.record {
-                app.start_recording(opts);
+                app.start_recording(opts, cli.demo_progress);
             }
         } else {
             app.spawn_load_session(ctx);
@@ -789,20 +796,21 @@ impl YtMusicApp {
             position_secs: (self.cached_position_ms / 1000.0) as f32,
             duration_secs: self.snapshot.duration_ms as f32 / 1000.0,
             playing: matches!(self.snapshot.status, PlaybackStatus::Playing),
+            loudness: self.engine.song_loudness(&track.video_id),
         });
     }
 
-    fn start_recording(&mut self, opts: RecordOptions) {
+    fn start_recording(&mut self, opts: RecordOptions, style: Option<ProgressGenre>) {
         match Recorder::new(opts) {
             Ok(rec) => {
-                self.settings.progress_bar_style = ProgressBarStyle::Fixed(ProgressGenre::MetalHardRock);
+                self.settings.progress_bar_style = ProgressBarStyle::Fixed(style.unwrap_or(ProgressGenre::MetalHardRock));
                 self.settings.music_reactive_enabled = false;
                 self.settings.animations_enabled = true;
                 self.settings.saved_volume = 0.33;
                 self.snapshot.volume = 0.33;
                 self.snapshot.status = PlaybackStatus::Playing;
-                self.snapshot.duration_ms = (rec.duration_secs() * 1000.0) as u64;
-                self.snapshot.position_ms = 0;
+                self.snapshot.duration_ms = (rec.shown_duration_secs() * 1000.0) as u64;
+                self.snapshot.position_ms = (rec.shown_secs(0.0) * 1000.0) as u64;
                 if let Some(track) = self.snapshot.current_track.as_mut() {
                     track.title = rec.title();
                     track.artists = vec!["Resona".to_owned()];
@@ -840,6 +848,7 @@ impl YtMusicApp {
         }
         let mut last = (rec.now(), AudioTelemetrySnapshot::default());
         let duration_secs = rec.duration_secs() as f32;
+        let loudness = rec.loudness.clone();
         let input = |now, snap, secs: f64| StageInput {
             now,
             snap,
@@ -847,23 +856,65 @@ impl YtMusicApp {
             position_secs: secs as f32,
             duration_secs,
             playing: true,
+            loudness: loudness.clone(),
         };
-        if !self.metal_stage.has_art() {
+        let staged = self.metal_stage_wanted();
+        if staged && !self.metal_stage.has_art() {
             // Hold the clock until the artwork is on the GPU.
             self.metal_stage.update(&input(last.0, last.1, 0.0));
         } else if !rec.is_waiting_for_frame() && !rec.finished {
             for step in rec.advance() {
-                self.metal_stage.update(&input(step.now, step.snap, step.secs));
+                if staged {
+                    self.metal_stage.update(&input(step.now, step.snap, step.secs));
+                }
+                self.cached_position_ms = rec.shown_secs(step.secs) * 1000.0;
+                self.snapshot.position_ms = self.cached_position_ms as u64;
+                if let Some(gallery) = &mut self.bar_gallery {
+                    let progress = (rec.shown_secs(step.secs) / rec.shown_duration_secs()) as f32;
+                    gallery.step(step.secs as f32, progress, step.snap, &step.spectrum, step.now);
+                } else {
+                    self.update_progress_bar(step.snap, &step.spectrum, true, true, step.now);
+                }
                 last = (step.now, step.snap);
             }
-            self.snapshot.position_ms = (rec.secs() * 1000.0) as u64;
-            self.cached_position_ms = rec.secs() * 1000.0;
             rec.expect_frame();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         ctx.request_repaint();
         self.recorder = Some(rec);
         Some(last)
+    }
+
+    /// Advances the custom progress bar by one step. Returns `true` when the song's genre changed.
+    fn update_progress_bar(
+        &mut self,
+        snap: AudioTelemetrySnapshot,
+        spectrum: &AudioSpectrum,
+        is_playing: bool,
+        live: bool,
+        now: Instant,
+    ) -> bool {
+        let progress = if self.snapshot.duration_ms > 0 {
+            (self.effective_position_ms_f64() / self.snapshot.duration_ms as f64).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let track = self.snapshot.current_track.as_ref();
+        let meta_hints = track.and_then(|t| self.client.track_meta_hints(&t.video_id));
+        self.progress_bar.set_context_hint(self.current_genre_context_hint());
+        self.progress_bar.update_frame(
+            self.settings.custom_progress_bar_enabled,
+            self.settings.progress_bar_style,
+            track,
+            meta_hints.as_ref(),
+            progress,
+            is_playing,
+            live,
+            snap,
+            spectrum,
+            self.screenshot.is_active(),
+            now,
+        )
     }
 
     pub fn active_progress_genre(&self) -> ProgressGenre {
@@ -1026,6 +1077,9 @@ impl YtMusicApp {
                 };
                 self.back_stack
                     .push(NavDestination::Discover(DiscoverMode::Home));
+            }
+            DemoView::Bars => {
+                set_active_demo_track(0, 49_050);
             }
             DemoView::Auth => {
                 self.active_tab = NavTab::Discover;
@@ -3895,11 +3949,9 @@ impl YtMusicApp {
             animations_enabled,
             reactive_enabled || custom_progress_enabled,
         ) {
-            let interval = if custom_progress_enabled {
-                anim::TRANSITION_REPAINT_INTERVAL
-            } else {
-                anim::playing_repaint_interval(reactive_enabled, self.settings.music_reactive_level)
-            };
+            // "Subtle" is the low-power mode for the custom progress bar as well.
+            let level = self.settings.music_reactive_level;
+            let interval = anim::playing_repaint_interval(reactive_enabled || custom_progress_enabled, level);
             ctx.request_repaint_after(interval);
             return;
         }
@@ -4012,7 +4064,7 @@ impl eframe::App for YtMusicApp {
         }
 
         let window_visible = !minimized && !self.window_hidden.load(Ordering::Relaxed);
-        if window_visible && !self.screenshot.is_active() {
+        if window_visible && !self.screenshot.is_active() && self.recorder.is_none() {
             self.tray.wake_target().verify_visible_window_size(ctx);
         }
         let suppress_anim = !window_visible;
@@ -4036,6 +4088,11 @@ impl eframe::App for YtMusicApp {
             && !self.snapshot.muted;
         let reactive_live = telemetry_live && self.settings.music_reactive_enabled;
         self.telemetry.set_enabled(telemetry_live);
+        self.telemetry.want_detail(if custom_progress_enabled {
+            self.progress_bar.wanted_detail(self.settings.progress_bar_style)
+        } else {
+            0
+        });
         let recording = self.step_recording(ctx);
         let audio_snap = recording.map_or_else(|| self.telemetry.snapshot(), |(_, snap)| snap);
         let reactive_frame = if self.screenshot.is_active() && self.settings.music_reactive_enabled
@@ -4067,35 +4124,25 @@ impl eframe::App for YtMusicApp {
             );
         }
 
-        let cur_progress = if self.snapshot.duration_ms > 0 {
-            (self.effective_position_ms_f64() / self.snapshot.duration_ms as f64).clamp(0.0, 1.0)
-                as f32
-        } else {
-            0.0
-        };
-        let meta_hints = self
-            .snapshot
-            .current_track
-            .as_ref()
-            .and_then(|t| self.client.track_meta_hints(&t.video_id));
-        self.progress_bar
-            .set_context_hint(self.current_genre_context_hint());
-        if self.progress_bar.update_frame(
-            custom_progress_enabled,
-            self.settings.progress_bar_style,
-            self.snapshot.current_track.as_ref(),
-            meta_hints.as_ref(),
-            cur_progress,
-            is_playing && (focused || recording.is_some()) && window_visible,
-            telemetry_live || recording.is_some(),
-            audio_snap,
-            self.screenshot.is_active(),
-            recording.map_or_else(Instant::now, |(now, _)| now),
-        ) {
+        if recording.is_none()
+            && self.update_progress_bar(
+                audio_snap,
+                &self.telemetry.spectrum(),
+                is_playing && focused && window_visible,
+                telemetry_live,
+                Instant::now(),
+            )
+        {
             ctx.request_repaint();
         }
         if recording.is_none() {
             self.update_metal_stage(ctx, focused && window_visible, audio_snap);
+        }
+
+        if let Some(gallery) = &self.bar_gallery {
+            gallery.paint(ctx, &self.palette());
+            ctx.request_repaint();
+            return;
         }
 
         self.drain_async_results(ctx);
@@ -4247,6 +4294,9 @@ impl eframe::App for YtMusicApp {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(gl) = gl {
             self.progress_bar.destroy_gl(gl);
+            if let Some(gallery) = &self.bar_gallery {
+                gallery.destroy_gl(gl);
+            }
             self.metal_stage.destroy_gl(gl);
         }
         self.flush_debounced_volume_save(true);

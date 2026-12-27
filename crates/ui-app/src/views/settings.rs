@@ -391,7 +391,10 @@ fn render_appearance_card(
                     ),
                 }
             } else {
-                "Genre-adaptive animated shader progress bar (10 styles); uses classic studio fader when off".to_owned()
+                format!(
+                    "Animated progress bar with real physics in {} styles, picked by genre; classic fader when off",
+                    ProgressGenre::ALL.len()
+                )
             };
             setting_row(
                 ui,
@@ -671,7 +674,7 @@ fn render_progress_style_picker(
     active_genre: ProgressGenre,
     actions: &mut Vec<UiAction>,
 ) {
-    let mut items: Vec<(ProgressBarStyle, &str, Color32, String)> = Vec::with_capacity(11);
+    let mut items: Vec<(ProgressBarStyle, &str, Color32, String)> = Vec::with_capacity(ProgressGenre::ALL.len() + 1);
     items.push((
         ProgressBarStyle::Auto,
         "Auto",

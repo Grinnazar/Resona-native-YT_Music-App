@@ -81,9 +81,17 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - **Interface animations**: live 3-bar organic playing equalizer, smooth sub-millisecond scrub-bar interpolation, subtle artwork & karaoke breathing accents, smooth album-art fade-ins, tactile hover/press feedback, like pulse, and crisp view/toast transitions.
   - **Opt-in Music-Reactive Animations**: independent toggle in **Settings → Appearance** (Off by default) with **Subtle**, **Dynamic**, and **Vivid** intensity levels driven by a lock-free, zero-allocation PCM analyzer — powering live reactive EQ bars, pulsing artwork aura/scale, ambient canvas wash, expanding peak/drop ripple rings, and an elevated symmetric spectrum + orbiting sparks in the full-screen artwork and Karaoke views (`Dynamic` / `Vivid`).
   - **Strictly focus-gated**: continuous playback and reactive repaints pause immediately to zero continuous repaints whenever unfocused, minimized/hidden in tray, paused, muted, or disabled in Settings.
+- **Custom Music Progress Bar (13 styles, picked by genre)**:
+  - Every style is a small living scene with its own kind of physics instead of a looping animation, so it never plays the same way twice: molten lava and a koi pond in the rain (particle liquids), real smoke above a glowing tube, a garden that grows with the song, a piano that presses the keys you hear, lightning with roots, 808 hydraulics with gold chains, a neon laser road, guitar strings over a firefly meadow, constellations with star dust, wobbling jelly candy, and two styles in real pixel art: a ship on a stormy sea and a foggy graveyard.
+  - It listens closely while it is on screen: 32 frequency bands, the 88 piano notes, the waveform, kicks, snares and drops.
+  - It answers the mouse. Seeking back pushes the lava together until it spills over the playhead, seeking forward sends a flood wave after it, and on a pause time slows down to a standstill.
+  - A frame costs at most about half a millisecond of CPU time, most styles far less. Nothing is computed while the window is in the background, minimized or the song is paused, and the `Subtle` animation level draws a third fewer frames.
+  - The scenes (`crates/ui-app/src/progress_bar/scene` and `styles`) work at any size and know nothing about the bar around them. Toggle and style: **Settings → Appearance → Custom music progress bar**.
 - **Metal Stage (full-screen artwork, rock & metal only)**:
-  - A live concert on lava behind the artwork: guitarist, singer, a dancing couple, a circle pit, a lava golem, a dragon and a volcano, all choreographed from the song itself (beat tracking, spectral flux, loudness, noise-vs-tone). The volcano erupts at most once per song, and only on a truly heavy drop.
-  - Cut-out puppets animated on the GPU (`crates/ui-app/src/stage`), with nothing but the ~1 MB painted atlas shipped. It draws only while the overlay is open and focused, draws a third fewer frames on the `Subtle` animation level and frees its GPU memory when closed. Toggle: **Settings → Appearance → Metal stage**.
+  - A live concert on lava behind the artwork: guitarist, singer, a skeleton drummer who really hits what you hear, a pit full of fans (pogo, circle pit, wall of death, crowd surfing), a lava golem, a dragon and a volcano, all choreographed from the song itself (beat tracking, spectral flux, loudness, noise-vs-tone). The volcano erupts once per song, sometimes twice: the loudness of the *whole* song is measured in the background from the stream that is playing anyway (no second download for normal songs), and its hardest moments are picked before they are reached. Lava runs further down the slopes the louder the song gets, and the thin cracks around it are pitch black when it is quiet and glow exactly as bright as the song is loud. A small volcano on the horizon puffs along with loud drops, and has a full eruption of its own in every climax.
+  - The two leads play with power. The guitarist's strings glow and crackle with the riffs; in the eruption the guitar goes up and calls the lightning that sets off the small volcano. The singer's voice leaves the microphone as waves and runs down the cable; the scream of the eruption shatters the lava raining on the stage. Nothing of it shows when the music is quiet.
+  - Their hair is simulated with the [Rapier](https://rapier.rs) physics engine: every painted lock is a chain of small bodies with inertia, weight, wind and springs, so it swings, whips and settles with each move.
+  - Cut-out puppets animated on the GPU (`crates/ui-app/src/stage`), with nothing but 1.5 MB of painted art shipped. It draws only while the overlay is open and focused, draws a third fewer frames on the `Subtle` animation level and frees its GPU memory when closed. The people are painted and rigged by a script (`tools/stage-art`). Toggle: **Settings → Appearance → Metal stage**.
 - **Clickable Artist Pages**:
   - Click any artist link (Player Bar, Karaoke stage, Discover, Search, Liked Songs, Playlists/Albums, Queue) to open full YouTube Music Artist pages with hero banners, subscriber counts, expandable bio, **Top Songs** (*See all songs*), **Albums**, **Singles & EPs**, and **Fans Might Also Like**.
 - **Interactive UI Polish**:
@@ -189,15 +197,19 @@ OPTIONS:
     --install                                                                       Register Resona as a native desktop app
     --uninstall                                                                     Remove desktop registration, shortcuts, and installed binary
     --screenshot <path>                                                             Render, save PNG screenshot, and exit
-    --demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings>
+    --demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings|bars>
                                                                                     Seed deterministic demo data for UI preview
+                                                                                    (bars: every progress bar style on one page, for recordings)
     --demo-cover <indigo|emerald|amber|crimson|magenta|cyan|violet|black|silver|teal>
                                                                                     Select demo cover art palette
     --demo-scrub-hover                                                              Show hovered scrub knob & timestamp pill in demo mode
     --demo-scale <0.85..1.50>                                                       Override UI scale factor for screenshots & previews
+    --demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|stars|pixel|goth|pop>
+                                                                                    Select the custom progress bar style
     --demo-record <out.mp4|out/%03d.png>                                            Render the artwork overlay to a video or stills (needs ffmpeg)
     --demo-audio <file.wav>                                                         16-bit WAV that drives the recording
     --demo-from <secs> / --demo-to <secs> / --demo-fps <n>                          Range and frame rate of the recording
+    --demo-seek <0..1>                                                              Where in a longer song the recording pretends to start
     --demo-size <WxH>                                                               Window size for demos & recordings
     -V, --version                                                                   Print version information
     -h, --help                                                                      Print help message

@@ -59,6 +59,31 @@ vec3 lava_lake(vec2 p, vec3 paint, float shore) {
     return mix(c, vec3(0.80, 0.30, 0.13), 0.38 * far);
 }
 
+// Lava streams down the small volcano: distance along the closest one and distance across it.
+const int STREAM_POINTS = 30;
+const vec2 STREAMS[STREAM_POINTS] = vec2[STREAM_POINTS](
+    vec2(619, 857), vec2(622, 868), vec2(612, 881), vec2(616, 895), vec2(630, 909), vec2(645, 934),
+    vec2(622, 858), vec2(641, 882), vec2(664, 903), vec2(684, 919), vec2(700, 944), vec2(706, 968),
+    vec2(629, 860), vec2(655, 879), vec2(690, 897), vec2(724, 915), vec2(758, 928), vec2(792, 936),
+    vec2(603, 857), vec2(588, 872), vec2(577, 890), vec2(562, 911), vec2(552, 934), vec2(538, 958),
+    vec2(610, 862), vec2(603, 884), vec2(600, 906), vec2(592, 929), vec2(594, 952), vec2(586, 974)
+);
+vec2 far_stream(vec2 p) {
+    vec2 best = vec2(1.0e4, 1.0e4);
+    for (int k = 0; k < STREAM_POINTS / 6; k++) {
+        float run = 0.0;
+        for (int i = 0; i < 5; i++) {
+            vec2 a = STREAMS[k * 6 + i], d = STREAMS[k * 6 + i + 1] - a;
+            float l = length(d);
+            float u = clamp(dot(p - a, d) / (l * l), 0.0, 1.0);
+            float off = length(p - a - d * u);
+            if (off < best.y) best = vec2(run + u * l + float(k) * 9.0, off);
+            run += l;
+        }
+    }
+    return best;
+}
+
 void main() {
     float t = u_time.x;
     vec2 p = v_p;
@@ -120,33 +145,71 @@ void main() {
     float ripple = texture(u_noise, vec2(l * 0.0062, s * 0.0030 - u_time.y * 0.135)).r;
     float streak = texture(u_noise, vec2(l * 0.0170 + 0.3, s * 0.0040 - u_time.y * 0.235)).a;
     float lumps = texture(u_noise, vec2(l * 0.0078 + 0.6, s * 0.0024 - u_time.y * 0.120)).g;
-    float main_v = maps.g;
+    // Volume decides how far lava has run down: dry rock when quiet, every vein full when loud.
+    float uneven = 80.0 * (texture(u_noise, p * 0.0031).r - 0.5);
+    float behind = u_veins.x - s - uneven;                     // distance behind the running front
+    float wet = smoothstep(20.0, 90.0, u_veins.x);
+    float hot_ = smoothstep(0.0, 210.0, behind);               // the front itself is already crusting over
+    float main_v = maps.g * smoothstep(0.0, 26.0, behind - 0.09 * l * l) * wet;
     float flood = smoothstep(0.60 - 0.30 * front, 0.82 - 0.26 * front, glow.r + 0.20 * (ripple - 0.5)) * front;
     float river = max(main_v, flood);
     float river_heat = 0.70 + 0.34 * (ripple - 0.5) + (0.46 + 0.24 * u_erupt.x) * (streak - 0.5) + 0.09 * u_music.z + 0.10 * u_music.x - 0.07 * u_erupt.x;
     river_heat -= 0.22 * smoothstep(0.52, 0.74, lumps) * (1.0 + 0.3 * u_erupt.x);
     river_heat -= 0.20 * smoothstep(10.0, 40.0, abs(l)) * (1.0 - front);
-    river_heat *= mix(0.66, 1.0, smoothstep(0.25, 0.95, river));
+    river_heat *= mix(0.66, 1.0, smoothstep(0.25, 0.95, river)) * mix(0.58, 1.0, max(hot_, front));
+    river_heat -= 0.26 * smoothstep(870.0, 970.0, p.y);        // sinks into the haze as a dull red glow
     col = mix(col, lava_ramp(river_heat), river * smoothstep(0.0, 0.5, river));
 
-    // Small veins: a soft ember glow in quiet parts, running lava once the song is loud.
-    float small_v = maps.b * (1.0 - main_v);
-    float loud = max(u_music.y, u_erupt.x);
-    float breath = 0.80 + 0.20 * sin(t * 1.3 + s * 0.012);
+    // Small veins: black cracks in the rock, lit exactly as bright as the song is loud right now.
+    float lit = max(u_veins.z, u_erupt.x);
+    float crack_ = (0.5 - maps.b) * 24.0;                      // px from the vein's edge, negative inside
+    float thin_out = (1.0 - main_v) * (1.0 - 0.65 * smoothstep(800.0, 960.0, p.y));
+    float cold = (1.0 - smoothstep(-1.1, 1.1, crack_)) * thin_out;
+    col = mix(col, vec3(0.022, 0.015, 0.020), 0.80 * cold);
+    float rim_ = crack_ + mix(1.2, -1.4 - 0.8 * u_music.z * lit, lit);
+    float small_v = (1.0 - smoothstep(-1.1, 1.1, rim_)) * thin_out;
     float run = texture(u_noise, vec2((p.x + p.y * 0.4) * 0.006, s * 0.0062 - u_time.z * 0.40)).r;
     float pulse = pow(0.5 + 0.5 * sin(s * 0.024 - u_time.z * 7.0), 5.0);
-    vec3 ember = lava_ramp(0.33 + 0.10 * breath + 0.10 * (run - 0.5));
-    vec3 lit = lava_ramp(0.60 + 0.46 * (run - 0.45) + 0.30 * pulse + 0.12 * u_music.z);
-    col = mix(col, mix(ember, lit, loud), clamp(small_v * 1.15, 0.0, 1.0));
-    col += vec3(1.0, 0.33, 0.07) * (glow.r * (0.06 + 0.10 * u_music.x + 0.10 * u_music.z * u_music.y + 0.14 * u_erupt.x)
-                                  + glow.g * (0.07 * breath + loud * (0.12 + 0.16 * u_music.z))) * (1.0 - river * 0.6);
+    float vein_heat = 0.42 + 0.26 * lit + 0.40 * (run - 0.45) + lit * (0.16 * pulse + 0.08 * u_music.z);
+    vein_heat -= 0.24 * smoothstep(-3.6, 0.4, rim_);           // darker, cooler banks
+    col = mix(col, lava_ramp(vein_heat), small_v * lit);
+    float shine = wet * smoothstep(-20.0, 120.0, behind);
+    col += vec3(1.0, 0.33, 0.07) * (shine * glow.r * (0.06 + 0.10 * u_music.x + 0.10 * u_music.z * u_music.y + 0.14 * u_erupt.x)
+                                  + glow.g * lit * (0.16 + 0.12 * u_music.z * lit)) * (1.0 - river * 0.6);
+
+    // ── small volcano on the horizon ──
+    vec2 fd = p - FAR_CRATER;
+    float fr = length(fd * vec2(0.8, 1.0));
+    if (fr < 260.0) {
+        // Its painted streaks are redder than the rock around them.
+        float streak_ = smoothstep(0.06, 0.24, col.r - col.b) * smoothstep(-6.0, 4.0, fd.y) * smoothstep(190.0, 40.0, fr);
+        float crawl = 0.55 + 0.9 * texture(u_noise, vec2(p.x * 0.008, p.y * 0.008 - t * 0.09)).r;
+        col += vec3(1.0, 0.34, 0.07) * u_veins.y * (streak_ * 0.75 * crawl + 0.55 * exp(-fr / 20.0) + 0.16 * exp(-fr / 85.0));
+        if (u_far.x > 0.5) {
+            vec2 wob_ = (texture(u_noise, p * 0.016).rg - 0.5) * 9.0;
+            vec2 st = far_stream(p + wob_);
+            float lead = u_far.x - st.x;
+            float wide = mix(5.6, 2.6, clamp(st.x / 150.0, 0.0, 1.0)) * smoothstep(0.0, 26.0, lead);
+            float body = smoothstep(wide + 0.9, wide - 0.9, st.y) * step(0.0, lead);
+            float melt = texture(u_noise, vec2(st.x * 0.012 - t * 0.21, st.y * 0.03 + 0.4)).r;
+            col *= 1.0 - 0.42 * smoothstep(40.0, 5.0, st.y) * smoothstep(0.0, 30.0, lead);   // scorched rock
+            float haze_ = 1.0 - 0.75 * smoothstep(930.0, 985.0, p.y);
+            col = mix(col, lava_ramp(0.78 + 0.46 * (melt - 0.45) - 0.20 * st.y / max(wide, 0.5) + 0.12 * u_far.y), body * haze_);
+            col += vec3(1.0, 0.33, 0.07) * exp(-st.y / 8.0) * smoothstep(-8.0, 30.0, lead) * 0.26 * haze_;
+        }
+    }
+    // Its eruption lights up the hills and the clouds around it.
+    if (u_far.y > 0.0) {
+        float flick = 0.85 + 0.15 * sin(t * 17.0) * sin(t * 7.3);
+        col += vec3(0.62, 0.20, 0.06) * u_far.y * flick * (0.42 * exp(-fr / 120.0) + 0.24 * exp(-fr / 330.0)) * (0.35 + 1.3 * dot(col, vec3(0.4)));
+    }
 
     // Boiling crater.
     vec2 cd = (p - CRATER) * vec2(1.0, 1.9);
     float boil = texture(u_noise, p * 0.006 + vec2(0.0, -t * 0.12)).r;
     float pit = exp(-dot(cd, cd) / 9500.0);
-    col += vec3(1.0, 0.50, 0.13) * pit * (0.10 + 0.30 * (boil - 0.4) + 0.24 * u_music.x + 0.22 * u_music.z * u_music.y + 0.45 * u_erupt.x);
-    col += vec3(1.0, 0.36, 0.10) * exp(-length(cd) / 260.0) * (0.06 + 0.16 * u_music.x + 0.20 * u_erupt.x);
+    col += vec3(1.0, 0.50, 0.13) * pit * (0.10 + 0.30 * (boil - 0.4) + 0.24 * u_music.x + 0.22 * u_music.z * u_music.y + 0.45 * max(u_erupt.x, u_veins.w));
+    col += vec3(1.0, 0.36, 0.10) * exp(-length(cd) / 260.0) * (0.06 + 0.16 * u_music.x + 0.20 * max(u_erupt.x, u_veins.w));
 
     // Light shafts fanning out of the crater: a faint shimmer that every loud kick pushes higher.
     vec2 rd = p - CRATER - vec2(0.0, 24.0);

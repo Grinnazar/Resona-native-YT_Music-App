@@ -86,14 +86,14 @@ where
                 .ok_or_else(|| "missing view name after --demo-view".to_owned())?;
             let view = DemoView::parse(&val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, or settings"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, settings, or bars"
                 )
             })?;
             opts.demo_view = Some(view);
         } else if let Some(val) = arg.strip_prefix("--demo-view=") {
             let view = DemoView::parse(val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, or settings"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, search, karaoke, artwork, artist, auth, style, settings, or bars"
                 )
             })?;
             opts.demo_view = Some(view);
@@ -121,7 +121,7 @@ where
             opts.demo_scale = Some(parse_demo_scale(&val)?);
         } else if let Some(val) = arg.strip_prefix("--demo-scale=") {
             opts.demo_scale = Some(parse_demo_scale(val)?);
-        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-fps" | "--demo-size")) =
+        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-seek" | "--demo-fps" | "--demo-size")) =
             Some(arg.split('=').next().unwrap_or_default())
         {
             let val = match arg.split_once('=') {
@@ -140,6 +140,7 @@ where
                 "--demo-audio" => rec.audio = PathBuf::from(&val),
                 "--demo-from" => rec.from_secs = number()?,
                 "--demo-to" => rec.to_secs = Some(number()?),
+                "--demo-seek" => rec.seek = Some(number()?),
                 "--demo-fps" => rec.fps = Some(number()?),
                 _ => {
                     let (w, h) = val
@@ -155,14 +156,14 @@ where
                 .ok_or_else(|| "missing style after --demo-progress".to_owned())?;
             let genre = ProgressGenre::parse_cli(&val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, or constellation"
+                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, stars, pixel, goth, or pop"
                 )
             })?;
             opts.demo_progress = Some(genre);
         } else if let Some(val) = arg.strip_prefix("--demo-progress=") {
             let genre = ProgressGenre::parse_cli(val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, or constellation"
+                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, stars, pixel, goth, or pop"
                 )
             })?;
             opts.demo_progress = Some(genre);
@@ -190,17 +191,18 @@ fn print_usage() {
          \t--install                                                  Install desktop entry, icons & shortcuts\n\
          \t--uninstall                                                Remove desktop entry, icons & shortcuts\n\
          \t--screenshot <path>                                        Render, save PNG screenshot, and exit\n\
-         \t--demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings>\n\
+         \t--demo-view <home|explore|liked|playlists|search|karaoke|artwork|artist|auth|style|settings|bars>\n\
          \t                                                           Seed deterministic demo data for UI preview\n\
          \t--demo-cover <indigo|emerald|amber|crimson|magenta|cyan|teal|violet|black|silver>\n\
          \t                                                           Override active demo album cover color\n\
          \t--demo-scrub-hover                                         Force scrub-bar hover preview for screenshots\n\
          \t--demo-scale <0.85..1.50>                                  Override UI scale factor for screenshots & previews\n\
-         \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|constellation>\n\
+         \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|stars|pixel|goth|pop>\n\
          \t                                                           Override adaptive progress bar concept for previews\n\
          \t--demo-record <video.mp4> --demo-audio <song.wav>          Render the artwork view for a song into a video (needs ffmpeg)\n\
          \t--demo-from <s> --demo-to <s> --demo-fps <n> --demo-size <WxH>\n\
          \t                                                           Part, frame rate and window size of that video\n\
+         \t--demo-seek <0..1>                                         Where in a longer song that video pretends to start\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
         updater::CURRENT_VERSION
@@ -279,7 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_title("Resona — Native YouTube Music")
         .with_app_id("resona")
         .with_inner_size(cli.demo_size.unwrap_or([1280.0, 760.0]))
-        .with_min_inner_size([960.0, 620.0])
+        .with_min_inner_size(cli.demo_size.map_or([960.0, 620.0], |[w, h]| [w.min(960.0), h.min(620.0)]))
         .with_icon(theme::load_app_icon());
 
     let native_options = eframe::NativeOptions {

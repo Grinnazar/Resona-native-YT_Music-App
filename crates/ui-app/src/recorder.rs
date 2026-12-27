@@ -5,12 +5,15 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use audio_engine::{AudioTelemetrySnapshot, OfflineAnalyzer};
+use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot, OfflineAnalyzer, SongLoudness, SongLoudnessStatus};
 
 /// Simulation step; output frames are whole multiples of it.
 const STEPS_PER_SEC: f64 = 60.0;
+/// Song length shown while `--demo-seek` is used.
+const PRETEND_SECS: f64 = 220.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct RecordOptions {
@@ -20,6 +23,8 @@ pub struct RecordOptions {
     pub from_secs: f64,
     pub to_secs: Option<f64>,
     pub fps: Option<f64>,
+    /// Pretend the audio is the part of a longer song that starts at this fraction of it.
+    pub seek: Option<f64>,
 }
 
 /// One simulation step's worth of input.
@@ -28,6 +33,7 @@ pub struct RecordStep {
     pub now: Instant,
     pub secs: f64,
     pub snap: AudioTelemetrySnapshot,
+    pub spectrum: AudioSpectrum,
 }
 
 pub struct Recorder {
@@ -35,6 +41,7 @@ pub struct Recorder {
     pcm: Vec<f32>,
     rate: u32,
     analyzer: OfflineAnalyzer,
+    pub loudness: SongLoudnessStatus,
     epoch: Instant,
     step: u64,
     encoder: Option<Child>,
@@ -58,7 +65,7 @@ fn parse_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
                 return Err("only 16-bit PCM mono/stereo WAV is supported".into());
             };
             let data = &bytes[body..(body + len).min(bytes.len())];
-            let mono = data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0);
+            let mono = data.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0);
             return Ok((rate, if ch == 1 { mono.flat_map(|s| [s, s]).collect() } else { mono.collect() }));
         }
         at = body + len + (len & 1);
@@ -72,6 +79,7 @@ impl Recorder {
         let (rate, pcm) = parse_wav(&bytes).map_err(|e| format!("{}: {e}", opts.audio.display()))?;
         Ok(Self {
             opts,
+            loudness: SongLoudnessStatus::Ready(Arc::new(SongLoudness::measure(&pcm, rate))),
             pcm,
             rate,
             analyzer: OfflineAnalyzer::new(rate),
@@ -89,6 +97,19 @@ impl Recorder {
 
     pub fn secs(&self) -> f64 {
         self.step as f64 / STEPS_PER_SEC
+    }
+
+    /// Length the progress bar should show.
+    pub fn shown_duration_secs(&self) -> f64 {
+        match self.opts.seek {
+            Some(_) => self.duration_secs().max(PRETEND_SECS),
+            None => self.duration_secs(),
+        }
+    }
+
+    /// Position the progress bar should show after `secs` of audio.
+    pub fn shown_secs(&self, secs: f64) -> f64 {
+        self.opts.seek.unwrap_or(0.0).clamp(0.0, 1.0) * self.shown_duration_secs() + secs
     }
 
     pub fn now(&self) -> Instant {
@@ -126,7 +147,7 @@ impl Recorder {
                 let at = |s: u64| ((s as f64 / STEPS_PER_SEC * f64::from(self.rate)) as usize * 2).min(self.pcm.len());
                 let snap = self.analyzer.feed(&self.pcm[at(self.step)..at(self.step + 1)]);
                 self.step += 1;
-                RecordStep { now: self.now(), secs: self.secs(), snap }
+                RecordStep { now: self.now(), secs: self.secs(), snap, spectrum: self.analyzer.spectrum() }
             })
             .collect()
     }
@@ -162,8 +183,11 @@ impl Recorder {
         cmd.args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &self.fps().to_string(), "-i", "-"]);
         if is_video(&self.opts.out) {
             cmd.args(["-ss", &self.opts.from_secs.to_string(), "-i"]).arg(&self.opts.audio);
-            cmd.args(["-map", "0:v", "-map", "1:a", "-shortest", "-c:v", "libx264", "-preset", "medium", "-crf", "19"]);
-            cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "192k"]);
+            cmd.args(["-map", "0:v", "-map", "1:a", "-shortest", "-pix_fmt", "yuv420p", "-b:v", "14M", "-b:a", "192k"]);
+            if !self.opts.out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm")) {
+                cmd.args(h264_encoder().map(|name| ["-c:v", name]).iter().flatten());
+                cmd.args(["-movflags", "+faststart"]);
+            }
         }
         cmd.arg(&self.opts.out)
             .stdin(Stdio::piped())
@@ -178,6 +202,13 @@ impl Recorder {
         let status = child.wait().map_err(|e| e.to_string())?;
         if status.success() { Ok(()) } else { Err(format!("ffmpeg failed: {status}")) }
     }
+}
+
+/// The ffmpeg of some Linux distributions comes without x264.
+fn h264_encoder() -> Option<&'static str> {
+    let list = Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().ok()?;
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    ["libx264", "libopenh264"].into_iter().find(|name| list.split_whitespace().any(|word| word == *name))
 }
 
 fn is_video(path: &Path) -> bool {

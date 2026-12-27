@@ -1,12 +1,17 @@
 //! The cast: turns music cues into posed characters and the physical events they cause
-//! (dust, lava splashes, dragon fire).
+//! (dust, lava splashes, dragon fire). The guitarist, the golem and the dragon live here; the
+//! singer, the drummer and the pit have their own modules.
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
-use super::director::{Cues, DragonAct, hash01, smoothstep};
-use super::moves::{DanceMixer, Dance, Humanoid, Moves, hop_arc, on_beat};
+use super::director::{Cues, DragonAct, STRIKES, hash01, smoothstep};
+use super::drummer::Drummer;
+use super::hair::{HairFeel, HairMesh, HairParts, Mane, RIBBON_BONE};
+use super::moves::{Humanoid, Moves, hop_arc, on_beat};
+use super::pit::Pit;
 use super::rig::{Affine, MAX_BONES, Pose, Skeleton, StrandFeel, V2, v2};
+use super::singer::Singer;
 
 /// Where a sprite sits in the back-to-front order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,6 +29,7 @@ pub struct SpriteDraw {
     pub first_index: i32,
     pub index_count: i32,
     pub bones: [[f32; 4]; MAX_BONES * 2],
+    pub bone_count: usize,
     /// Colour multiplier and opacity.
     pub tint: [f32; 4],
     /// Rim light, lava heat boost, haze, waterline (canvas y, or a huge value).
@@ -32,6 +38,20 @@ pub struct SpriteDraw {
     pub mirror: f32,
     /// Ground contact for the soft shadow: centre and half width.
     pub shadow: Option<(V2, f32)>,
+    pub hair: Option<HairParts>,
+}
+
+impl SpriteDraw {
+    /// Hangs simulated hair between the parts of this figure.
+    pub(super) fn wear(&mut self, sk: &Skeleton, mane: &Mane, mesh: &mut HairMesh) {
+        let split = sk.hair_index.unwrap_or(self.first_index + self.index_count);
+        self.hair = Some(mane.weave(split, mesh));
+        // Ribbons come in stage coordinates already.
+        let b = RIBBON_BONE as usize;
+        self.bones[b * 2] = [1.0, 0.0, 0.0, 0.0];
+        self.bones[b * 2 + 1] = [0.0, 1.0, 0.0, 0.0];
+        self.bone_count = MAX_BONES;
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +71,27 @@ pub struct FireBreath {
     pub far: bool,
 }
 
+/// Where the guitar is, for everything that comes out of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Guitar {
+    /// The visible strings: below and above the fretting hand.
+    pub strings: [(V2, V2); 2],
+    pub headstock: V2,
+    /// Where the pick hits the strings.
+    pub pick: V2,
+}
+
+/// The microphone and what goes into it.
+#[derive(Debug, Clone, Copy)]
+pub struct Mic {
+    pub at: V2,
+    /// Direction the voice goes.
+    pub aim: f32,
+    pub voice: f32,
+    /// The scream of the eruption, `0.0..=1.0`.
+    pub scream: f32,
+}
+
 #[derive(Default)]
 pub struct CastFrame {
     pub sprites: Vec<SpriteDraw>,
@@ -59,16 +100,21 @@ pub struct CastFrame {
     /// Waist of the golem while it stands in the lava, with how far it is out.
     pub golem_waist: Option<(V2, f32)>,
     pub cable: Vec<V2>,
+    /// Voice travelling down the cable, evenly spaced from the microphone to the amplifier.
+    pub cable_glow: Vec<f32>,
+    pub guitar: Option<Guitar>,
+    pub mic: Option<Mic>,
+    pub hair: HairMesh,
 }
 
-const NO_CLIP: f32 = 1.0e6;
-const HAIR: StrandFeel = StrandFeel { stiff_root: 230.0, stiff_tip: 85.0, damping: 5.0, force: v2(-60.0, 90.0), max_bend: 0.42 };
+pub(super) const NO_CLIP: f32 = 1.0e6;
+pub(super) const HAIR: StrandFeel = StrandFeel { stiff_root: 230.0, stiff_tip: 85.0, damping: 5.0, force: v2(-60.0, 90.0), max_bend: 0.42 };
 
-fn chase(cur: &mut f32, target: f32, dt: f32, tau: f32) {
+pub(super) fn chase(cur: &mut f32, target: f32, dt: f32, tau: f32) {
     *cur += (1.0 - (-dt / tau).exp()) * (target - *cur);
 }
 
-fn sprite(sk: &Skeleton, pose: &Pose, place: &Affine, layer: Layer) -> SpriteDraw {
+pub(super) fn sprite(sk: &Skeleton, pose: &Pose, place: &Affine, layer: Layer) -> SpriteDraw {
     let mut bones = [[0.0; 4]; MAX_BONES * 2];
     pose.emit(sk, place, &mut bones);
     SpriteDraw {
@@ -76,23 +122,25 @@ fn sprite(sk: &Skeleton, pose: &Pose, place: &Affine, layer: Layer) -> SpriteDra
         first_index: sk.first_index,
         index_count: sk.index_count,
         bones,
+        bone_count: sk.joints.len().min(MAX_BONES),
         tint: [1.0; 4],
         look: [0.5, 0.0, 0.0, NO_CLIP],
         mirror: if place.a * place.d < 0.0 { -1.0 } else { 1.0 },
         shadow: None,
+        hair: None,
     }
 }
 
 /// Random strolling inside a range: picks a new spot every few bars.
 #[derive(Default)]
-struct Stroll {
+pub(super) struct Stroll {
     x: f32,
     goal: f32,
     block: i32,
 }
 
 impl Stroll {
-    fn step(&mut self, cues: &Cues, dt: f32, seed: u32, range: (f32, f32), beats: f32) -> f32 {
+    pub fn step(&mut self, cues: &Cues, dt: f32, seed: u32, range: (f32, f32), beats: f32) -> f32 {
         let block = (cues.beat / beats).floor() as i32;
         if block != self.block {
             self.block = block;
@@ -107,20 +155,20 @@ impl Stroll {
 }
 
 /// Smoothly weighted set of looping animations; exactly one is the target at a time.
-struct Repertoire<const N: usize> {
-    w: [f32; N],
-    block: i32,
-    current: usize,
+pub(super) struct Repertoire<const N: usize> {
+    pub w: [f32; N],
+    pub block: i32,
+    pub current: usize,
 }
 
 impl<const N: usize> Repertoire<N> {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut w = [0.0; N];
         w[0] = 1.0;
         Self { w, block: i32::MIN, current: 0 }
     }
 
-    fn step(&mut self, dt: f32, tau: f32) {
+    pub fn step(&mut self, dt: f32, tau: f32) {
         for (i, w) in self.w.iter_mut().enumerate() {
             chase(w, if i == self.current { 1.0 } else { 0.0 }, dt, tau);
         }
@@ -136,10 +184,16 @@ struct Guitarist {
     body: Humanoid,
     pose: Pose,
     guitar: usize,
+    /// The whole forearm of the hand on the neck: painted for when the guitar does not hide it.
+    forearm: usize,
+    folded: bool,
     set: Repertoire<5>,
     stroll: Stroll,
     strum: f32,
     tilt: f32,
+    /// How far he is into raising the guitar for the lightning.
+    calling: f32,
+    mane: Mane,
 }
 
 impl Guitarist {
@@ -164,10 +218,15 @@ impl Guitarist {
                 [Self::GROOVE, Self::STALK, Self::POWER][(r * 3.0) as usize % 3]
             };
         }
+        // Neck to the sky: he is about to call the lightning.
+        let calling = cues.eruption.map_or(0.0, |t| {
+            STRIKES.iter().map(|s| smoothstep(s - 0.75, s - 0.12, t) * (1.0 - smoothstep(s + 0.75, s + 1.25, t))).fold(0.0, f32::max)
+        });
         if erupting {
-            self.set.current = Self::BANG;
+            self.set.current = if calling > 0.0 { Self::POWER } else { Self::BANG };
         }
         self.set.step(dt, 0.22);
+        chase(&mut self.calling, calling, dt, 0.07);
 
         let hit = on_beat(b);
         let w2 = (TAU * b * 0.5).sin();
@@ -223,14 +282,29 @@ impl Guitarist {
             + self.set.w[Self::POWER] * (-0.26 - 0.10 * lean_back)
             + self.set.w[Self::BANG] * (-0.10 - 0.10 * hit)
             + self.set.w[Self::KICK] * (-0.12 - 0.22 * leap)
-            + self.set.w[Self::STALK] * 0.07 * w4;
+            + self.set.w[Self::STALK] * 0.07 * w4
+            - 0.24 * self.calling
+            - 0.10 * cues.omen;
         chase(&mut self.tilt, tilt, dt, 0.06);
-        self.pose.turn(&self.sk, self.guitar, self.tilt);
+        // Held out in front of him while he points it at the sky.
+        self.pose.turn_with(&self.sk, self.guitar, self.tilt, v2(26.0, -10.0) * self.calling, v2(1.0, 1.0));
         let gm = self.pose.at(&self.sk, self.guitar);
         // Fretting arm follows the neck, strumming hand sweeps across the strings.
         if let Some(arm) = &self.body.arms[1] {
             let wrist = self.sk.joints[arm.fore].tip;
-            self.pose.reach(&self.sk, arm.upper, arm.fore, wrist, gm.apply(wrist));
+            let sleeve = (self.sk.joint(self.forearm), self.sk.joints[self.forearm].tip);
+            let none = v2(0.0, 0.0);
+            let elbow = self.pose.point(&self.sk, arm.upper, self.sk.joint(arm.fore));
+            let hand = gm.apply(wrist + v2(-4.0, -4.0));
+            self.folded = (hand - elbow).len() > if self.folded { 39.0 } else { 41.5 };
+            if self.folded {
+                // The elbow stays down and the forearm stands up behind the neck.
+                self.pose.set(arm.fore, Affine::pivot(self.sk.joint(arm.fore), elbow, 0.0, none));
+                self.pose.set(self.forearm, Affine::span(sleeve, (elbow, hand)));
+            } else {
+                self.pose.reach(&self.sk, arm.upper, arm.fore, wrist, gm.apply(wrist));
+                self.pose.set(self.forearm, Affine::pivot(sleeve.0, gm.apply(wrist), 0.0, none));
+            }
         }
         let rate = if cues.loud > 0.5 { 2.0 } else { 1.0 };
         let playing = smoothstep(0.02, 0.25, cues.energy);
@@ -244,364 +318,29 @@ impl Guitarist {
             self.pose.reach(&self.sk, arm.upper, arm.fore, wrist, target);
             self.pose.set(hand, Affine::pivot(wrist, target, gm.rotation() + 0.16 * self.strum, v2(1.0, 1.0)));
         }
-        let feel = StrandFeel { force: v2(-160.0, 60.0 + 260.0 * self.set.w[Self::BANG]), stiff_tip: 60.0, ..HAIR };
-        self.body.hair(&self.sk, &mut self.pose, dt, feel);
+        let g = |x: f32, y: f32| gm.apply(v2(x, y));
+        out.guitar = Some(Guitar {
+            strings: [(g(328.0, 991.0), g(410.0, 907.0)), (g(432.0, 885.0), g(456.0, 861.0))],
+            headstock: g(488.0, 842.0),
+            pick: g(322.0, 1002.0),
+        });
+        // The wind blows his mane away from the volcano; loose and heavy while he headbangs.
+        let bang = self.set.w[Self::BANG];
+        // In calm parts the storm rests too and the mane hangs down.
+        let calm = 1.0 - smoothstep(0.15, 0.60, cues.energy_slow);
+        let feel = HairFeel {
+            flow: v2(-1.30, 0.75 + 0.20 * bang),
+            push: v2(-120.0, -40.0) * (0.4 + 0.6 * cues.energy) + v2(500.0, 2_100.0) * calm,
+            gusts: 420.0 + 500.0 * cues.energy,
+            stiffness: 1.0 - 0.45 * bang - 0.30 * calm,
+        };
+        self.mane.step(&self.pose.at(&self.sk, self.mane.bone()), dt, feel);
 
         let mut s = sprite(&self.sk, &self.pose, &Affine::IDENTITY, Layer::Front);
         s.shadow = Some((self.body.ground + v2(x, 6.0), 190.0));
         s.look[0] = 0.75;
+        s.wear(&self.sk, &self.mane, &mut out.hair);
         out.sprites.push(s);
-    }
-}
-
-// ───────────────────────────── singer ─────────────────────────────
-
-struct Singer {
-    sk: Skeleton,
-    body: Humanoid,
-    pose: Pose,
-    set: Repertoire<4>,
-    stroll: Stroll,
-    voice: f32,
-    cable: Vec<(V2, V2)>,
-}
-
-impl Singer {
-    const SING: usize = 0;
-    const SCREAM: usize = 1;
-    const FIST: usize = 2;
-    const BANG: usize = 3;
-    /// Where the cable leaves the microphone in the painting.
-    const PLUG: V2 = v2(2222.0, 932.0);
-    const CABLE_END: V2 = v2(2585.0, 1302.0);
-
-    fn step(&mut self, cues: &Cues, dt: f32, seed: u32, out: &mut CastFrame) {
-        let b = cues.beat;
-        let erupting = cues.eruption_env > 0.12;
-        let block = (b / 8.0).floor() as i32;
-        if block != self.set.block || cues.eruption_now {
-            self.set.block = block;
-            let r = hash01(seed ^ (block as u32).wrapping_mul(389) ^ 0x77);
-            self.set.current = if cues.energy_slow < 0.3 {
-                Self::SING
-            } else if cues.loud > 0.5 {
-                [Self::SCREAM, Self::FIST, Self::BANG, Self::SCREAM, Self::SING][(r * 5.0) as usize % 5]
-            } else {
-                [Self::SING, Self::FIST, Self::SING][(r * 3.0) as usize % 3]
-            };
-        }
-        if erupting {
-            let t = cues.eruption.unwrap_or(0.0);
-            self.set.current = if t < 2.4 { Self::SCREAM } else { Self::BANG };
-        }
-        self.set.step(dt, 0.24);
-
-        let hit = on_beat(b);
-        let w2 = (TAU * b * 0.5).sin();
-        let w4 = (TAU * b * 0.25 + 0.6).sin();
-        let shake = (TAU * b * 4.0).sin() * 0.5 + (TAU * b * 5.7).sin() * 0.5;
-        // Phrases: roughly three beats of voice, one beat of breath, opened further by the mids.
-        let phrase = smoothstep(0.0, 0.10, (b * 0.25).fract()) * (1.0 - smoothstep(0.74, 0.84, (b * 0.25).fract()));
-        let syllable = 0.55 + 0.45 * (TAU * b * 1.0 + 0.9).sin().abs();
-        let voice = phrase * syllable * (0.35 + 0.65 * cues.mid.max(cues.energy)) * smoothstep(0.03, 0.2, cues.energy);
-        chase(&mut self.voice, voice.max(self.set.w[Self::SCREAM] * phrase), dt, 0.05);
-
-        // Free arm is index 1 (painted out to the side), the microphone hand is solved by IK.
-        let sing = Moves {
-            sway: 0.022 * w2, crouch: 0.014 * hit, lean: 0.05 * w4, chest: 0.05 * w2,
-            head: 0.05 * hit - 0.06 * w4,
-            arm: [[0.0; 3], [0.18 + 0.22 * w4, 0.20 + 0.25 * w2, 0.2 * w2]], ..Default::default()
-        };
-        let scream = Moves {
-            sway: 0.05 + 0.008 * shake, crouch: 0.085 + 0.015 * hit, lean: 0.34 + 0.04 * hit, chest: 0.12 + 0.012 * shake,
-            head: 0.10 + 0.05 * hit + 0.02 * shake,
-            arm: [[0.0; 3], [0.55 + 0.12 * hit + 0.05 * shake, 0.35 + 0.08 * shake, 0.25]], ..Default::default()
-        };
-        let fist = Moves {
-            sway: 0.015 * w2, crouch: 0.025 * hit, lean: -0.10 + 0.05 * hit, chest: -0.04,
-            head: -0.10 + 0.14 * hit,
-            arm: [[0.0; 3], [1.75 - 0.30 * hit, 0.45 - 0.55 * hit, -0.15 * hit]], ..Default::default()
-        };
-        let bang = Moves {
-            sway: 0.02 * w4, crouch: 0.05 + 0.03 * hit, lean: 0.06 + 0.40 * hit, chest: 0.02 + 0.14 * hit,
-            head: -0.50 + 1.15 * hit,
-            arm: [[0.0; 3], [0.30 - 0.35 * hit, 0.35 * hit, 0.0]], ..Default::default()
-        };
-        let mut m = Moves::default();
-        for (mv, w) in [sing, scream, fist, bang].iter().zip(self.set.w) {
-            m.add_scaled(mv, w);
-        }
-        m.jaw = (self.voice - 0.45) * 1.5;
-        let x = self.stroll.step(cues, dt, seed ^ 0xA3, (-52.0, 34.0), 8.0);
-        let feet = self.body.feet.update(dt, x, 22.0, 0.30 - 0.10 * cues.energy);
-        if self.body.feet.landed.is_some() && cues.energy > 0.3 {
-            out.events.push(StageEvent::Dust { at: self.body.ground + v2(x, 0.0), power: 0.25 });
-        }
-        self.body.pose(&self.sk, &mut self.pose, &m, v2(x, 0.0), feet);
-
-        // Mic stays at the mouth while singing and drops in front of the chest during headbangs.
-        if let Some(arm) = self.body.arms[0].clone() {
-            let hand = arm.hand.unwrap_or(arm.fore);
-            let wrist = self.sk.joint(hand);
-            let head = self.pose.at(&self.sk, self.body.head);
-            let chest = self.pose.at(&self.sk, self.body.chest);
-            let down = self.set.w[Self::BANG];
-            let at_mouth = head.apply(wrist + v2(0.0, -1.0));
-            let low = chest.apply(wrist + v2(-6.0, 52.0));
-            let target = at_mouth.lerp(low, down);
-            self.pose.reach(&self.sk, arm.upper, arm.fore, wrist, target);
-            let rot = head.rotation() * (1.0 - down) + (chest.rotation() - 0.25) * down;
-            self.pose.set(hand, Affine::pivot(wrist, target, rot, v2(1.0, 1.0)));
-            let plug = self.pose.point(&self.sk, hand, Self::PLUG);
-            self.step_cable(plug, dt);
-        }
-        let feel = StrandFeel { force: v2(150.0, 80.0 + 200.0 * self.set.w[Self::BANG]), ..HAIR };
-        self.body.hair(&self.sk, &mut self.pose, dt, feel);
-
-        // Two rounds of corner cutting turn the rope nodes into a smooth curve.
-        let mut line: Vec<V2> = self.cable.iter().map(|p| p.0).collect();
-        for _ in 0..2 {
-            let ends = (line[0], line[line.len() - 1]);
-            line = std::iter::once(ends.0)
-                .chain(line.windows(2).flat_map(|w| [w[0].lerp(w[1], 0.25), w[0].lerp(w[1], 0.75)]))
-                .chain(std::iter::once(ends.1))
-                .collect();
-        }
-        out.cable = line;
-        let mut s = sprite(&self.sk, &self.pose, &Affine::IDENTITY, Layer::Front);
-        s.shadow = Some((self.body.ground + v2(x, 6.0), 170.0));
-        s.look[0] = 0.75;
-        out.sprites.push(s);
-    }
-
-    /// Verlet rope with a floor.
-    fn step_cable(&mut self, plug: V2, dt: f32) {
-        const N: usize = 22;
-        const SEG: f32 = 33.0;
-        if self.cable.is_empty() {
-            self.cable = (0..N)
-                .map(|i| {
-                    let t = i as f32 / (N - 1) as f32;
-                    let mut p = plug.lerp(Self::CABLE_END, t);
-                    p.y = (p.y + 340.0 * (PI * t).sin()).min(1290.0);
-                    (p, p)
-                })
-                .collect();
-        }
-        let steps = (dt / 0.012).ceil().clamp(1.0, 6.0) as usize;
-        let h = dt / steps as f32;
-        for _ in 0..steps {
-            for (p, q) in &mut self.cable {
-                let vel = (*p - *q) * (1.0 - 1.6 * h);
-                *q = *p;
-                *p = *p + vel + v2(0.0, 1500.0 * h * h);
-            }
-            for _ in 0..10 {
-                self.cable[0].0 = plug;
-                self.cable[N - 1].0 = Self::CABLE_END;
-                for i in 0..N - 1 {
-                    let d = self.cable[i + 1].0 - self.cable[i].0;
-                    let fix = d * (0.5 * (1.0 - SEG / d.len().max(1e-3)));
-                    self.cable[i].0 = self.cable[i].0 + fix;
-                    self.cable[i + 1].0 = self.cable[i + 1].0 - fix;
-                }
-                // Rubber resists bending, which irons out kinks.
-                for i in 1..N - 1 {
-                    let mid = (self.cable[i - 1].0 + self.cable[i + 1].0) * 0.5;
-                    self.cable[i].0 = self.cable[i].0.lerp(mid, 0.10);
-                }
-                for (i, (p, q)) in self.cable.iter_mut().enumerate() {
-                    let floor = 1262.0 + 30.0 * i as f32 / N as f32;
-                    if p.y > floor {
-                        p.y = floor;
-                        // Friction: a cable on rock doesn't slide much.
-                        q.x += (p.x - q.x) * 0.4;
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ───────────────────────────── the pair ─────────────────────────────
-
-struct Partner {
-    sk: Skeleton,
-    body: Humanoid,
-    pose: Pose,
-    home: f32,
-}
-
-/// Two people, one routine: rock step, twirl, swinging each other around, banging heads together.
-struct Pair {
-    her: Partner,
-    him: Partner,
-    /// Half turns around each other, and the target.
-    turn: f32,
-    turn_goal: f32,
-    step_block: i32,
-    twirl: f32,
-    together: f32,
-}
-
-impl Pair {
-    const CENTER: V2 = v2(676.0, 1204.0);
-    const HANDS: V2 = v2(689.0, 1021.0);
-
-    fn step(&mut self, cues: &Cues, dt: f32, out: &mut CastFrame) {
-        let b = cues.beat;
-        let lively = smoothstep(0.25, 0.55, cues.energy_slow.max(cues.energy * 0.8));
-        let wild = cues.eruption_env;
-        let phrase = b.rem_euclid(16.0);
-        let beat_no = b.floor() as i32;
-        if beat_no != self.step_block {
-            self.step_block = beat_no;
-            let n = beat_no.rem_euclid(16);
-            let swing = wild > 0.2 && beat_no % 2 == 0 || lively > 0.5 && matches!(n, 8 | 10);
-            if swing {
-                self.turn_goal += 1.0;
-            }
-            if lively > 0.5 && (n == 4 || (wild > 0.2 && n == 12)) {
-                self.twirl = 1.0;
-            }
-        }
-        let spin_speed = cues.bpm / 60.0 / 1.4;
-        self.turn = (self.turn + dt * spin_speed).min(self.turn_goal);
-        self.twirl = (self.twirl - dt * cues.bpm / 60.0 / 1.5).max(0.0);
-        let turning = smoothstep(0.0, 0.1, self.turn_goal - self.turn);
-        let bang = if (12.0..16.0).contains(&phrase) || (wild > 0.2 && phrase < 4.0) { lively } else { 0.0 };
-        chase(&mut self.together, bang, dt, 0.2);
-
-        // Eased half turn: cos goes 1 → -1 as they swing past each other.
-        let done = self.turn.floor();
-        let theta = PI * (done + smoothstep(0.0, 1.0, self.turn - done));
-        let hit = on_beat(b);
-        let w1 = (TAU * b).sin();
-        let w2 = (TAU * b * 0.5).sin();
-        let rock = lively * (1.0 - self.together);
-
-        // Joined hands trace a circle in the rock step and pump when they bang heads.
-        let grip = v2(12.0 * w2 * rock, 9.0 * w1 * rock - 14.0 * hit * self.together - 16.0 * turning);
-        let free = 1.0 - smoothstep(0.0, 0.15, self.twirl) * smoothstep(0.0, 0.25, 1.0 - (self.twirl - 0.75).max(0.0) * 4.0);
-        let hop = (0.045 * hop_arc(b) * lively + 0.07 * hop_arc(b) * wild) * (1.0 - self.together * 0.7);
-
-        for (who, side) in [(&mut self.her, -1.0f32), (&mut self.him, 1.0)] {
-            let her = side < 0.0;
-            // Counter-moving rock step: together on one, apart on two.
-            let step_in = -side * w2 * 0.045 * rock;
-            let twirl_now = if her { self.twirl } else { 0.0 };
-            let m = Moves {
-                hop,
-                // They lean back before banging heads, or they would crack their skulls.
-                sway: step_in + side * (0.055 + 0.03 * hit) * self.together + 0.015 * (TAU * b * 0.25).sin() * (1.0 - lively),
-                crouch: 0.03 * hit * (0.4 + 0.6 * lively) + 0.03 * self.together,
-                lean: -0.10 * turning - 0.05 * rock * w2 + self.together * (0.02 + 0.17 * hit),
-                chest: 0.07 * w2 * rock * side,
-                head: 0.14 * hit * (1.0 - self.together) + self.together * (-0.28 + 0.88 * hit),
-                jaw: 0.0,
-                arm: if her {
-                    [
-                        [0.15 * w1 * lively - 0.55 * (1.0 - lively) - 0.4 * self.together * hit, 0.25 * hit * lively - 0.3 * (1.0 - lively), 0.0],
-                        [0.9 * (1.0 - free), 0.5 * (1.0 - free), 0.0],
-                    ]
-                } else {
-                    [
-                        [0.3 * (1.0 - free), 0.3 * hit * (1.0 - free), 0.0],
-                        [0.12 - 0.35 * hit * lively - 0.7 * (1.0 - lively), 0.3 * w1 * lively, 0.0],
-                    ]
-                },
-                foot: [
-                    v2(0.0, -0.045 * lively * w2.max(0.0)),
-                    v2(0.0, -0.045 * lively * (-w2).max(0.0)),
-                ],
-            };
-            who.body.pose(&who.sk, &mut who.pose, &m, v2(0.0, 0.0), Default::default());
-
-            // Whichever arm is on the partner's side holds on.
-            let joined = if her { 1 } else { 0 };
-            if let Some(arm) = who.body.arms[joined].clone() {
-                let hand = arm.hand.unwrap_or(arm.fore);
-                let wrist = who.sk.joint(hand);
-                let palm = who.sk.joints[hand].tip;
-                let loose = who.pose.point(&who.sk, hand, wrist);
-                let held = Self::HANDS + grip + v2(0.0, -hop * who.body.height) + (wrist - palm);
-                who.pose.reach(&who.sk, arm.upper, arm.fore, wrist, loose.lerp(held, free));
-            }
-            let hair = StrandFeel { force: v2(side * 80.0 - 260.0 * turning * side, 120.0 + 200.0 * self.together), ..HAIR };
-            who.body.hair(&who.sk, &mut who.pose, dt, hair);
-
-            let cos = theta.cos();
-            let flat = |c: f32| c.signum() * c.abs().max(0.5);
-            // A twirl is a full extra turn on the spot.
-            let twirl_cos = (TAU * smoothstep(0.0, 1.0, twirl_now)).cos();
-            let sx = flat(cos) * flat(twirl_cos);
-            let depth = theta.sin() * side * 13.0;
-            let scale = 1.0 + depth * 0.004;
-            let x = Self::CENTER.x + (who.home - Self::HANDS.x) * cos;
-            let place = Affine::pivot(v2(who.home, Self::CENTER.y), v2(x, Self::CENTER.y + depth), 0.0, v2(sx * scale, scale));
-            let mut s = sprite(&who.sk, &who.pose, &place, Layer::Ground);
-            s.look = [0.65, 0.0, 0.0, NO_CLIP];
-            s.shadow = Some((v2(x, Self::CENTER.y + depth + 6.0), 74.0));
-            out.sprites.push(s);
-            if cues.kick_now && lively > 0.4 || turning > 0.5 && hash01((b * 97.0) as u32) < 0.3 {
-                out.events.push(StageEvent::Dust { at: v2(x, Self::CENTER.y + depth), power: 0.35 + 0.5 * wild });
-            }
-        }
-    }
-}
-
-// ───────────────────────────── circle crowd ─────────────────────────────
-
-struct Dancer {
-    sk: Skeleton,
-    body: Humanoid,
-    pose: Pose,
-    mix: DanceMixer,
-    seed: u32,
-    mirror: f32,
-    slot: f32,
-    was_air: bool,
-}
-
-struct Circle {
-    dancers: Vec<Dancer>,
-    spin: f32,
-}
-
-impl Circle {
-    const CENTER: V2 = v2(1968.0, 1166.0);
-    const RADIUS: V2 = v2(196.0, 44.0);
-
-    fn step(&mut self, cues: &Cues, dt: f32, out: &mut CastFrame) {
-        // The ring slowly rotates like a circle pit; people only travel while they are in the air
-        // or stepping, so nobody slides.
-        let pit = 0.10 * cues.loud + 0.35 * cues.eruption_env;
-        self.spin += dt * pit;
-        let n = self.dancers.len() as f32;
-        for d in &mut self.dancers {
-            let m = d.mix.step(cues, dt, d.seed);
-            let a = TAU * (d.slot / n) + self.spin;
-            let place_at = Self::CENTER + v2(Self::RADIUS.x * a.cos(), Self::RADIUS.y * a.sin());
-            let depth = a.sin();
-            d.body.pose(&d.sk, &mut d.pose, &m, v2(0.0, 0.0), Default::default());
-            let hair = StrandFeel { force: v2(0.0, 220.0), ..HAIR };
-            d.body.hair(&d.sk, &mut d.pose, dt, hair);
-            let scale = 0.93 + 0.13 * depth;
-            let place = Affine::pivot(d.body.ground, place_at, 0.0, v2(d.mirror * scale, scale));
-            let mut s = sprite(&d.sk, &d.pose, &place, Layer::Ground);
-            let far = 0.5 - 0.5 * depth;
-            s.look = [0.60, 0.0, 0.02 + 0.17 * far, NO_CLIP];
-            s.tint = [1.0 - 0.10 * far, 1.0 - 0.14 * far, 1.0 - 0.10 * far, 1.0];
-            s.shadow = Some((place_at + v2(0.0, 4.0), 58.0 * scale * (1.0 - 1.8 * m.hop)));
-            out.sprites.push(s);
-
-            let air = m.hop > 0.03;
-            let stomp = d.was_air && !air || cues.kick_now && !d.mix.is(Dance::Sway) && hash01(d.seed ^ (cues.beat * 4.0) as u32) < 0.4;
-            d.was_air = air;
-            if stomp {
-                out.events.push(StageEvent::Dust { at: place_at, power: 0.45 + 0.5 * cues.eruption_env });
-            }
-        }
     }
 }
 
@@ -614,7 +353,12 @@ struct Golem {
     clock: f32,
     x: f32,
     threw: i32,
+    /// Fragments released in the current throw.
+    released: u32,
 }
+
+/// Fragments of lava in one throw.
+const THROWN_BLOBS: u32 = 27;
 
 impl Golem {
     const WAIST: V2 = v2(1792.0, 1000.0);
@@ -679,17 +423,23 @@ impl Golem {
                 chest += dir * (0.16 * scoop - 0.18 * fling);
                 shift.x += dir * (16.0 * scoop - 14.0 * fling);
                 let n = 10 + (beat8 * 0.5).floor() as i32;
-                if s > 0.55 && self.threw != n && height > 0.8 {
-                    self.threw = n;
+                if s > 0.55 && height > 0.8 {
+                    if self.threw != n {
+                        self.threw = n;
+                        self.released = 0;
+                    }
+                    // The handful leaves as a short stream, not as one lump.
+                    let due = (THROWN_BLOBS as f32 * ((s - 0.55) / 0.16).min(1.0)).ceil() as u32;
                     let hand = v2(if left { 1668.0 } else { 1955.0 } + self.x, 690.0);
-                    for k in 0..9 {
-                        let r = |q: u32| hash01((b * 100.0) as u32 ^ (k * 77 + q));
+                    for k in self.released..due {
+                        let r = |q: u32| hash01((n as u32 * 7_919) ^ ((b / 16.0) as u32 * 104_729) ^ (k * 77 + q));
                         out.events.push(StageEvent::LavaThrow {
-                            at: hand + v2(64.0 * (r(1) - 0.5), 70.0 * (r(2) - 0.5)),
+                            at: hand + v2(90.0 * (r(1) - 0.5), 90.0 * (r(2) - 0.5)),
                             vel: v2(-dir * (430.0 * r(3) - 130.0) + 90.0 * (r(4) - 0.5), -360.0 - 620.0 * r(5)),
                             size: 7.0 + 15.0 * r(6) * r(6),
                         });
                     }
+                    self.released = due.max(self.released);
                 }
             } else {
                 // Shaking both fists, one after the other: properly irritated.
@@ -853,8 +603,8 @@ impl Dragon {
 pub struct Cast {
     guitarist: Guitarist,
     singer: Singer,
-    pair: Pair,
-    circle: Circle,
+    drummer: Drummer,
+    pit: Pit,
     golem: Golem,
     dragon: Dragon,
     seed: u32,
@@ -863,48 +613,21 @@ pub struct Cast {
 impl Cast {
     pub fn new(rigs: &HashMap<String, Skeleton>, seed: u32) -> Result<Cast, String> {
         let get = |n: &str| rigs.get(n).cloned().ok_or_else(|| format!("rig {n} is missing"));
-        let human = |n: &str, facing: f32| -> Result<(Skeleton, Humanoid), String> {
-            let sk = get(n)?;
-            let body = Humanoid::new(&sk, facing).ok_or_else(|| format!("rig {n} is not a humanoid"))?;
-            Ok((sk, body))
-        };
-        let partner = |n: &str, facing: f32| -> Result<Partner, String> {
-            let (sk, body) = human(n, facing)?;
-            let home = body.ground.x;
-            Ok(Partner { sk, body, pose: Pose::default(), home })
-        };
-        // Everyone in the ring looks roughly towards its middle; neighbours never share a sprite.
-        let ring: [(&str, f32, f32); 10] = [
-            ("r4", -1.0, 1.0), ("r3", 0.0, 1.0), ("r6", -1.0, 1.0), ("r1", 0.0, 1.0), ("r2", 1.0, 1.0),
-            ("r7", 0.0, 1.0), ("r6", -1.0, -1.0), ("r3", 0.0, -1.0), ("r4", -1.0, -1.0), ("r1", 0.0, -1.0),
-        ];
-        let mut dancers = Vec::new();
-        for (i, (n, facing, mirror)) in ring.into_iter().enumerate() {
-            let (sk, body) = human(n, facing)?;
-            let jitter = (hash01(seed ^ (i as u32 * 911)) - 0.5) * 0.35;
-            dancers.push(Dancer {
-                sk, body, mirror, pose: Pose::default(), mix: DanceMixer::default(),
-                seed: seed.wrapping_add(i as u32 * 7717), slot: i as f32 + jitter, was_air: false,
-            });
-        }
-        let (man_sk, man) = human("man", 1.0)?;
-        let (woman_sk, woman) = human("woman", -1.0)?;
+        let man_sk = get("man")?;
+        let man = Humanoid::new(&man_sk, 1.0).ok_or("rig man is not a humanoid")?;
         Ok(Cast {
             guitarist: Guitarist {
                 guitar: man_sk.bone("guitar").ok_or("man has no guitar")?,
+                forearm: man_sk.bone("foR").ok_or("man has no forearm")?,
+                folded: false,
+                mane: Mane::new(&man_sk).ok_or("man has no hair")?,
                 sk: man_sk, body: man, pose: Pose::default(), set: Repertoire::new(),
-                stroll: Stroll::default(), strum: 0.0, tilt: 0.0,
+                stroll: Stroll::default(), strum: 0.0, tilt: 0.0, calling: 0.0,
             },
-            singer: Singer {
-                sk: woman_sk, body: woman, pose: Pose::default(), set: Repertoire::new(),
-                stroll: Stroll::default(), voice: 0.0, cable: Vec::new(),
-            },
-            pair: Pair {
-                her: partner("pw", 1.0)?, him: partner("pm", -1.0)?,
-                turn: 0.0, turn_goal: 0.0, step_block: 0, twirl: 0.0, together: 0.0,
-            },
-            circle: Circle { dancers, spin: 0.0 },
-            golem: Golem { sk: get("golem")?, pose: Pose::default(), clock: 0.0, x: 0.0, threw: -1 },
+            singer: Singer::new(get("singer")?, seed).ok_or("rig singer lacks bones")?,
+            drummer: Drummer::new(get("drummer")?, seed).ok_or("rig drummer lacks bones")?,
+            pit: Pit::new(get, seed)?,
+            golem: Golem { sk: get("golem")?, pose: Pose::default(), clock: 0.0, x: 0.0, threw: -1, released: 0 },
             dragon: Dragon { sk: get("dragon")?, pose: Pose::default(), flap: 0.0 },
             seed,
         })
@@ -914,14 +637,18 @@ impl Cast {
         out.sprites.clear();
         out.events.clear();
         out.cable.clear();
+        out.cable_glow.clear();
+        out.hair.clear();
+        out.guitar = None;
+        out.mic = None;
         out.fire = None;
         out.golem_waist = None;
         self.dragon.step(cues, dt, out);
         self.golem.step(cues, dt, out);
-        self.pair.step(cues, dt, out);
-        self.circle.step(cues, dt, out);
+        self.drummer.step(cues, dt, out);
+        self.pit.step(cues, dt, out);
         self.guitarist.step(cues, dt, self.seed, out);
-        self.singer.step(cues, dt, self.seed, out);
+        self.singer.step(cues, dt, out);
         // Painter's order inside a layer: whoever stands lower on the screen is closer.
         out.sprites.sort_by(|a, b| {
             let y = |s: &SpriteDraw| s.shadow.map_or(0.0, |(p, _)| p.y);
@@ -959,7 +686,7 @@ mod tests {
                 }
                 c.golem = (t > 10.0).then_some(t - 10.0);
                 cast.step(&c, 1.0 / 60.0, &mut frame);
-                assert!(frame.sprites.len() >= 14);
+                assert!(frame.sprites.len() >= 11);
                 for s in &frame.sprites {
                     assert!(s.bones.iter().flatten().all(|v| v.is_finite() && v.abs() < 9_000.0), "t={t}");
                 }
@@ -969,13 +696,13 @@ mod tests {
     }
 
     #[test]
-    fn left_island_is_a_pair_and_right_island_a_circle() {
+    fn left_island_is_a_drummer_and_right_island_a_pit() {
         let rigs = super::super::assets::skeletons().unwrap();
         let mut cast = Cast::new(&rigs, 3).unwrap();
         let mut frame = CastFrame::default();
         cast.step(&cues(1.0, 0.5), 1.0 / 60.0, &mut frame);
         let xs: Vec<f32> = frame.sprites.iter().filter(|s| s.layer == Layer::Ground).map(|s| s.shadow.unwrap().0.x).collect();
-        assert_eq!(xs.iter().filter(|x| **x < 1280.0).count(), 2);
-        assert_eq!(xs.iter().filter(|x| **x > 1280.0).count(), 10);
+        assert_eq!(xs.iter().filter(|x| **x < 1280.0).count(), 1);
+        assert_eq!(xs.iter().filter(|x| **x > 1280.0).count(), 8);
     }
 }

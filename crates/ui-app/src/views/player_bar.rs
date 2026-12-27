@@ -7,6 +7,7 @@ use ytm_core::{LikeStatus, PlaybackStatus, RepeatMode, format_ms};
 use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::progress_bar::{BAR_DOWN, BAR_SIDE, BAR_UP, BarTouch};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
@@ -94,7 +95,7 @@ fn render_scrub_bar(
 ) {
     let custom_bar = app.settings.custom_progress_bar_enabled;
     let w = ui.available_width();
-    let hit_h = if custom_bar { 28.0 } else { 12.0 };
+    let hit_h = if custom_bar { 40.0 } else { 12.0 };
     let (hit_rect, response) = ui.allocate_exact_size(vec2(w, hit_h), Sense::click_and_drag());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -105,8 +106,10 @@ fn render_scrub_bar(
     let hovered = response.hovered() || response.dragged() || forced_hover;
 
     let bar_h_classic = 5.5;
-    let bar_left = hit_rect.min.x + 12.0;
-    let bar_right = hit_rect.max.x - 12.0;
+    // The custom bars paint a little beyond both ends of their rail, but stay on the dock.
+    let inset = if custom_bar { BAR_SIDE + 2.0 } else { 12.0 };
+    let bar_left = hit_rect.min.x + inset;
+    let bar_right = hit_rect.max.x - inset;
     let bar_w = (bar_right - bar_left).max(1.0);
 
     let mut clicked_frac: Option<f32> = None;
@@ -160,21 +163,22 @@ fn render_scrub_bar(
             )
         };
 
-        let hover_pointer_x = ui
+        let hover_pointer = ui
             .input(|i| i.pointer.hover_pos())
-            .filter(|p| hit_rect.expand(8.0).contains(*p))
-            .map(|p| p.x);
+            .filter(|p| hit_rect.expand(8.0).contains(*p));
+        let hover_pointer_x = hover_pointer.map(|p| p.x);
         let hover_x_norm = hover_pointer_x
             .map(|px| ((px - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0))
             .unwrap_or(progress);
 
         if custom_bar {
-            app.progress_bar.report_interaction(
-                hover_t,
-                hover_x_norm,
-                response.dragged(),
-                clicked_frac,
-            );
+            app.progress_bar.report_interaction(BarTouch {
+                hover: hover_t,
+                x: hover_x_norm,
+                y: hover_pointer.map_or(0.0, |p| bar_rect.center().y - p.y),
+                dragging: response.dragged(),
+                clicked: clicked_frac,
+            });
 
             // Paint the unclipped GPU Genre-Adaptive Progress Line on `Order::Middle`
             // (above main scroll content & player dock so leaves/flames/sparks/dust break out
@@ -184,20 +188,17 @@ fn render_scrub_bar(
                     egui::Order::Middle,
                     egui::Id::new("player_bar_adaptive_progress"),
                 ));
-                let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
                 app.progress_bar.paint(
                     &stage_painter,
                     bar_rect,
-                    app.settings.progress_bar_style,
                     palette,
                     progress,
-                    is_playing,
                     hover_t,
                     hover_x_norm,
                     drag_t,
                     dur_ms > 0,
-                    34.0,
-                    22.0,
+                    BAR_UP,
+                    BAR_DOWN,
                 );
             }
         } else {
@@ -298,7 +299,7 @@ fn render_scrub_bar(
                     let pill_w = (tip_galley.size().x + 18.0).max(52.0);
                     let tip_x = preview_x
                         .clamp(bar_rect.left() + pill_w * 0.5, bar_rect.right() - pill_w * 0.5);
-                    let lift_y = if custom_bar { 32.0 } else { 24.0 };
+                    let lift_y = if custom_bar { 46.0 } else { 24.0 };
                     let slide_y = (1.0 - tip_alpha) * 3.0;
                     let tip_rect = Rect::from_center_size(
                         pos2(tip_x, bar_rect.center().y - lift_y + slide_y),

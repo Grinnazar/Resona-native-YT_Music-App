@@ -13,6 +13,9 @@ const float KIND_RING = 5.0;
 const float KIND_SHADOW = 6.0;
 const float KIND_GLOW = 7.0;
 const float KIND_CABLE = 8.0;
+const float KIND_BOLT = 10.0;
+const float KIND_WAVE = 11.0;
+const float KIND_FLASH = 12.0;
 
 bool is(float k) { return abs(v_info.x - k) < 0.5; }
 
@@ -81,12 +84,36 @@ void main() {
         float halo = pow(max(1.0 - r, 0.0), 2.4) * 0.55;
         float tw = 0.72 + 0.28 * sin(u_time.x * (9.0 + 14.0 * seed) + seed * 40.0);
         float f = tw * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.55, 1.0, age));
-        c = vec4((mix(vec3(1.0, 0.48, 0.12), vec3(1.0, 0.86, 0.50), core) * core + vec3(1.0, 0.32, 0.07) * halo) * f, core * f * 0.5);
+        vec3 tone = vec3(1.0, 0.48, 0.12), bright = vec3(1.0, 0.86, 0.50), rim = vec3(1.0, 0.32, 0.07);
+        if (heat > 1.5) { tone = v_color.rgb; bright = vec3(0.95, 0.97, 1.0); rim = v_color.rgb * 0.8; }
+        c = vec4((mix(tone, bright, core) * core + rim * halo) * f, core * f * 0.5);
     } else if (is(KIND_CABLE)) {
         // Dark rubber with a soft highlight.
         float a = 1.0 - smoothstep(0.62, 1.0, abs(uv.y));
         vec3 col = v_color.rgb + vec3(0.30, 0.17, 0.14) * smoothstep(0.55, 0.0, abs(uv.y + 0.28)) * (0.55 + 0.8 * eruption_light(v_p));
+        // The voice runs down the cable to the amplifier.
+        col += vec3(0.52, 0.36, 1.0) * 0.85 * heat * (0.35 + 0.65 * smoothstep(0.7, 0.0, abs(uv.y)));
         c = vec4(col * a, a);
+    } else if (is(KIND_BOLT)) {
+        float v = abs(uv.y);
+        float core = smoothstep(0.36, 0.16, v);
+        float halo = pow(1.0 - v, 2.6);
+        float f = v_color.a * (1.0 - age * age) * (0.8 + 0.2 * sin(u_time.x * 90.0));
+        c = vec4((mix(v_color.rgb, vec3(1.0), 0.80 - 0.45 * heat) * core + v_color.rgb * halo * 0.60) * f, core * f * 0.6);
+    } else if (is(KIND_WAVE)) {
+        // Sound made visible: three thin fronts whose edge trembles like a waveform.
+        float ang = atan(uv.y, uv.x);
+        float fan = smoothstep(0.82, 0.38, abs(ang));
+        float voice = sin(ang * 46.0 + seed * 40.0) * (0.35 + 0.65 * texture(u_noise, vec2(ang * 0.35 + seed, age * 0.4 + seed)).r);
+        float d = r - 0.90 - 0.026 * heat * voice * fan;
+        float w = max(fwidth(r) * 1.3, 0.010 + 0.010 * age + 0.010 * (1.0 - heat));
+        float lines = smoothstep(w, 0.0, abs(d)) + 0.55 * smoothstep(w, 0.0, abs(d + 0.085)) + 0.28 * smoothstep(w, 0.0, abs(d + 0.160));
+        float body = (0.10 + 0.14 * (1.0 - heat)) * smoothstep(0.42, 0.90, r) * step(d, 0.0);
+        float f = v_color.a * fan * smoothstep(0.0, 0.06, age) * (1.0 - age) * (1.0 - age);
+        c = vec4((mix(v_color.rgb, vec3(1.0), 0.45) * lines + v_color.rgb * body) * f, 0.0);
+    } else if (is(KIND_FLASH)) {
+        float g = pow(max(1.0 - r, 0.0), 2.2) * v_color.a * (1.0 - age) * (1.0 - age);
+        c = vec4(v_color.rgb * g, 0.0);
     } else {
         // Comet: a glob of lava dragging one continuous flame. v_color.r is length over width.
         vec2 q = vec2((uv.x - 1.0) * v_color.r + 1.0, uv.y);

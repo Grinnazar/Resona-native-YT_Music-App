@@ -56,6 +56,9 @@ egui = "0.33"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 
+# Hair physics of the metal stage (pure Rust; no SIMD, threads or collision extras needed)
+rapier2d = { version = "0.36", default-features = false, features = ["dim2", "f32", "std"] }
+
 # System tray (pure-Rust D-Bus SNI on Linux via ksni; pure Win32 on Windows via tray-icon)
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 tray-icon = { version = "0.28", default-features = false }

@@ -3,14 +3,29 @@
 
 use audio_engine::AudioTelemetrySnapshot;
 
+use super::climax::{self, Climax};
+
 /// Loudness assumed for "this song at full blast" until the song proves otherwise.
 const START_REF_DB: f32 = -11.0;
 /// How far below the loudest part still counts as something (0.0 energy).
 const ENERGY_RANGE_DB: f32 = 17.0;
 const ERUPTION_SECS: f32 = 11.0;
-const ERUPTION_MIN_SONG_SECS: f32 = 14.0;
-/// The hit has to stay hard for this long, so a single crash cymbal can't set the volcano off.
-const ERUPTION_CONFIRM_SECS: f32 = 0.45;
+/// The volcano starts to rumble this long before a planned eruption.
+const OMEN_SECS: f32 = 5.0;
+/// Position jumps larger than this are seeks, not playback.
+const SEEK_SECS: f32 = 0.8;
+/// Perceived volume, relative to the song's loud parts, below which the small veins stay black.
+const VEIN_FLOOR: f32 = 0.22;
+/// The small volcano on the horizon: short bursts, far more often than the main eruption, plus a
+/// whole eruption of its own as the answer to the big one.
+const FAR_BURST_SECS: f32 = 5.0;
+const FAR_ERUPTION_SECS: f32 = 9.5;
+/// When, after the main volcano blew, the guitarist calls lightning down on the small one.
+pub const STRIKES: [f32; 2] = [1.35, 5.90];
+/// From the lightning in his guitar to the one that hits the mountain.
+pub const STRIKE_FALL_SECS: f32 = 0.14;
+const STRIKE_SECS: f32 = 1.2;
+const FAR_REST_SECS: f32 = 12.0;
 const GOLEM_COOLDOWN_SECS: f32 = 6.0;
 const GOLEM_MIN_SECS: f32 = 6.5;
 const GOLEM_MAX_SECS: f32 = 13.0;
@@ -46,6 +61,16 @@ pub struct Cues {
     pub energy_slow: f32,
     /// `0.0` while the song is quiet, `1.0` once it is loud enough for lava to pour everywhere.
     pub loud: f32,
+    /// How far lava has run down the main volcano: `0.0` dry rock, `1.0` every vein full.
+    pub lava: f32,
+    /// Perceived volume right now: `1.0` as loud as the song gets, `0.0` quiet. Lights the veins.
+    pub volume: f32,
+    /// `0.0..=1.0` burst of the small volcano on the horizon.
+    pub far_burst: f32,
+    /// Seconds since the small volcano's own big eruption began.
+    pub far_eruption: Option<f32>,
+    /// The guitarist's lightning: seconds since he played it, and its power.
+    pub strike: Option<(f32, f32)>,
     pub bass: f32,
     pub mid: f32,
     /// Decaying `1.0 -> 0.0` pulses.
@@ -62,6 +87,8 @@ pub struct Cues {
     /// `0.0..=1.0` envelope of the eruption.
     pub eruption_env: f32,
     pub eruption_now: bool,
+    /// Rises `0.0 -> 1.0` in the last seconds before a planned eruption.
+    pub omen: f32,
     /// Seconds since the golem got its cue, if it is on stage.
     pub golem: Option<f32>,
     /// Set once the golem should sink again (seconds since that cue).
@@ -69,11 +96,13 @@ pub struct Cues {
     pub dragon: Option<(DragonAct, f32)>,
 }
 
-/// The song earned an eruption; now wait for the exact moment.
-#[derive(Debug, Clone, Copy, Default)]
-struct Armed {
-    held: f32,
-    dipped: f32,
+/// When the main volcano erupts. The decision comes from the loudness of the whole song.
+enum Script {
+    /// The song is still being measured: nothing may erupt yet.
+    Unknown,
+    Planned(Climax),
+    /// The song could not be measured: one eruption on the first hit after this position.
+    Guess { after: f32, done: bool },
 }
 
 struct Pulse(f32);
@@ -169,10 +198,10 @@ impl BeatClock {
             (0..n).map(|i| (soft[i] - mean) * (soft[i + lag] - mean)).sum::<f32>() / n as f32
         };
         let power = corr(0).max(1e-9);
-        for lag in LAG_MIN - 1..=LAG_MAX + 1 {
+        for (lag, seen) in self.evidence.iter_mut().enumerate().take(LAG_MAX + 2).skip(LAG_MIN - 1) {
             // A real beat also repeats after two beats; look one bin around because of rounding.
             let twice = (2 * lag - 1..=2 * lag + 1).map(&corr).fold(f32::MIN, f32::max);
-            self.evidence[lag] = 0.82 * self.evidence[lag] + (corr(lag) + 0.7 * twice) / power;
+            *seen = 0.82 * *seen + (corr(lag) + 0.7 * twice) / power;
         }
         let e = &self.evidence;
         let score = |lag: usize| {
@@ -200,6 +229,7 @@ pub struct Director {
     energy: f32,
     energy_slow: f32,
     loud: f32,
+    lava: f32,
     bass: f32,
     mid: f32,
     kick: Pulse,
@@ -217,13 +247,13 @@ pub struct Director {
     drum_density: f32,
 
     eruption: Option<f32>,
-    erupted: bool,
-    eruption_arm: Option<Armed>,
-    /// Recent loudness at `HISTORY_HZ`, newest last.
-    loudness: [f32; 6],
-    /// Seconds since the music briefly dropped out (the classic breath before the hit).
-    since_gap: f32,
-    gap: f32,
+    script: Script,
+    last_position: f32,
+    volume: f32,
+    /// Seconds since the small volcano's burst began, and how strong it is.
+    far: Option<(f32, f32)>,
+    far_rest: f32,
+    strike: Option<(f32, f32)>,
     golem: Option<f32>,
     golem_leave: Option<f32>,
     golem_rest: f32,
@@ -245,6 +275,7 @@ impl Director {
             energy: 0.0,
             energy_slow: 0.0,
             loud: 0.0,
+            lava: 0.0,
             bass: 0.0,
             mid: 0.0,
             kick: Pulse(0.0),
@@ -260,11 +291,12 @@ impl Director {
             heard_secs: 0.0,
             drum_density: 0.0,
             eruption: None,
-            erupted: false,
-            eruption_arm: None,
-            loudness: [-90.0; 6],
-            since_gap: 99.0,
-            gap: 0.0,
+            script: Script::Unknown,
+            last_position: 0.0,
+            volume: 0.0,
+            far: None,
+            far_rest: 4.0,
+            strike: None,
             golem: None,
             golem_leave: None,
             golem_rest: 6.0,
@@ -276,6 +308,21 @@ impl Director {
 
     pub fn seed(&self) -> u32 {
         self.seed
+    }
+
+    /// True until [`Self::follow`] or [`Self::improvise`] settled when the volcano erupts.
+    pub fn needs_script(&self) -> bool {
+        matches!(self.script, Script::Unknown)
+    }
+
+    pub fn follow(&mut self, plan: Climax) {
+        // Also settles how loud "loud" is, instead of finding out along the way.
+        self.ref_db = plan.loud_db.max(-24.0);
+        self.script = Script::Planned(plan);
+    }
+
+    pub fn improvise(&mut self, duration_secs: f32) {
+        self.script = Script::Guess { after: climax::guess(duration_secs), done: false };
     }
 
     /// Mean energy between `from` and `to` seconds ago.
@@ -302,9 +349,15 @@ impl Director {
         let audible = snap.loudness_db > -60.0;
         if audible {
             self.heard_secs += dt;
-            // The reference climbs quickly with the loudest part and forgets very slowly.
-            chase(&mut self.ref_db, snap.loudness_db.max(-24.0), dt, 1.2, 90.0);
+            if !matches!(self.script, Script::Planned(_)) {
+                // The reference climbs quickly with the loudest part and forgets very slowly.
+                chase(&mut self.ref_db, snap.loudness_db.max(-24.0), dt, 1.2, 90.0);
+            }
         }
+        // Ten decibels less sound half as loud.
+        let volume = 2f32.powf((snap.loudness_db - self.ref_db) / 10.0);
+        let volume = if audible { ((volume - VEIN_FLOOR) / (1.0 - VEIN_FLOOR)).clamp(0.0, 1.0) } else { 0.0 };
+        chase(&mut self.volume, volume, dt, 0.05, 0.16);
 
         let level = 1.0 + (snap.loudness_db - self.ref_db) / ENERGY_RANGE_DB;
         let grit = 0.10 * (snap.flatness - 0.3) + 0.06 * self.drum_density;
@@ -337,7 +390,6 @@ impl Director {
         let drums = f32::from(u8::from(kick_now)) + f32::from(u8::from(snare_now));
         // ~8 drum hits per second is full double-kick/blast-beat territory.
         self.drum_density += (1.0 - (-dt / 1.2f32).exp()) * (drums / dt.max(1e-3) / 8.0 - self.drum_density);
-        let density = self.drum_density.clamp(0.0, 1.0);
         // Drum hits are the most reliable clue, the spectral flux covers songs without clear drums.
         let onset = 0.5 * snap.flux + f32::from(u8::from(kick_now)) + 1.4 * f32::from(u8::from(snare_now));
         self.clock.step(dt, onset, kick_now || snare_now);
@@ -346,24 +398,16 @@ impl Director {
         while self.history_acc >= 1.0 {
             self.history_acc -= 1.0;
             self.history.push(self.energy);
-            self.loudness.rotate_left(1);
-            self.loudness[5] = snap.loudness_db;
             if self.history.len() > HISTORY_LEN {
                 self.history.remove(0);
             }
         }
 
-        self.since_gap += dt;
-        if self.energy > 0.45 && snap.rms < 0.16 {
-            self.gap += dt;
-            if self.gap > 0.07 {
-                self.since_gap = 0.0;
-            }
-        } else {
-            self.gap = 0.0;
-        }
-
-        let eruption_now = self.step_eruption(&input, density, kick_now || drop_now);
+        let eruption_now = self.step_eruption(&input, kick_now || drop_now);
+        let omen = self.omen(input.position_secs);
+        let lava = ((self.energy - 0.22) / 0.70).clamp(0.0, 1.0).max(self.eruption.map_or(0.0, eruption_envelope));
+        chase(&mut self.lava, lava, dt, 0.8, 1.7);
+        self.step_far_volcano(dt, drop_now);
         self.step_golem(dt);
         self.step_dragon(&input, eruption_now);
 
@@ -371,6 +415,11 @@ impl Director {
             energy: self.energy.clamp(0.0, 1.0),
             energy_slow: self.energy_slow.clamp(0.0, 1.0),
             loud: self.loud.clamp(0.0, 1.0),
+            lava: self.lava,
+            volume: self.volume,
+            far_burst: self.far.map_or(0.0, |(t, power)| power * far_envelope(t, power >= 1.0)),
+            far_eruption: self.far.filter(|(_, power)| *power >= 1.0).map(|(t, _)| t),
+            strike: self.strike,
             bass: self.bass,
             mid: self.mid,
             kick: self.kick.0,
@@ -383,15 +432,17 @@ impl Director {
             eruption: self.eruption,
             eruption_env: self.eruption.map_or(0.0, eruption_envelope),
             eruption_now,
+            omen,
             golem: self.golem,
             golem_leave: self.golem_leave,
             dragon: self.dragon,
         }
     }
 
-    /// One eruption per song, and only when the drop earns it: a real jump in loudness that lands at
-    /// (nearly) the hardest level this song has reached, and stays there.
-    fn step_eruption(&mut self, input: &DirectorInput, density: f32, hit: bool) -> bool {
+    /// Runs the eruptions this song was given, at the moment playback reaches them.
+    fn step_eruption(&mut self, input: &DirectorInput, hit: bool) -> bool {
+        let from = std::mem::replace(&mut self.last_position, input.position_secs);
+        let to = input.position_secs;
         if let Some(t) = self.eruption.as_mut() {
             *t += input.dt;
             if *t > ERUPTION_SECS {
@@ -399,57 +450,68 @@ impl Director {
             }
             return false;
         }
-        if self.erupted || self.heard_secs < ERUPTION_MIN_SONG_SECS {
-            return false;
-        }
-        let progress = if input.duration_secs > 1.0 {
-            (input.position_secs / input.duration_secs).clamp(0.0, 1.0)
-        } else {
-            0.5
+        let playing_on = to > from && to - from < SEEK_SECS;
+        let now = match &mut self.script {
+            Script::Unknown => false,
+            Script::Planned(plan) => playing_on && plan.times.iter().any(|&t| from < t && t <= to),
+            Script::Guess { after, done } => {
+                // Give up waiting for a drum hit after a while.
+                let due = !*done && playing_on && to >= *after && *after > 1.0 && (hit || to > *after + 4.0);
+                *done |= due;
+                due
+            }
         };
-        let before = self.past_energy(5.0, 1.2);
-        let jump = self.energy - before;
-        // Song-relative energy alone can't tell a chorus from a wall of sound, absolute level can.
-        let punch = smoothstep(-15.0, -5.5, input.snap.loudness_db);
-        let score = 0.34 * self.energy
-            + 0.75 * jump.clamp(0.0, 0.5)
-            + 0.30 * punch
-            + 0.16 * density
-            + 0.10 * input.snap.flatness
-            + 0.05 * input.snap.bass;
-        // Picky early on (a harder drop is probably coming), more generous near the end.
-        let needed = 1.12 - 0.20 * smoothstep(0.35, 0.85, progress);
+        if now {
+            self.eruption = Some(0.0);
+        }
+        now
+    }
 
-        match self.eruption_arm {
-            None => {
-                if score > needed && self.energy > 0.86 && jump > 0.16 {
-                    self.eruption_arm = Some(Armed::default());
-                }
-                false
+    /// Seconds until the next planned eruption.
+    fn until_eruption(&self, position: f32) -> Option<f32> {
+        let Script::Planned(plan) = &self.script else { return None };
+        plan.times.iter().map(|t| t - position).find(|d| *d > 0.0)
+    }
+
+    fn omen(&self, position: f32) -> f32 {
+        match self.until_eruption(position) {
+            Some(left) if self.eruption.is_none() && left < OMEN_SECS => (1.0 - left / OMEN_SECS).powi(2),
+            _ => 0.0,
+        }
+    }
+
+    /// The small volcano answers the main eruption, and puffs on its own when a loud part kicks in.
+    fn step_far_volcano(&mut self, dt: f32, drop_now: bool) {
+        self.far_rest = (self.far_rest - dt).max(0.0);
+        if let Some((t, power)) = self.far.as_mut() {
+            *t += dt;
+            if *t > if *power >= 1.0 { FAR_ERUPTION_SECS } else { FAR_BURST_SECS } {
+                self.far = None;
             }
-            Some(mut armed) => {
-                let hard = self.energy > 0.84;
-                armed.held += input.dt;
-                armed.dipped = if hard { 0.0 } else { armed.dipped + input.dt };
-                let after_gap = self.since_gap < 0.30;
-                if armed.dipped > if after_gap || self.gap > 0.0 { 1.2 } else { 0.25 } {
-                    self.eruption_arm = None;
-                    return false;
-                }
-                self.eruption_arm = Some(armed);
-                // A riser is still climbing: hold on until it lands. Either the music takes a breath
-                // and comes back with a hit, or the level has stopped rising.
-                let climbing = input.snap.loudness_db - self.loudness[0] > 1.6;
-                let landed = armed.held >= ERUPTION_CONFIRM_SECS && hard && !climbing;
-                let drop = after_gap && self.gap == 0.0 && hit;
-                if drop || landed {
-                    self.eruption_arm = None;
-                    self.erupted = true;
-                    self.eruption = Some(0.0);
-                    return true;
-                }
-                false
+        }
+        if let Some((t, power)) = self.strike.as_mut() {
+            let before = *t;
+            *t += dt;
+            // The mountain answers the moment it is hit.
+            let hit = (before..*t).contains(&STRIKE_FALL_SECS);
+            if hit && self.far.is_none_or(|(_, p)| p < *power) {
+                self.far = Some((0.0, *power));
+                self.far_rest = FAR_REST_SECS;
             }
+            if *t > STRIKE_SECS {
+                self.strike = None;
+            }
+        }
+        if let Some(t) = self.eruption {
+            if STRIKES.iter().any(|s| (t - dt..t).contains(s)) {
+                self.strike = Some((0.0, 1.0));
+            }
+            return;
+        }
+        let rise = self.energy - self.past_energy(4.0, 1.0);
+        if self.far_rest <= 0.0 && self.loud > 0.5 && (rise > 0.18 || drop_now) {
+            self.strike = Some((0.0, 0.65));
+            self.far_rest = FAR_REST_SECS;
         }
     }
 
@@ -506,7 +568,9 @@ impl Director {
         }
         let progress = input.position_secs / input.duration_secs;
         let due = self.dragon_cues.first().is_some_and(|&c| progress >= c);
-        if due && self.energy > 0.5 && self.eruption.is_none() && self.eruption_arm.is_none() {
+        // The sky has to be free for the eruption.
+        let free = self.eruption.is_none() && self.until_eruption(input.position_secs).is_none_or(|t| t > DRAGON_VISIT_SECS);
+        if due && free && self.energy > 0.5 {
             // Seeking past several cues still gives a single visit.
             self.dragon_cues.retain(|&c| c > progress);
             self.dragon = Some((DragonAct::FlyBy, 0.0));
@@ -516,6 +580,16 @@ impl Director {
 
 fn eruption_envelope(t: f32) -> f32 {
     smoothstep(0.0, 0.18, t) * (1.0 - smoothstep(5.5, ERUPTION_SECS, t))
+}
+
+/// The big eruption sags after the first burst and flares up again under the second lightning.
+fn far_envelope(t: f32, big: bool) -> f32 {
+    if !big {
+        return smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(1.8, FAR_BURST_SECS, t));
+    }
+    let again = STRIKES[1] - STRIKES[0];
+    let sag = 0.45 * smoothstep(2.4, again - 0.2, t) * (1.0 - smoothstep(again, again + 0.2, t));
+    smoothstep(0.0, 0.25, t) * (1.0 - sag) * (1.0 - smoothstep(again + 1.6, FAR_ERUPTION_SECS, t))
 }
 
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -537,7 +611,7 @@ pub fn hash01(n: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use audio_engine::OfflineAnalyzer;
+    use audio_engine::{OfflineAnalyzer, SongLoudness};
 
     const SR: usize = 48_000;
     const FPS: usize = 60;
@@ -548,34 +622,35 @@ mod tests {
     }
 
     fn perform_at(bpm: f32, secs: f32, level: impl Fn(f32) -> f32) -> Vec<(f32, Cues)> {
-        let mut analyzer = OfflineAnalyzer::new(SR as u32);
-        let mut director = Director::new(5);
         let mut noise = 0x1357_9bdfu32;
-        let mut out = Vec::new();
-        for frame in 0..(secs * FPS as f32) as usize {
-            let mut pcm = Vec::with_capacity(SR / FPS * 2);
-            for i in 0..SR / FPS {
-                let t = (frame * SR / FPS + i) as f32 / SR as f32;
-                let beat = (t * bpm / 60.0).fract() * 60.0 / bpm;
-                noise ^= noise << 13;
-                noise ^= noise >> 17;
-                noise ^= noise << 5;
-                let hiss = noise as f32 / u32::MAX as f32 - 0.5;
-                let kick = (std::f32::consts::TAU * 62.0 * beat).sin() * (-beat * 16.0).exp();
-                let guitar = (std::f32::consts::TAU * 110.0 * t).sin().signum() * 0.4;
-                let s = (guitar + hiss * 0.5 + kick * 0.9) * 10f32.powf(level(t) / 20.0) * 1.3;
-                pcm.extend([s.clamp(-1.0, 1.0); 2]);
-            }
-            let t = frame as f32 / FPS as f32;
-            let cues = director.step(DirectorInput {
-                dt: 1.0 / FPS as f32,
-                snap: analyzer.feed(&pcm),
-                position_secs: t,
-                duration_secs: secs,
-            });
-            out.push((t, cues));
+        let mut pcm = Vec::with_capacity((secs * SR as f32) as usize * 2);
+        for i in 0..(secs * FPS as f32) as usize * (SR / FPS) {
+            let t = i as f32 / SR as f32;
+            let beat = (t * bpm / 60.0).fract() * 60.0 / bpm;
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let hiss = noise as f32 / u32::MAX as f32 - 0.5;
+            let kick = (std::f32::consts::TAU * 62.0 * beat).sin() * (-beat * 16.0).exp();
+            let guitar = (std::f32::consts::TAU * 110.0 * t).sin().signum() * 0.4;
+            let s = (guitar + hiss * 0.5 + kick * 0.9) * 10f32.powf(level(t) / 20.0) * 1.3;
+            pcm.extend([s.clamp(-1.0, 1.0); 2]);
         }
-        out
+        let mut director = Director::new(5);
+        director.follow(climax::plan(&SongLoudness::measure(&pcm, SR as u32), 0.0));
+        play(&mut director, &pcm, 0.0, secs)
+    }
+
+    fn play(director: &mut Director, pcm: &[f32], from: f32, secs: f32) -> Vec<(f32, Cues)> {
+        let mut analyzer = OfflineAnalyzer::new(SR as u32);
+        let frames = pcm.as_chunks::<{ SR / FPS * 2 }>().0.iter().enumerate();
+        frames
+            .map(|(i, frame)| {
+                let t = from + i as f32 / FPS as f32;
+                let input = DirectorInput { dt: 1.0 / FPS as f32, snap: analyzer.feed(frame), position_secs: t, duration_secs: secs };
+                (t, director.step(input))
+            })
+            .collect()
     }
 
     fn eruptions(run: &[(f32, Cues)]) -> Vec<f32> {
@@ -595,17 +670,60 @@ mod tests {
         });
         let hits = eruptions(&run);
         assert_eq!(hits.len(), 1, "erupted at {hits:?}");
-        assert!((38.0..40.5).contains(&hits[0]) || (20.0..22.0).contains(&hits[0]), "{hits:?}");
+        assert!((hits[0] - 38.0).abs() < 0.2 || (hits[0] - 60.0).abs() < 0.2, "{hits:?}");
     }
 
     #[test]
-    fn flat_songs_never_erupt() {
-        assert!(eruptions(&perform(60.0, |_| -5.0)).is_empty());
-        assert!(eruptions(&perform(60.0, |_| -24.0)).is_empty());
+    fn flat_songs_erupt_once_too() {
+        for level in [-5.0, -24.0] {
+            assert_eq!(eruptions(&perform(60.0, |_| level)).len(), 1);
+        }
     }
 
     #[test]
-    fn small_veins_stay_dim_in_quiet_parts() {
+    fn long_songs_with_two_big_drops_erupt_twice() {
+        let run = perform(170.0, |t| if (60.0..80.0).contains(&t) || (120.0..150.0).contains(&t) { -3.0 } else { -20.0 });
+        let hits = eruptions(&run);
+        assert!(hits.len() == 2 && (hits[0] - 60.0).abs() < 0.2 && (hits[1] - 120.0).abs() < 0.2, "{hits:?}");
+        let omen = |t: f32| run[(t * FPS as f32) as usize].1.omen;
+        assert!(omen(50.0) == 0.0 && omen(59.5) > 0.6 && omen(61.0) == 0.0);
+    }
+
+    #[test]
+    fn eruptions_follow_the_position_and_not_the_level() {
+        let loud = vec![0.6; SR * 2 * 20];
+        let plan = Climax { times: vec![30.0], loud_db: -6.0 };
+        // Loud, but the song is still being measured.
+        let mut d = Director::new(5);
+        assert!(eruptions(&play(&mut d, &loud, 20.0, 200.0)).is_empty());
+        // Seeking over the moment is not reaching it, playing into it is.
+        d.follow(plan);
+        assert!(eruptions(&play(&mut d, &loud, 45.0, 200.0)).is_empty());
+        assert_eq!(eruptions(&play(&mut d, &loud, 20.0, 200.0)).len(), 1);
+        // No measurement at all: once, at a likely position.
+        let mut d = Director::new(5);
+        d.improvise(200.0);
+        assert!(eruptions(&play(&mut d, &loud, 90.0, 200.0)).is_empty());
+        let hits = eruptions(&play(&mut d, &loud, 110.0, 200.0));
+        assert!(hits.len() == 1 && (124.0..128.1).contains(&hits[0]), "{hits:?}");
+    }
+
+    #[test]
+    fn small_veins_are_black_when_quiet_and_scale_with_the_volume() {
+        let run = perform(50.0, |t| match t {
+            t if t < 12.0 => -60.0,
+            t if t < 22.0 => -28.0,
+            t if t < 32.0 => -12.0,
+            _ => -4.0,
+        });
+        let at = |s: f32| run[(s * FPS as f32) as usize].1.volume;
+        assert_eq!((at(10.0), at(20.0)), (0.0, 0.0));
+        assert!((0.3..0.6).contains(&at(31.0)), "medium: {}", at(31.0));
+        assert!(at(45.0) > 0.85, "loud: {}", at(45.0));
+    }
+
+    #[test]
+    fn loudness_opens_the_scene_up() {
         let run = perform(40.0, |t| if t < 20.0 { -26.0 } else { -4.0 });
         let at = |s: f32| run[(s * FPS as f32) as usize].1.loud;
         assert!(at(15.0) < 0.1, "quiet: {}", at(15.0));
@@ -613,9 +731,41 @@ mod tests {
     }
 
     #[test]
+    fn lava_runs_down_with_the_volume_and_leaves_quiet_parts_dry() {
+        let run = perform(50.0, |t| match t {
+            t if t < 15.0 => -30.0,
+            t if t < 30.0 => -15.0,
+            t if t < 40.0 => -4.0,
+            _ => -32.0,
+        });
+        let at = |s: f32| run[(s * FPS as f32) as usize].1.lava;
+        assert!(at(14.0) < 0.01 && at(49.0) < 0.02, "quiet: {} {}", at(14.0), at(49.0));
+        assert!((0.25..0.85).contains(&at(29.0)), "medium: {}", at(29.0));
+        assert!(at(39.0) > 0.95, "loud: {}", at(39.0));
+    }
+
+    #[test]
+    fn small_volcano_bursts_on_loud_parts_and_with_the_eruption() {
+        let peak = |run: &[(f32, Cues)], a: f32, b: f32| {
+            run.iter().filter(|(t, _)| (a..b).contains(t)).map(|(_, c)| c.far_burst).fold(0.0, f32::max)
+        };
+        let run = perform(60.0, |t| if t < 38.0 { -26.0 } else { -2.0 });
+        let boom = eruptions(&run)[0];
+        assert_eq!(peak(&run, 0.0, 37.0), 0.0);
+        assert!(peak(&run, boom, boom + 3.0) > 0.99);
+        // Its own eruption: lightning first, then the mountain, and it burns nearly as long.
+        let first = |f: &dyn Fn(&Cues) -> bool| run.iter().find(|(t, c)| *t >= boom && f(c)).map(|(t, _)| t - boom).unwrap();
+        let struck = first(&|c| c.strike.is_some());
+        let burst = first(&|c| c.far_eruption.is_some());
+        assert!((struck - STRIKES[0]).abs() < 0.05 && (burst - struck - STRIKE_FALL_SECS).abs() < 0.05, "{struck} {burst}");
+        let burning = run.iter().filter(|(_, c)| c.far_eruption.is_some() && c.far_burst > 0.3).count() as f32 / FPS as f32;
+        assert!((6.0..9.0).contains(&burning), "{burning} s");
+    }
+
+    #[test]
     fn golem_needs_a_big_swell_and_dragon_skips_quiet_parts() {
-        let quiet = perform(60.0, |_| -28.0);
-        assert!(quiet.iter().all(|(_, c)| c.golem.is_none() && c.dragon.is_none()));
+        let quiet = perform(90.0, |t| if t < 60.0 { -28.0 } else { -3.0 });
+        assert!(quiet.iter().filter(|(t, _)| *t < 60.0).all(|(_, c)| c.golem.is_none() && c.dragon.is_none()));
 
         let swell = perform(40.0, |t| if t < 18.0 { -26.0 } else { (-26.0 + (t - 18.0) * 8.0).min(-3.0) });
         let first = swell.iter().find(|(_, c)| c.golem.is_some()).map(|(t, _)| *t);
@@ -623,19 +773,18 @@ mod tests {
         assert!(swell.iter().any(|(_, c)| c.dragon.is_some()));
     }
 
+    /// `STAGE_TRACE=song.wav cargo test trace_song -- --nocapture` prints what the stage makes of it.
     #[test]
     fn trace_song() {
         let Some(path) = std::env::var_os("STAGE_TRACE") else { return };
         let raw = std::fs::read(path).unwrap();
-        let pcm: Vec<f32> = raw[44..].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
-        let (mut an, mut d) = (OfflineAnalyzer::new(48_000), Director::new(5));
-        for (i, c) in pcm.chunks_exact(1600).enumerate() {
-            let t = i as f32 / 60.0;
-            let snap = an.feed(c);
-            let c = d.step(DirectorInput { dt: 1.0 / 60.0, snap, position_secs: t, duration_secs: 60.0 });
-            if i % 60 == 0 {
-                eprintln!("{t:4.0}s db={:6.1} ref={:5.1} E={:.2} slow={:.2} loud={:.2} bpm={:.0} golem={:?} dragon={:?} erupt={:?}", snap.loudness_db, d.ref_db, c.energy, c.energy_slow, c.loud, c.bpm, c.golem.map(|g| g as i32), c.dragon.map(|g| g.1 as i32), c.eruption.map(|g| g as i32));
-            }
+        let pcm: Vec<f32> = raw[44..].as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect();
+        let plan = climax::plan(&SongLoudness::measure(&pcm, SR as u32), 0.0);
+        eprintln!("{plan:?}");
+        let mut d = Director::new(5);
+        d.follow(plan);
+        for (t, c) in play(&mut d, &pcm, 0.0, pcm.len() as f32 / 2.0 / SR as f32).iter().step_by(FPS) {
+            eprintln!("{t:4.0}s E={:.2} slow={:.2} loud={:.2} vol={:.2} bpm={:.0} omen={:.1} golem={:?} dragon={:?} erupt={:?}", c.energy, c.energy_slow, c.loud, c.volume, c.bpm, c.omen, c.golem.map(|g| g as i32), c.dragon.map(|g| g.1 as i32), c.eruption.map(|g| g as i32));
         }
     }
 
@@ -648,15 +797,15 @@ mod tests {
     }
 
     #[test]
-    fn waits_for_the_drop_at_the_end_of_a_riser() {
+    fn erupts_on_the_drop_at_the_end_of_a_riser() {
         // 4 s riser, 0.3 s of silence, then the hit at 30 s.
-        let run = perform(45.0, |t| match t {
+        let run = perform(60.0, |t| match t {
             t if t < 25.7 => -27.0,
             t if t < 29.7 => -27.0 + (t - 25.7) * 4.6,
             t if t < 30.0 => -80.0,
             _ => -1.0,
         });
         let hits = eruptions(&run);
-        assert!(hits.len() == 1 && (29.98..30.3).contains(&hits[0]), "{hits:?}");
+        assert!(hits.len() == 1 && (29.9..30.3).contains(&hits[0]), "{hits:?}");
     }
 }

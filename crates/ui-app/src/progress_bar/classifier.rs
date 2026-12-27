@@ -3,30 +3,36 @@ use serde::{Deserialize, Serialize};
 use ytm_api::TrackMetaHints;
 use ytm_core::Track;
 
-/// The 10 Genre-Adaptive Progress Line concepts designed in Stitch (`MusicProgressLines.html`).
+/// The looks of the custom progress bar, one per family of music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ProgressGenre {
-    /// 01 · Calm / Ambient — Growing Botanical Vine
+    /// 01 · Calm / Ambient — a garden that grows with the song
     CalmAmbient,
-    /// 02 · Classical / Piano — Silent Piano Key Roll
+    /// 02 · Classical / Piano — a keyboard playing the real notes
     ClassicalPiano,
-    /// 03 · Metal / Hard Rock — Molten Lava Fissure
+    /// 03 · Metal / Hard Rock — molten rock
     MetalHardRock,
-    /// 04 · Electronic / EDM — BPM Electric Spark Arc
+    /// 04 · Electronic / EDM — lightning
     ElectronicEdm,
-    /// 05 · Lo-Fi / Chillhop — Flowing Liquid Water Wave
+    /// 05 · Lo-Fi / Chillhop — a pond in the rain
     LofiChillhop,
-    /// 06 · Jazz / Soul — Warm Vacuum Tube Filament
+    /// 06 · Jazz / Soul — a glowing tube and smoke
     JazzSoul,
-    /// 07 · Hip-Hop / Trap — Hydraulic 808 Bass Equalizer
+    /// 07 · Hip-Hop / Rap / Trap — chrome pistons on 808 hydraulics
     HipHopTrap,
-    /// 08 · Synthwave / Retro — Neon Horizon Laser Grid
+    /// 08 · Synthwave / Retro — laser over a neon landscape
     #[default]
     SynthwaveRetro,
-    /// 09 · Acoustic / Folk — Warm Firefly & Ember Trail
+    /// 09 · Acoustic / Folk — strings, grass and fireflies
     AcousticFolk,
-    /// 10 · Cinematic / Score — Starlight Constellation Score
+    /// 10 · Cinematic / Score — constellations and star dust
     CinematicScore,
+    /// 11 · Chiptune / 8-bit — a ship on a pixel sea
+    ChiptunePixel,
+    /// 12 · Goth / Darkwave / Emo — candles in graveyard fog
+    GothDarkwave,
+    /// 13 · Pop / K-Pop / Latin — jelly, bubbles and confetti
+    PopDance,
 }
 
 impl ProgressGenre {
@@ -41,21 +47,19 @@ impl ProgressGenre {
         Self::SynthwaveRetro,
         Self::AcousticFolk,
         Self::CinematicScore,
+        Self::ChiptunePixel,
+        Self::GothDarkwave,
+        Self::PopDance,
     ];
 
+    /// Position in [`Self::ALL`].
     pub const fn index(self) -> usize {
-        match self {
-            Self::CalmAmbient => 0,
-            Self::ClassicalPiano => 1,
-            Self::MetalHardRock => 2,
-            Self::ElectronicEdm => 3,
-            Self::LofiChillhop => 4,
-            Self::JazzSoul => 5,
-            Self::HipHopTrap => 6,
-            Self::SynthwaveRetro => 7,
-            Self::AcousticFolk => 8,
-            Self::CinematicScore => 9,
-        }
+        self as usize
+    }
+
+    /// Styles with a strong flavour of their own are only used when something speaks for them.
+    const fn suits_unknown_songs(self) -> bool {
+        !matches!(self, Self::ChiptunePixel | Self::GothDarkwave)
     }
 
     pub const fn from_index(idx: usize) -> Self {
@@ -64,31 +68,37 @@ impl ProgressGenre {
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::CalmAmbient => "Vine",
+            Self::CalmAmbient => "Garden",
             Self::ClassicalPiano => "Piano",
             Self::MetalHardRock => "Lava",
             Self::ElectronicEdm => "Electric",
             Self::LofiChillhop => "Water",
-            Self::JazzSoul => "Tube",
-            Self::HipHopTrap => "808 EQ",
+            Self::JazzSoul => "Smoke",
+            Self::HipHopTrap => "808",
             Self::SynthwaveRetro => "Laser",
             Self::AcousticFolk => "Firefly",
             Self::CinematicScore => "Stars",
+            Self::ChiptunePixel => "Pixel",
+            Self::GothDarkwave => "Goth",
+            Self::PopDance => "Candy",
         }
     }
 
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::CalmAmbient => "01 · Calm / Ambient — Botanical Vine",
-            Self::ClassicalPiano => "02 · Classical / Piano — Piano Key Roll",
+            Self::CalmAmbient => "01 · Calm / Ambient — Growing Garden",
+            Self::ClassicalPiano => "02 · Classical / Piano — Playing Keys",
             Self::MetalHardRock => "03 · Metal / Hard Rock — Molten Lava",
-            Self::ElectronicEdm => "04 · Electronic / EDM — Electric Spark Arc",
-            Self::LofiChillhop => "05 · Lo-Fi / Chillhop — Liquid Water Wave",
-            Self::JazzSoul => "06 · Jazz / Soul — Vacuum Tube Filament",
-            Self::HipHopTrap => "07 · Hip-Hop / Trap — Hydraulic 808 EQ",
-            Self::SynthwaveRetro => "08 · Synthwave / Retro — Neon Laser Grid",
-            Self::AcousticFolk => "09 · Acoustic / Folk — Firefly Trail",
+            Self::ElectronicEdm => "04 · Electronic / EDM — Lightning",
+            Self::LofiChillhop => "05 · Lo-Fi / Chillhop — Pond in the Rain",
+            Self::JazzSoul => "06 · Jazz / Soul — Tube Glow & Smoke",
+            Self::HipHopTrap => "07 · Hip-Hop / Rap / Trap — 808 Hydraulics",
+            Self::SynthwaveRetro => "08 · Synthwave / Retro — Neon Laser Drive",
+            Self::AcousticFolk => "09 · Acoustic / Folk — Firefly Meadow",
             Self::CinematicScore => "10 · Cinematic / Score — Constellation",
+            Self::ChiptunePixel => "11 · Chiptune / 8-Bit — Pixel Sea",
+            Self::GothDarkwave => "12 · Goth / Darkwave / Emo — Candle Fog",
+            Self::PopDance => "13 · Pop / K-Pop / Latin — Jelly Candy",
         }
     }
 
@@ -100,19 +110,22 @@ impl ProgressGenre {
             Self::ElectronicEdm => "Electronic / EDM",
             Self::LofiChillhop => "Lo-Fi / Chillhop",
             Self::JazzSoul => "Jazz / Soul",
-            Self::HipHopTrap => "Hip-Hop / Trap",
+            Self::HipHopTrap => "Hip-Hop / Rap / Trap",
             Self::SynthwaveRetro => "Synthwave / Retro",
             Self::AcousticFolk => "Acoustic / Folk",
             Self::CinematicScore => "Cinematic / Score",
+            Self::ChiptunePixel => "Chiptune / 8-Bit",
+            Self::GothDarkwave => "Goth / Darkwave",
+            Self::PopDance => "Pop",
         }
     }
 
-    /// Signature Stitch playhead glow color matching `html/MusicProgressLines.html`.
+    /// Colour of the light around the playhead.
     pub const fn playhead_glow(self) -> Color32 {
         match self {
             Self::CalmAmbient => Color32::from_rgb(0x4A, 0xDE, 0x80),
             Self::ClassicalPiano => Color32::from_rgb(0xFB, 0xBF, 0x24),
-            Self::MetalHardRock => Color32::from_rgb(0xFF, 0x3B, 0x5C),
+            Self::MetalHardRock => Color32::from_rgb(0xFF, 0x6A, 0x22),
             Self::ElectronicEdm => Color32::from_rgb(0x38, 0xBD, 0xF8),
             Self::LofiChillhop => Color32::from_rgb(0x2D, 0xD4, 0xBF),
             Self::JazzSoul => Color32::from_rgb(0xFB, 0xBF, 0x24),
@@ -120,24 +133,30 @@ impl ProgressGenre {
             Self::SynthwaveRetro => Color32::from_rgb(0x06, 0xB6, 0xD4),
             Self::AcousticFolk => Color32::from_rgb(0xFB, 0xBF, 0x24),
             Self::CinematicScore => Color32::from_rgb(0xA7, 0x8B, 0xFA),
+            Self::ChiptunePixel => Color32::from_rgb(0xFF, 0x9D, 0x3C),
+            Self::GothDarkwave => Color32::from_rgb(0xE8, 0x79, 0xB9),
+            Self::PopDance => Color32::from_rgb(0xFF, 0x6F, 0xB5),
         }
     }
 
     /// Parses CLI `--demo-progress` values cleanly.
     pub fn parse_cli(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "1" | "01" | "vine" | "calm" | "ambient" => Some(Self::CalmAmbient),
+            "1" | "01" | "vine" | "garden" | "calm" | "ambient" => Some(Self::CalmAmbient),
             "2" | "02" | "piano" | "classical" | "keys" => Some(Self::ClassicalPiano),
             "3" | "03" | "lava" | "metal" | "rock" | "magma" => Some(Self::MetalHardRock),
             "4" | "04" | "spark" | "electric" | "edm" | "electronic" => Some(Self::ElectronicEdm),
             "5" | "05" | "water" | "lofi" | "lo-fi" | "chillhop" => Some(Self::LofiChillhop),
-            "6" | "06" | "tube" | "jazz" | "soul" | "filament" => Some(Self::JazzSoul),
-            "7" | "07" | "eq" | "808" | "hiphop" | "hip-hop" | "trap" => Some(Self::HipHopTrap),
+            "6" | "06" | "tube" | "smoke" | "jazz" | "soul" => Some(Self::JazzSoul),
+            "7" | "07" | "eq" | "808" | "bass" | "hiphop" | "hip-hop" | "rap" | "trap" => Some(Self::HipHopTrap),
             "8" | "08" | "laser" | "synthwave" | "retro" | "neon" => Some(Self::SynthwaveRetro),
-            "9" | "09" | "firefly" | "acoustic" | "folk" | "fairy" => Some(Self::AcousticFolk),
+            "9" | "09" | "firefly" | "meadow" | "acoustic" | "folk" => Some(Self::AcousticFolk),
             "10" | "constellation" | "stars" | "space" | "cinematic" | "score" => {
                 Some(Self::CinematicScore)
             }
+            "11" | "pixel" | "chiptune" | "8bit" | "8-bit" => Some(Self::ChiptunePixel),
+            "12" | "goth" | "darkwave" | "emo" | "fog" => Some(Self::GothDarkwave),
+            "13" | "pop" | "candy" | "jelly" | "k-pop" | "kpop" => Some(Self::PopDance),
             _ => None,
         }
     }
@@ -616,6 +635,111 @@ const GENRE_KEYWORDS: &[(ProgressGenre, &[(&str, f32)])] = &[
             ("kevin penkin", 6.5),
         ],
     ),
+    (
+        ProgressGenre::ChiptunePixel,
+        &[
+            ("chiptune", 7.0),
+            ("chip tune", 7.0),
+            ("8-bit", 6.5),
+            ("8 bit", 6.5),
+            ("8bit", 6.5),
+            ("16-bit", 6.0),
+            ("bitpop", 6.5),
+            ("nintendocore", 6.5),
+            ("game boy", 6.0),
+            ("gameboy", 6.0),
+            ("commodore 64", 6.0),
+            ("pixel", 3.2),
+            ("anamanaguchi", 7.0),
+            ("chipzel", 7.0),
+            ("sabrepulse", 7.0),
+            ("disasterpeace", 6.5),
+            ("koji kondo", 6.5),
+            ("super mario", 5.5),
+            ("tetris", 5.0),
+            ("undertale", 5.5),
+            ("shovel knight", 6.5),
+        ],
+    ),
+    (
+        ProgressGenre::GothDarkwave,
+        &[
+            ("darkwave", 7.0),
+            ("dark wave", 7.0),
+            ("coldwave", 7.0),
+            ("goth", 6.0),
+            ("gothic", 5.5),
+            ("deathrock", 6.5),
+            ("post-punk", 6.5),
+            ("post punk", 6.5),
+            ("witch house", 6.5),
+            ("dreampunk", 5.0),
+            ("emo", 5.0),
+            ("graveyard", 3.2),
+            ("vampire", 2.8),
+            ("the cure", 6.5),
+            ("joy division", 6.5),
+            ("bauhaus", 6.0),
+            ("siouxsie", 6.5),
+            ("sisters of mercy", 6.5),
+            ("molchat doma", 7.0),
+            ("молчат дома", 7.0),
+            ("lebanon hanover", 7.0),
+            ("boy harsher", 7.0),
+            ("she past away", 7.0),
+            ("twin tribes", 7.0),
+            ("drab majesty", 7.0),
+            ("type o negative", 6.0),
+            ("my chemical romance", 6.0),
+            ("lil peep", 6.5),
+            ("ghostemane", 6.0),
+            ("crystal castles", 6.0),
+            ("буерак", 6.5),
+            ("ploho", 6.5),
+        ],
+    ),
+    (
+        ProgressGenre::PopDance,
+        &[
+            ("k-pop", 6.5),
+            ("kpop", 6.5),
+            ("j-pop", 5.5),
+            ("dance pop", 6.0),
+            ("dance-pop", 6.0),
+            ("hyperpop", 6.0),
+            ("teen pop", 6.0),
+            ("pop", 3.2),
+            ("reggaeton", 6.0),
+            ("latin pop", 6.0),
+            ("bubblegum", 5.0),
+            ("eurovision", 5.0),
+            ("taylor swift", 6.0),
+            ("ariana grande", 6.0),
+            ("dua lipa", 6.0),
+            ("olivia rodrigo", 5.5),
+            ("sabrina carpenter", 6.5),
+            ("chappell roan", 6.0),
+            ("charli xcx", 6.0),
+            ("katy perry", 6.5),
+            ("lady gaga", 6.0),
+            ("britney spears", 6.5),
+            ("justin bieber", 6.0),
+            ("harry styles", 5.5),
+            ("miley cyrus", 5.5),
+            ("rihanna", 5.0),
+            ("bruno mars", 5.0),
+            ("doja cat", 5.0),
+            ("shakira", 6.0),
+            ("bad bunny", 6.0),
+            ("karol g", 6.0),
+            ("bts", 6.0),
+            ("blackpink", 6.5),
+            ("newjeans", 6.5),
+            ("twice", 4.0),
+            ("ive", 2.4),
+            ("abba", 6.0),
+        ],
+    ),
 ];
 
 /// Fast deterministic hash for track seeds & varied fallback distribution.
@@ -678,7 +802,7 @@ pub fn classify_track(
         (String::new(), String::new())
     };
 
-    let mut scores = [0.0_f32; 10];
+    let mut scores = [0.0_f32; ProgressGenre::ALL.len()];
 
     for &(genre, terms) in GENRE_KEYWORDS {
         let gi = genre.index();
@@ -741,12 +865,11 @@ pub fn classify_track(
             seed,
         }
     } else {
-        // Ambiguous metadata: pick a deterministic, richly varied starting style across all 10
-        // concepts so unknown tracks don't all default to the same bar, and allow early-audio
-        // feature refinement to lock the best acoustic fit after ~2.5s of playback!
-        let fallback_idx = (seed_hash as usize) % ProgressGenre::ALL.len();
+        // Ambiguous metadata: start with a varied but deterministic style, so unknown tracks do not
+        // all look the same, and let the first seconds of audio decide.
+        let general: Vec<ProgressGenre> = ProgressGenre::ALL.iter().copied().filter(|g| g.suits_unknown_songs()).collect();
         ClassificationOutcome {
-            genre: ProgressGenre::from_index(fallback_idx),
+            genre: general[(seed_hash as usize) % general.len()],
             confident: false,
             seed,
         }
@@ -871,7 +994,8 @@ impl EarlyAudioAccumulator {
             };
         }
 
-        ProgressGenre::SynthwaveRetro
+        // A steady beat with everything in balance is most likely pop.
+        if beats_per_sec >= 1.2 { ProgressGenre::PopDance } else { ProgressGenre::SynthwaveRetro }
     }
 }
 
@@ -891,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn classifies_all_ten_genres_from_metadata() {
+    fn classifies_every_genre_from_metadata() {
         let cases = [
             (
                 mk_track("Deep Forest Drift", "Brian Eno", Some("Ambient 1")),
@@ -933,7 +1057,20 @@ mod tests {
                 mk_track("Time (Main Theme)", "Hans Zimmer", Some("Inception OST")),
                 ProgressGenre::CinematicScore,
             ),
+            (
+                mk_track("Endless Fantasy", "Anamanaguchi", Some("8-bit Anthems")),
+                ProgressGenre::ChiptunePixel,
+            ),
+            (
+                mk_track("Sudno", "Molchat Doma", Some("Etazhi")),
+                ProgressGenre::GothDarkwave,
+            ),
+            (
+                mk_track("Levitating", "Dua Lipa", Some("Future Nostalgia")),
+                ProgressGenre::PopDance,
+            ),
         ];
+        assert_eq!(cases.len(), ProgressGenre::ALL.len());
 
         for (track, expected) in cases {
             let out = classify_track(&track, None, None);
@@ -943,6 +1080,23 @@ mod tests {
                 track.title, track.artists, out.genre
             );
             assert!(out.confident);
+        }
+    }
+
+    #[test]
+    fn unknown_songs_never_start_as_pixel_art_or_graveyard() {
+        for i in 0..400 {
+            let out = classify_track(&mk_track(&format!("Xyz {i}"), "Qrst", None), None, None);
+            assert!(!out.confident && out.genre.suits_unknown_songs(), "{:?}", out.genre);
+        }
+    }
+
+    #[test]
+    fn every_style_has_its_own_index_and_command_line_name() {
+        for (i, g) in ProgressGenre::ALL.iter().enumerate() {
+            assert_eq!(g.index(), i);
+            assert_eq!(ProgressGenre::parse_cli(&(i + 1).to_string()), Some(*g));
+            assert!(g.display_name().starts_with(&format!("{:02} · ", i + 1)));
         }
     }
 

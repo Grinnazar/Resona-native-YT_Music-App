@@ -2,6 +2,8 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use crate::detail::{AudioSpectrum, DetailAnalyzer, PIANO_KEYS, SPECTRUM_BANDS, WAVE_POINTS};
+pub use crate::detail::{DETAIL_BANDS, DETAIL_NOTES};
 pub use crate::spectral::SILENCE_DB;
 use crate::spectral::{SpectralAnalyzer, SpectralFrame};
 
@@ -97,6 +99,27 @@ pub struct AudioTelemetry {
     flatness_bits: AtomicU32,
     kick_seq: AtomicU32,
     snare_seq: AtomicU32,
+    /// Which parts of [`AudioSpectrum`] the UI wants right now.
+    detail: AtomicU32,
+    bands: [AtomicU32; SPECTRUM_BANDS / 4],
+    notes: [AtomicU32; PIANO_KEYS / 4],
+    wave: [AtomicU32; WAVE_POINTS / 4],
+}
+
+/// Stores values from `lo..=hi` as bytes, four to an atomic.
+fn pack(cells: &[AtomicU32], values: &[f32], lo: f32, hi: f32) {
+    for (cell, four) in cells.iter().zip(values.as_chunks::<4>().0) {
+        let byte = |v: f32| (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0).round() as u8;
+        cell.store(u32::from_le_bytes(four.map(byte)), Ordering::Relaxed);
+    }
+}
+
+fn unpack(cells: &[AtomicU32], values: &mut [f32], lo: f32, hi: f32) {
+    for (cell, four) in cells.iter().zip(values.as_chunks_mut::<4>().0) {
+        for (v, b) in four.iter_mut().zip(cell.load(Ordering::Relaxed).to_le_bytes()) {
+            *v = lo + (hi - lo) * f32::from(b) / 255.0;
+        }
+    }
 }
 
 impl Default for AudioTelemetry {
@@ -120,6 +143,10 @@ impl Default for AudioTelemetry {
             flatness_bits: AtomicU32::new(0),
             kick_seq: AtomicU32::new(0),
             snare_seq: AtomicU32::new(0),
+            detail: AtomicU32::new(0),
+            bands: Default::default(),
+            notes: Default::default(),
+            wave: Default::default(),
         }
     }
 }
@@ -160,6 +187,23 @@ impl AudioTelemetry {
         self.flux_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.flatness_bits
             .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.publish_detail(&AudioSpectrum::default());
+    }
+
+    #[inline]
+    pub(crate) fn publish_detail(&self, s: &AudioSpectrum) {
+        pack(&self.bands, &s.bands, 0.0, 1.0);
+        pack(&self.notes, &s.notes, 0.0, 1.0);
+        pack(&self.wave, &s.wave, -1.0, 1.0);
+    }
+
+    #[inline]
+    pub fn spectrum(&self) -> AudioSpectrum {
+        let mut s = AudioSpectrum::default();
+        unpack(&self.bands, &mut s.bands, 0.0, 1.0);
+        unpack(&self.notes, &mut s.notes, 0.0, 1.0);
+        unpack(&self.wave, &mut s.wave, -1.0, 1.0);
+        s
     }
 
     #[inline]
@@ -271,12 +315,24 @@ impl AudioTelemetryHandle {
     pub fn snapshot(&self) -> AudioTelemetrySnapshot {
         self.inner.snapshot()
     }
+
+    /// Chooses which parts of [`Self::spectrum`] are analyzed ([`DETAIL_BANDS`] | [`DETAIL_NOTES`]).
+    #[inline]
+    pub fn want_detail(&self, parts: u32) {
+        self.inner.detail.store(parts, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn spectrum(&self) -> AudioSpectrum {
+        self.inner.spectrum()
+    }
 }
 
 /// Zero-allocation audio-thread analyzer using a 3-band 1-pole IIR crossover,
 /// fast-attack/slow-release AGC normalization, and rolling-baseline drop detection.
 pub struct PcmAnalyzer {
     spectral: SpectralAnalyzer,
+    detail: DetailAnalyzer,
     sample_rate: u32,
     a_bass: f32,
     a_mid: f32,
@@ -313,6 +369,7 @@ impl PcmAnalyzer {
     pub fn new(sample_rate: u32) -> Self {
         let mut me = Self {
             spectral: SpectralAnalyzer::new(sample_rate),
+            detail: DetailAnalyzer::new(sample_rate),
             sample_rate: 0,
             a_bass: 0.0,
             a_mid: 0.0,
@@ -352,6 +409,7 @@ impl PcmAnalyzer {
         }
         self.sample_rate = sr;
         self.spectral.configure_rate(sr);
+        self.detail.configure_rate(sr);
         let srf = sr as f32;
         self.a_bass = (1.0 - (-TAU * BASS_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
         self.a_mid = (1.0 - (-TAU * MID_CUTOFF_HZ / srf).exp()).clamp(0.0005, 0.999);
@@ -359,6 +417,7 @@ impl PcmAnalyzer {
 
     pub fn reset(&mut self) {
         self.spectral.reset();
+        self.detail.reset();
         self.lp_bass = 0.0;
         self.lp_mid = 0.0;
         self.frames = 0;
@@ -397,6 +456,7 @@ impl PcmAnalyzer {
             return;
         }
         self.spectral.push(mono);
+        self.detail.push(mono);
         self.lp_bass += self.a_bass * (mono - self.lp_bass);
         self.lp_mid += self.a_mid * (mono - self.lp_mid);
         let bass = self.lp_bass;
@@ -543,6 +603,10 @@ impl PcmAnalyzer {
             beat_fired,
         );
         telemetry.publish_spectral(self.spectral.take_frame());
+        if let Some(spectrum) = self.detail.latest() {
+            telemetry.publish_detail(spectrum);
+        }
+        self.detail.set_active(telemetry.detail.load(Ordering::Relaxed));
         self.cleared = false;
     }
 
@@ -576,6 +640,7 @@ impl OfflineAnalyzer {
     pub fn new(sample_rate: u32) -> Self {
         let telemetry = AudioTelemetry::new();
         telemetry.set_enabled(true);
+        telemetry.detail.store(DETAIL_BANDS | DETAIL_NOTES, Ordering::Relaxed);
         Self {
             analyzer: PcmAnalyzer::new(sample_rate),
             telemetry,
@@ -589,6 +654,10 @@ impl OfflineAnalyzer {
                 .process_interleaved(chunk, false, &self.telemetry);
         }
         self.telemetry.snapshot()
+    }
+
+    pub fn spectrum(&self) -> AudioSpectrum {
+        self.telemetry.spectrum()
     }
 }
 
@@ -632,6 +701,26 @@ mod tests {
         telemetry.set_enabled(true);
         analyzer.process_interleaved(&chunk, true, &telemetry);
         assert_eq!(telemetry.snapshot().rms, 0.0);
+    }
+
+    #[test]
+    fn spectrum_reaches_the_ui_only_while_wanted() {
+        let handle = AudioTelemetryHandle::disabled();
+        handle.set_enabled(true);
+        let mut analyzer = PcmAnalyzer::new(48_000);
+        let mut feed = |chunks: usize| {
+            for k in 0..chunks {
+                analyzer.process_interleaved(&sine_stereo(440.0, 0.6, 48_000, 1024, k * 1024), false, &handle.inner);
+            }
+            handle.spectrum()
+        };
+        assert_eq!(feed(12).bands, [0.0; SPECTRUM_BANDS]);
+        handle.want_detail(DETAIL_BANDS | DETAIL_NOTES);
+        let s = feed(30);
+        assert!(s.notes[48] > 0.9, "A4 is key 48: {:?}", s.notes);
+        assert!(s.bands.iter().any(|b| *b > 0.9) && s.wave.iter().any(|w| *w > 0.4));
+        handle.set_enabled(false);
+        assert_eq!(handle.spectrum().notes, [0.0; PIANO_KEYS]);
     }
 
     #[test]

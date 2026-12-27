@@ -1,165 +1,82 @@
-// 06 · JAZZ / SOUL — Warm Vacuum Tube Filament (Stitch: progress_slim_06_tube.jpg)
-// Authentic 3D helical coiled tungsten filament + central cathode bar driven by a real
-// 1D heat-conduction + invisible-cold-wind PDE! Warmth spreads organically across the
-// whole song as more coils turn on, with subtle local cooling pockets and rising thermal haze.
+// Glass tube with a hot coil and the smoke above it.
+// Row 0: temperature, winding angle, sag, light of the coil spread over the neighbourhood.
+// Field: amount of smoke, warmth, wind.
+
+vec2 wire(float x, out float angle) {
+    vec4 r = row(0, x / BAR_W);
+    angle = r.y;
+    return vec2(x, r.z + 4.1 * sin(angle));
+}
 
 void main() {
-    float bar_w = u_rect.w;
-    float bx = (v_uv.x - u_rect.x) / max(u_rect.y - u_rect.x, 0.0001);
-    float px = bx * bar_w;
-    float py = (v_uv.y - u_rect.z) * u_size.y;
-    vec2 p_pt = vec2(px, py);
+    vec2 p = v_p;
+    float radius = KNOB_A.x;
+    vec3 solid = vec3(0.0), light = vec3(0.0);
+    float a = 0.0;
+    vec4 here = row(0, p.x / BAR_W);
+    vec3 amber = vec3(1.0, 0.52, 0.16);
 
-    vec3 solid_rgb = vec3(0.0);
-    float solid_a = 0.0;
-    vec3 glow_rgb = vec3(0.0);
-
-    // Sample 1D thermal PDE state (`temp`, `haze`, `swell`, `grad`)
-    vec4 th = sample_row_linear(bx, 128, 0);
-    float temp = th.x;
-    float haze = th.y;
-    float swell = th.z;
-    float global_warmth = u_extra.y;
-
-    float coil_amp = 8.4;   // 16.8px tall tungsten coil helix matching Stitch 06!
-    float coil_pitch = 10.5; // crisp readable helix turns across any bar width
-    float omega = TAU / coil_pitch;
-
-    // 1. Wide Volumetric Tube Cavity Warmth & Rising Thermal Shimmer Haze (spreads across whole song!)
-    if (bx >= -0.02 && bx <= 1.02) {
-        float x_env = smoothstep(-0.02, 0.02, bx) * smoothstep(1.02, 0.98, bx);
-        float y_band = exp(-pow(py / (11.5 + global_warmth * 7.5), 2.0));
-        // Subtle rising convection shimmer wisps modulated by local temperature `temp` + `haze`
-        float shimmer_n = fbm4(vec2(px * 0.055, py * 0.08 - u_time * 0.55));
-        float upward_bias = smoothstep(-10.0, 14.0, py);
-        float haze_vis = (0.35 + 0.65 * shimmer_n) * (0.65 + 0.55 * upward_bias);
-
-        // Ambient cavity glow steadily increases over the song & reflects local wind-cooled pockets!
-        vec3 warm_amber = vec3(0.98, 0.42, 0.06);
-        vec3 warm_gold = vec3(1.00, 0.72, 0.24);
-        glow_rgb += warm_amber * y_band * haze * haze_vis * 0.64 * x_env * swell;
-        glow_rgb += warm_gold * exp(-pow(py / 6.5, 2.0)) * pow(clamp(temp, 0.0, 1.3), 1.35) * 0.42 * x_env;
+    // Smoke: shaded by its own thickness, lit from below by the coil and from above by the stage.
+    vec4 s = field(p);
+    if (p.y > radius - 1.0 && s.r > 0.002) {
+        vec2 e = vec2(2.2, 0.0);
+        vec2 grad = vec2(field(p + e.xy).r - field(p - e.xy).r, field(p + e.yx).r - field(p - e.yx).r);
+        // Fine wisps drawn out along the wind.
+        vec2 dir = normalize(s.zw + vec2(0.01, 0.4));
+        vec2 q = vec2(dot(p, vec2(dir.y, -dir.x)), dot(p, dir) * 0.32 - TIME * 3.0);
+        float wisp = fbm(q * 0.26 + s.r * 1.3 + vec2(0.0, 3.0));
+        float amount = s.r * (0.62 + 0.80 * wisp);
+        float dense = 1.0 - exp(-amount * 1.9);
+        float under = here.w * exp(-(p.y - radius) * 0.052) * 1.25;
+        float relief = 0.5 - clamp(dot(grad, vec2(0.45, -0.9)) * 2.4, -0.5, 0.5);
+        vec3 stage_light = mix(vec3(0.20, 0.18, 0.30), vec3(0.74, 0.69, 0.88), relief) * (0.42 + 0.55 * smoothstep(8.0, 40.0, p.y));
+        vec3 c = stage_light + vec3(1.0, 0.62, 0.30) * under * (0.22 + 0.72 * (1.0 - relief));
+        solid = c;
+        a = dense * 0.78;
+        light += amber * under * dense * 0.10;
     }
 
-    // Helper: distance to 3D helix wire segments (back pass vs front pass for genuine 3D coil depth!)
-    // Parametric 3D helix: x(t) = t * pitch / TAU + lean * sin(t), y(t) = amp * cos(t), z(t) = sin(t)
-    // Back half: sin(t) < 0 (behind central rod); Front half: sin(t) >= 0 (in front of rod!)
-    float coil_start_x = bar_w * 0.04;
-    float coil_end_x = bar_w * 0.96;
-    bool in_coil_zone = (px >= coil_start_x - 4.0 && px <= coil_end_x + 4.0);
+    // Glass tube.
+    float d = box(p - vec2(BAR_W * 0.5, 0.0), vec2(BAR_W * 0.5 + 5.0, radius), radius);
+    float inside = cover(d);
+    if (inside > 0.0) {
+        float v = p.y / radius;
+        vec3 dark = vec3(0.050, 0.036, 0.040) + amber * here.w * here.w * 0.11 * (1.0 - v * v);
+        solid = mix(solid, dark, inside * 0.72 / max(inside * 0.72 + a * (1.0 - inside * 0.72), 1e-3));
+        a = inside * 0.72 + a * (1.0 - inside * 0.72);
 
-    // 2. BACK HALF of 3D Tungsten Helix (occluded behind central cathode rod)
-    if (in_coil_zone && abs(py) <= coil_amp + 5.0) {
-        float min_d_back = 1e6;
-        float t_center = (px - coil_start_x) * omega;
-        float k_base = floor(t_center / PI);
-        for (int s = -2; s <= 2; s++) {
-            float k = k_base + float(s);
-            // Odd half-cycles [PI, 2PI] have sin(t) < 0 -> BACK wire pass!
-            float t0 = k * PI;
-            float mid_sin = sin(t0 + PI * 0.5);
-            if (mid_sin >= 0.0) continue;
-            // Sample 5 crisp sub-segments along this back half-turn
-            vec2 prev_pt = vec2(coil_start_x + t0 / omega + 1.2 * sin(t0), coil_amp * cos(t0));
-            for (int m = 1; m <= 5; m++) {
-                float tm = t0 + (float(m) / 5.0) * PI;
-                vec2 cur_pt = vec2(coil_start_x + tm / omega + 1.2 * sin(tm), coil_amp * cos(tm));
-                min_d_back = min(min_d_back, sd_segment(p_pt, prev_pt, cur_pt));
-                prev_pt = cur_pt;
-            }
+        // Coil: the nearest piece of wire is searched to both sides, since its windings are steep.
+        float best = 1e3, ang = 0.0, hit_x = p.x;
+        float t0;
+        vec2 last = wire(p.x - 1.6, t0);
+        for (int i = 1; i <= 10; i++) {
+            float x = p.x - 1.6 + float(i) * 0.32, t1;
+            vec2 next = wire(x, t1);
+            float k = segment(p, last, next);
+            if (k < best) { best = k; ang = t1; hit_x = x; }
+            last = next;
         }
-        float wire_r = 0.88;
-        float back_clip = smoothstep(coil_start_x - 1.0, coil_start_x + 2.0, px)
-            * smoothstep(coil_end_x + 1.0, coil_end_x - 2.0, px);
-        float back_a = smoothstep(wire_r + 0.65, wire_r - 0.35, min_d_back) * back_clip;
-        if (back_a > 0.002) {
-            float bspec = smoothstep(wire_r, 0.0, min_d_back);
-            vec3 cold_back = mix(vec3(0.22, 0.25, 0.31), vec3(0.46, 0.50, 0.58), bspec * 0.85);
-            cold_back += vec3(0.55, 0.28, 0.08) * global_warmth * 0.32 * bspec;
-            vec3 hot_back = blackbody_ramp(temp * 0.90);
-            vec3 bcol = mix(cold_back, hot_back, smoothstep(0.06, 0.62, temp)) * 0.84;
-            solid_rgb = mix(solid_rgb, bcol, back_a);
-            solid_a = max(solid_a, back_a);
-        }
-        glow_rgb += blackbody_ramp(temp * 0.92) * exp(-min_d_back * 0.85) * smoothstep(0.10, 0.95, temp) * 0.36 * back_clip;
+        float near = 0.5 + 0.5 * cos(ang); // 1 in front, 0 behind
+        float on = step(0.0, hit_x) * step(hit_x, BAR_W);
+        float temp = row(0, hit_x / BAR_W).x;
+        float thick = mix(0.50, 0.95, near);
+        float metal = cover(best - thick) * on;
+        float hot = smoothstep(0.05, 0.35, temp);
+        vec3 cold = vec3(0.30, 0.21, 0.17) * (0.35 + 0.75 * near) + 0.10 * near * smoothstep(0.6, 0.0, best);
+        vec3 glow = blackbody(0.16 + 0.98 * temp) * (0.55 + 0.75 * near);
+        solid = mix(solid, mix(cold, glow, hot), metal);
+        a = max(a, metal);
+        light += on * hot * (amber * temp * (exp(-best * 0.95) * 0.52 + exp(-best * 0.26) * 0.20) + vec3(1.0, 0.86, 0.62) * metal * near * temp * temp * 0.42);
+
+        // Reflections on the glass: a long window on top, the coil's warm echo below.
+        float window = exp(-pow((v - 0.66) * 7.5, 2.0)) * (0.55 + 0.45 * noise(vec2(p.x * 0.02, 1.0)));
+        float second = exp(-pow((v - 0.40) * 13.0, 2.0)) * 0.25;
+        light += inside * (window + second) * vec3(0.50, 0.50, 0.58) * 0.52;
+        light += inside * exp(-pow((v + 0.80) * 9.0, 2.0)) * (vec3(0.10, 0.09, 0.10) + amber * here.w * 0.42);
     }
-
-    // 3. Central Horizontal Tungsten Cathode Core Rod (runs right through center of helix, Stitch 06!)
-    if (px >= -1.0 && px <= bar_w + 1.0) {
-        float d_rod = abs(py);
-        float rod_r = 1.15;
-        float rod_a = smoothstep(rod_r + 0.65, rod_r - 0.4, d_rod)
-            * smoothstep(-1.0, 2.0, px) * smoothstep(bar_w + 1.0, bar_w - 2.0, px);
-        if (rod_a > 0.002) {
-            float rod_hi = smoothstep(rod_r, -rod_r, py);
-            vec3 cold_rod = mix(vec3(0.12, 0.14, 0.18), vec3(0.32, 0.36, 0.42), rod_hi);
-            // Warm bounce reflection onto cold metal rod from nearby heated coils!
-            cold_rod += vec3(0.45, 0.22, 0.06) * global_warmth * 0.35;
-            vec3 hot_rod = blackbody_ramp(temp * 1.12);
-            vec3 rcol = mix(cold_rod, hot_rod, smoothstep(0.05, 0.55, temp));
-            solid_rgb = mix(solid_rgb, rcol, rod_a);
-            solid_a = max(solid_a, rod_a);
-        }
-        glow_rgb += blackbody_ramp(temp * 1.15) * exp(-d_rod * 0.62) * smoothstep(0.08, 0.85, temp) * 0.62 * swell;
-    }
-
-    // 4. FRONT HALF of 3D Tungsten Helix (bright foreground coils with cylindrical specular!)
-    if (in_coil_zone && abs(py) <= coil_amp + 5.0) {
-        float min_d_front = 1e6;
-        float best_z = 0.5;
-        float t_center = (px - coil_start_x) * omega;
-        float k_base = floor(t_center / PI);
-        for (int s = -2; s <= 2; s++) {
-            float k = k_base + float(s);
-            float t0 = k * PI;
-            float mid_sin = sin(t0 + PI * 0.5);
-            if (mid_sin < 0.0) continue; // Even half-cycles -> FRONT wire pass!
-            vec2 prev_pt = vec2(coil_start_x + t0 / omega + 1.2 * sin(t0), coil_amp * cos(t0));
-            for (int m = 1; m <= 5; m++) {
-                float tm = t0 + (float(m) / 5.0) * PI;
-                vec2 cur_pt = vec2(coil_start_x + tm / omega + 1.2 * sin(tm), coil_amp * cos(tm));
-                vec2 seg = sd_segment_t(p_pt, prev_pt, cur_pt);
-                if (seg.x < min_d_front) {
-                    min_d_front = seg.x;
-                    best_z = sin(mix(tm - PI / 5.0, tm, seg.y));
-                }
-                prev_pt = cur_pt;
-            }
-        }
-        float wire_r = 1.05;
-        float front_clip = smoothstep(coil_start_x - 1.0, coil_start_x + 2.0, px)
-            * smoothstep(coil_end_x + 1.0, coil_end_x - 2.0, px);
-        float front_a = smoothstep(wire_r + 0.65, wire_r - 0.4, min_d_front) * front_clip;
-        if (front_a > 0.002) {
-            float cyl_spec = smoothstep(wire_r, 0.0, min_d_front);
-            vec3 cold_metal = mix(vec3(0.20, 0.23, 0.28), vec3(0.55, 0.59, 0.68), cyl_spec * (0.5 + 0.5 * best_z));
-            // Warm amber bounce light reflected onto unlit metallic coil loops!
-            cold_metal += vec3(0.95, 0.52, 0.14) * clamp(temp * 1.4 + global_warmth * 0.35, 0.0, 0.7) * cyl_spec;
-
-            vec3 hot_wire = blackbody_ramp(temp * 1.08 + cyl_spec * 0.22);
-            vec3 fcol = mix(cold_metal, hot_wire, smoothstep(0.08, 0.58, temp));
-            solid_rgb = mix(solid_rgb, fcol, front_a);
-            solid_a = max(solid_a, front_a);
-        }
-        // Bright incandescent filament core halo & warm coil corona!
-        float glow_pow = smoothstep(0.08, 0.90, temp);
-        glow_rgb += blackbody_ramp(temp * 1.12) * (exp(-min_d_front * 0.95) * 0.95 + exp(-min_d_front * 0.26) * 0.36)
-            * glow_pow * front_clip * swell;
-    }
-
-    // 5. Tiny warm glowing tungsten dust flecks drifting inside the warm filament halo
-    int pcount = int(u_interact.w + 0.5);
-    for (int i = 0; i < 36; i++) {
-        if (i >= pcount) break;
-        vec4 p1 = fetch_data(i, 1);
-        vec4 p2 = fetch_data(i, 2);
-        vec2 dp = p_pt - vec2(p1.x * bar_w, p1.y);
-        float r_max = p2.x * 4.5 + 2.0;
-        if (abs(dp.x) > r_max || abs(dp.y) > r_max) continue;
-        float d = length(dp);
-        float env = smoothstep(0.0, 0.2, p2.y) * smoothstep(1.0, 0.75, p2.y);
-        glow_rgb += blackbody_ramp(0.55 + p2.z * 0.55) * exp(-d / max(p2.x * 0.7, 0.28)) * env * 0.7;
-    }
-
-    frag_color = compose_output(solid_rgb, solid_a, glow_rgb);
+    float rim = cover(abs(d + 0.4) - 0.45);
+    light += rim * (vec3(0.22, 0.21, 0.25) + amber * here.w * 0.22) * (0.5 + 0.5 * smoothstep(-radius, radius, p.y));
+    // Warm haze around the tube.
+    light += amber * here.w * exp(-max(d, 0.0) * 0.17) * (1.0 - inside) * 0.24;
+    finish(solid, a, light);
 }

@@ -27,12 +27,13 @@ pub struct DecodedArt {
     pub plate: Pixels,
     /// All character parts, premultiplied alpha.
     pub atlas: Pixels,
-    /// R lava lake, G main vein, B small veins, A island cracks.
+    /// R lava lake, G main vein, B small veins (distance field: 0.5 is the edge,
+    /// the full range spans 24 canvas pixels), A island cracks.
     pub maps: Pixels,
     /// Blurred versions for light spill: R main vein, G small veins, B volcano body, A lava lake.
     pub glow: Pixels,
-    /// Stream coordinates on the volcano: width, height, interleaved (distance from the crater,
-    /// signed distance across the main vein), both `0.0..=1.0`.
+    /// Stream coordinates on the volcano: width, height, interleaved (distance from the crater
+    /// along the nearest vein, signed distance across the main vein), both `0.0..=1.0`.
     pub flow: (i32, i32, Vec<f32>),
     pub noise: Pixels,
     /// Points on the lava lake where bubbles and spurts may appear.
@@ -51,7 +52,7 @@ fn decode(name: &str, bytes: &[u8]) -> Result<Pixels, String> {
 
 pub fn decode_art() -> Result<DecodedArt, String> {
     let mut atlas = decode("atlas", ATLAS)?;
-    for px in atlas.rgba.chunks_exact_mut(4) {
+    for px in atlas.rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         for c in &mut px[..3] {
             *c = ((u32::from(*c) * a + 127) / 255) as u8;
@@ -151,6 +152,6 @@ mod tests {
             assert_eq!(p.rgba.len(), (p.width * p.height * 4) as usize);
         }
         // Premultiplied: colour never exceeds alpha.
-        assert!(art.atlas.rgba.chunks_exact(4).all(|p| p[..3].iter().all(|&c| c <= p[3])));
+        assert!(art.atlas.rgba.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|&c| c <= p[3])));
     }
 }

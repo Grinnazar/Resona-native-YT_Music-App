@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE, USER_AGENT};
@@ -159,6 +159,27 @@ impl Drop for InFlightGuard {
 pub struct ChunkedHttpSource {
     shared: Arc<StreamShared>,
     pos: u64,
+    /// A second reader on somebody else's stream: never steers the prefetcher, never cancels.
+    guest: bool,
+}
+
+/// Lets others read a stream that is already being downloaded for playback.
+#[derive(Clone)]
+pub struct StreamTap(Weak<StreamShared>);
+
+impl StreamTap {
+    pub fn is_alive(&self) -> bool {
+        self.0.upgrade().is_some_and(|s| !s.is_cancelled())
+    }
+
+    /// Opens a guest reader sharing the chunk cache, so nothing is downloaded twice. `None` once the
+    /// stream is gone, or if the file is too big to fit the cache next to the playback window.
+    pub fn open(&self) -> Option<ChunkedHttpSource> {
+        let shared = self.0.upgrade().filter(|s| !s.is_cancelled())?;
+        let total = shared.state.lock().unwrap_or_else(|e| e.into_inner()).total_len?;
+        let spare = (PREFETCH_AHEAD + 1) * CHUNK_SIZE as u64;
+        (total + spare <= MAX_CACHE_BYTES as u64).then_some(ChunkedHttpSource { shared, pos: 0, guest: true })
+    }
 }
 
 impl ChunkedHttpSource {
@@ -205,7 +226,11 @@ impl ChunkedHttpSource {
             run_prefetcher(prefetch_shared).await;
         });
 
-        Self { shared, pos: 0 }
+        Self { shared, pos: 0, guest: false }
+    }
+
+    pub fn tap(&self) -> StreamTap {
+        StreamTap(Arc::downgrade(&self.shared))
     }
 
     /// Returns the shared atomic tracking current cached bytes in RAM (<= 8 MiB).
@@ -254,6 +279,9 @@ impl ChunkedHttpSource {
     }
 
     fn update_read_cursor(&self, chunk_idx: u64) {
+        if self.guest {
+            return;
+        }
         let prev = self.shared.read_chunk_idx.swap(chunk_idx, Ordering::AcqRel);
         if prev != chunk_idx {
             self.shared.prefetch_notify.notify_one();
@@ -373,7 +401,9 @@ impl ChunkedHttpSource {
 
 impl Drop for ChunkedHttpSource {
     fn drop(&mut self) {
-        self.shared.cancel();
+        if !self.guest {
+            self.shared.cancel();
+        }
     }
 }
 
@@ -490,11 +520,13 @@ impl Seek for ChunkedHttpSource {
         }
 
         self.pos = new_pos as u64;
-        let chunk_idx = self.pos / CHUNK_SIZE as u64;
-        self.shared
-            .read_chunk_idx
-            .store(chunk_idx, Ordering::Release);
-        self.shared.prefetch_notify.notify_one();
+        if !self.guest {
+            let chunk_idx = self.pos / CHUNK_SIZE as u64;
+            self.shared
+                .read_chunk_idx
+                .store(chunk_idx, Ordering::Release);
+            self.shared.prefetch_notify.notify_one();
+        }
         Ok(self.pos)
     }
 }
@@ -867,7 +899,7 @@ pub fn build_stream_http_client() -> reqwest::Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::future::Future;
     use std::pin::Pin;
@@ -921,9 +953,9 @@ mod tests {
         data
     }
 
-    struct MockHttpServer {
-        base_url: String,
-        request_count: Arc<AtomicUsize>,
+    pub(crate) struct MockHttpServer {
+        pub base_url: String,
+        pub request_count: Arc<AtomicUsize>,
         seen_user_agents: Arc<Mutex<Vec<String>>>,
         handle: tokio::task::JoinHandle<()>,
     }
@@ -934,7 +966,7 @@ mod tests {
         }
     }
 
-    async fn spawn_mock_range_server(payload: Arc<Vec<u8>>) -> MockHttpServer {
+    pub(crate) async fn spawn_mock_range_server(payload: Arc<Vec<u8>>) -> MockHttpServer {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind local tcp listener");

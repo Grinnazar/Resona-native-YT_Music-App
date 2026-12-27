@@ -7,6 +7,7 @@ use eframe::glow::{self, HasContext};
 
 use super::actors::{CastFrame, Layer, SpriteDraw};
 use super::assets::{self, DecodedArt, Pixels};
+use super::hair::{HairMesh, HairVertex, Run};
 use super::particles::{FLOATS_PER_VERTEX, SLOTS, Slot};
 use super::rig::{self, VERTEX_STRIDE};
 
@@ -22,6 +23,8 @@ pub struct SceneUniforms {
     pub erupt: [f32; 4],
     pub light: [f32; 4],
     pub shade: [f32; 4],
+    pub veins: [f32; 4],
+    pub far: [f32; 4],
     pub fog_density: f32,
 }
 
@@ -39,7 +42,8 @@ struct Program {
     uniforms: HashMap<&'static str, glow::UniformLocation>,
 }
 
-const UNIFORMS: [&str; 18] = [
+const UNIFORMS: [&str; 20] = [
+    "u_veins", "u_far",
     "u_view", "u_time", "u_music", "u_erupt", "u_light", "u_noise", "u_plate", "u_maps", "u_glow",
     "u_flow", "u_atlas", "u_fog", "u_shade", "u_tint", "u_look", "u_side", "u_bones", "u_bones[0]",
 ];
@@ -56,6 +60,9 @@ pub struct GpuStage {
     quad_vbo: glow::Buffer,
     quad_ibo: glow::Buffer,
     quad_capacity: usize,
+    hair_vao: glow::VertexArray,
+    hair_vbo: glow::Buffer,
+    hair_ibo: glow::Buffer,
     textures: Vec<glow::Texture>,
     atlas_texel: [f32; 2],
 }
@@ -159,8 +166,14 @@ unsafe fn rgba_texture(gl: &glow::Context, px: &Pixels, repeat: bool, mips: bool
     }
 }
 
-fn as_bytes(v: &[f32]) -> &[u8] {
-    // SAFETY: any f32 slice is valid to read as plain bytes.
+/// Plain numbers without padding, which may be handed to the driver as raw bytes.
+trait Plain: Copy {}
+impl Plain for f32 {}
+impl Plain for u16 {}
+impl Plain for HairVertex {}
+
+fn as_bytes<T: Plain>(v: &[T]) -> &[u8] {
+    // SAFETY: `Plain` types have no padding and every byte of them is initialised.
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
@@ -202,12 +215,23 @@ impl GpuStage {
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, verts, glow::STATIC_DRAW);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, indices, glow::STATIC_DRAW);
-            let stride = VERTEX_STRIDE as i32;
-            gl.vertex_attrib_pointer_f32(0, 2, glow::SHORT, false, stride, 0);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::UNSIGNED_SHORT, true, stride, 4);
-            gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, false, stride, 8);
-            gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, true, stride, 12);
-            (0..4).for_each(|i| gl.enable_vertex_attrib_array(i));
+            let skinned = || {
+                let stride = VERTEX_STRIDE as i32;
+                gl.vertex_attrib_pointer_f32(0, 2, glow::SHORT, false, stride, 0);
+                gl.vertex_attrib_pointer_f32(1, 2, glow::UNSIGNED_SHORT, true, stride, 4);
+                gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, false, stride, 8);
+                gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, true, stride, 12);
+                (0..4).for_each(|i| gl.enable_vertex_attrib_array(i));
+            };
+            skinned();
+
+            // Hair has the same vertices, but new ones every frame.
+            let hair_vao = gl.create_vertex_array()?;
+            let (hair_vbo, hair_ibo) = (gl.create_buffer()?, gl.create_buffer()?);
+            gl.bind_vertex_array(Some(hair_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(hair_vbo));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(hair_ibo));
+            skinned();
 
             let quad_vao = gl.create_vertex_array()?;
             let (quad_vbo, quad_ibo) = (gl.create_buffer()?, gl.create_buffer()?);
@@ -225,8 +249,8 @@ impl GpuStage {
 
             Ok(GpuStage {
                 backdrop, fog, sprite, particle, empty_vao, mesh_vao, quad_vao,
-                buffers: vec![vbo, ibo, quad_vbo, quad_ibo],
-                quad_vbo, quad_ibo, quad_capacity: 0, textures,
+                buffers: vec![vbo, ibo, quad_vbo, quad_ibo, hair_vbo, hair_ibo],
+                quad_vbo, quad_ibo, quad_capacity: 0, hair_vao, hair_vbo, hair_ibo, textures,
                 atlas_texel: [1.0 / art.atlas.width as f32, 1.0 / art.atlas.height as f32],
             })
         }
@@ -235,7 +259,7 @@ impl GpuStage {
     unsafe fn begin(&self, gl: &glow::Context, p: &Program, u: &SceneUniforms) {
         unsafe {
             gl.use_program(Some(p.id));
-            for (n, v) in [("u_view", u.view), ("u_time", u.time), ("u_music", u.music), ("u_erupt", u.erupt), ("u_light", u.light), ("u_shade", u.shade)] {
+            for (n, v) in [("u_view", u.view), ("u_time", u.time), ("u_music", u.music), ("u_erupt", u.erupt), ("u_light", u.light), ("u_shade", u.shade), ("u_veins", u.veins), ("u_far", u.far)] {
                 p.vec4(gl, n, v);
             }
         }
@@ -260,6 +284,17 @@ impl GpuStage {
         }
     }
 
+    unsafe fn upload_hair(&self, gl: &glow::Context, hair: &HairMesh) {
+        unsafe {
+            gl.bind_vertex_array(Some(self.hair_vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.hair_ibo));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, as_bytes(&hair.indices), glow::STREAM_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.hair_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&hair.vertices), glow::STREAM_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+    }
+
     unsafe fn particles(&self, gl: &glow::Context, frame: &StageFrame, slot: Slot) {
         let (first, count) = frame.slots[slot as usize];
         if count == 0 {
@@ -280,15 +315,32 @@ impl GpuStage {
         let p = &self.sprite;
         unsafe {
             self.begin(gl, p, &frame.uniforms);
-            gl.bind_vertex_array(Some(self.mesh_vao));
             let bones = p.uniforms.get("u_bones[0]").or_else(|| p.uniforms.get("u_bones"));
             for s in list {
-                let SpriteDraw { bones: m, tint, look, mirror, .. } = s;
-                gl.uniform_4_f32_slice(bones, m.as_flattened());
-                p.vec4(gl, "u_tint", *tint);
+                let SpriteDraw { bones: m, bone_count, tint, look, mirror, .. } = s;
+                gl.uniform_4_f32_slice(bones, m[..bone_count * 2].as_flattened());
                 p.vec4(gl, "u_look", *look);
-                p.vec4(gl, "u_side", [*mirror, self.atlas_texel[0], self.atlas_texel[1], 0.0]);
-                gl.draw_elements(glow::TRIANGLES, s.index_count, glow::UNSIGNED_SHORT, s.first_index * 2);
+                let part = |vao, (first, count): Run, shade: f32, strands: f32| {
+                    if count > 0 {
+                        gl.bind_vertex_array(Some(vao));
+                        p.vec4(gl, "u_tint", [tint[0] * shade, tint[1] * shade, tint[2] * shade, tint[3]]);
+                        p.vec4(gl, "u_side", [*mirror, self.atlas_texel[0], self.atlas_texel[1], strands]);
+                        gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_SHORT, first * 2);
+                    }
+                };
+                let end = s.first_index + s.index_count;
+                let ribbons = |[under, over]: [Run; 2]| {
+                    part(self.hair_vao, under, 0.50, 1.0);
+                    part(self.hair_vao, over, 1.0, 1.0);
+                };
+                if let Some(h) = &s.hair {
+                    ribbons(h.back);
+                    part(self.mesh_vao, (s.first_index, h.split - s.first_index), 1.0, 0.0);
+                    ribbons(h.front);
+                    part(self.mesh_vao, (h.split, end - h.split), 1.0, 0.0);
+                } else {
+                    part(self.mesh_vao, (s.first_index, s.index_count), 1.0, 0.0);
+                }
             }
         }
     }
@@ -315,12 +367,14 @@ impl GpuStage {
                 gl.bind_texture(glow::TEXTURE_2D, Some(*t));
             }
             self.upload_quads(gl, &frame.quads);
+            self.upload_hair(gl, &frame.cast.hair);
 
             self.begin(gl, &self.backdrop, &frame.uniforms);
             gl.bind_vertex_array(Some(self.empty_vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
             self.sprites(gl, frame, Layer::FarSky);
+            self.particles(gl, frame, Slot::FarPeak);
             self.particles(gl, frame, Slot::FarFire);
             self.particles(gl, frame, Slot::Plume);
             self.sprites(gl, frame, Layer::Sky);
@@ -354,7 +408,7 @@ impl GpuStage {
             }
             self.textures.into_iter().for_each(|t| gl.delete_texture(t));
             self.buffers.into_iter().for_each(|b| gl.delete_buffer(b));
-            for v in [self.empty_vao, self.mesh_vao, self.quad_vao] {
+            for v in [self.empty_vao, self.mesh_vao, self.quad_vao, self.hair_vao] {
                 gl.delete_vertex_array(v);
             }
         }

@@ -60,7 +60,7 @@ pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 pub const SIDEBAR_WIDTH: f32 = 224.0;
 /// Height of the floating bottom player bar (`86px` classic, `+18px` when adaptive progress bar is on).
 pub const PLAYER_BAR_HEIGHT: f32 = 86.0;
-pub const PLAYER_BAR_ADAPTIVE_EXTRA: f32 = 18.0;
+pub const PLAYER_BAR_ADAPTIVE_EXTRA: f32 = 30.0;
 pub const CARD_RADIUS: u8 = 12;
 pub const PILL_RADIUS: u8 = 18;
 pub const PANEL_RADIUS: u8 = 14;

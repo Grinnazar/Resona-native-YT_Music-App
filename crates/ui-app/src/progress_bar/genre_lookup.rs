@@ -203,10 +203,7 @@ pub fn normalize_artist_key(artist: &str) -> String {
 pub fn clean_track_title(title: &str) -> String {
     let mut out = title.trim().to_owned();
     for (open, close) in [('(', ')'), ('[', ']')] {
-        loop {
-            let Some(start) = out.rfind(open) else {
-                break;
-            };
+        while let Some(start) = out.rfind(open) {
             let Some(end_rel) = out[start..].find(close) else {
                 break;
             };
@@ -436,7 +433,7 @@ fn pick_from_mb_tags(tags: &[MbTag]) -> Option<CachedGenre> {
         return None;
     }
     let mut sorted: Vec<&MbTag> = tags.iter().collect();
-    sorted.sort_by(|a, b| b.count.cmp(&a.count));
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.count));
     let names: Vec<&str> = sorted.iter().map(|t| t.name.as_str()).collect();
     let genre = map_external_genre_tags(&names)?;
     Some(CachedGenre {
@@ -446,7 +443,7 @@ fn pick_from_mb_tags(tags: &[MbTag]) -> Option<CachedGenre> {
     })
 }
 
-/// Maps iTunes `primaryGenreName` or MusicBrainz community tags to one of the 10 `ProgressGenre` styles.
+/// Maps iTunes `primaryGenreName` or MusicBrainz community tags to one of the `ProgressGenre` styles.
 pub fn map_external_genre_tags(tags: &[&str]) -> Option<ProgressGenre> {
     for &raw in tags {
         let t = raw.trim().to_lowercase();
@@ -476,10 +473,37 @@ pub fn map_external_genre_tags(tags: &[&str]) -> Option<ProgressGenre> {
             || t.contains("new wave")
             || t.contains("electropop")
             || t.contains("electro-pop")
-            || t.contains("chiptune")
             || t.contains("cyberpunk")
         {
             return Some(ProgressGenre::SynthwaveRetro);
+        }
+
+        if t.contains("chiptune")
+            || t.contains("8-bit")
+            || t.contains("8bit")
+            || t.contains("bitpop")
+            || t.contains("nintendocore")
+        {
+            return Some(ProgressGenre::ChiptunePixel);
+        }
+
+        // "Gothic metal" is metal first.
+        if !t.contains("metal")
+            && (t.contains("goth")
+                || t.contains("darkwave")
+                || t.contains("dark wave")
+                || t.contains("coldwave")
+                || t.contains("cold wave")
+                || t.contains("deathrock")
+                || t.contains("death rock")
+                || t.contains("post-punk")
+                || t.contains("post punk")
+                || t.contains("witch house")
+                || t == "emo"
+                || t.contains("emo rap")
+                || t.contains("emo rock"))
+        {
+            return Some(ProgressGenre::GothDarkwave);
         }
 
         if t.contains("ambient")
@@ -529,7 +553,6 @@ pub fn map_external_genre_tags(tags: &[&str]) -> Option<ProgressGenre> {
             || t.contains("progressive rock")
             || t.contains("alternative rock")
             || t.contains("indie rock")
-            || t.contains("post-punk")
             || t.contains("shoegaze")
             || t.contains("emo")
             || t == "rock"
@@ -595,8 +618,8 @@ pub fn map_external_genre_tags(tags: &[&str]) -> Option<ProgressGenre> {
             return Some(ProgressGenre::AcousticFolk);
         }
 
-        if t.contains("pop") {
-            return Some(ProgressGenre::SynthwaveRetro);
+        if t.contains("pop") || t.contains("latin") || t.contains("reggaeton") || t.contains("eurovision") {
+            return Some(ProgressGenre::PopDance);
         }
     }
 
@@ -661,6 +684,19 @@ mod tests {
             map_external_genre_tags(&["lo-fi hip hop"]),
             Some(ProgressGenre::LofiChillhop)
         );
+        for (tag, genre) in [
+            ("Pop", ProgressGenre::PopDance),
+            ("K-Pop", ProgressGenre::PopDance),
+            ("Latin", ProgressGenre::PopDance),
+            ("chiptune", ProgressGenre::ChiptunePixel),
+            ("darkwave", ProgressGenre::GothDarkwave),
+            ("post-punk", ProgressGenre::GothDarkwave),
+            ("gothic metal", ProgressGenre::MetalHardRock),
+            ("emo", ProgressGenre::GothDarkwave),
+            ("punk rock", ProgressGenre::MetalHardRock),
+        ] {
+            assert_eq!(map_external_genre_tags(&[tag]), Some(genre), "{tag}");
+        }
         assert_eq!(map_external_genre_tags(&["unknown-xyz"]), None);
     }
 }

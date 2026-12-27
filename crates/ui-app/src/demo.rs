@@ -21,6 +21,8 @@ pub enum DemoView {
     Auth,
     Style,
     Settings,
+    /// Every look of the custom progress bar at once; only useful with `--demo-record`.
+    Bars,
 }
 
 impl DemoView {
@@ -34,6 +36,7 @@ impl DemoView {
             "karaoke" | "lyrics" => Some(Self::Karaoke),
             "artwork" | "cover" => Some(Self::Artwork),
             "artist" => Some(Self::Artist),
+            "bars" | "progress" => Some(Self::Bars),
             "auth" | "login" | "signin" => Some(Self::Auth),
             "style" | "theme" | "styles" => Some(Self::Style),
             "settings" | "prefs" | "preferences" => Some(Self::Settings),

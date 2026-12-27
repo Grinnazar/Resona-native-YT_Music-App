@@ -1,11 +1,15 @@
 pub mod decoder;
+pub mod detail;
 pub mod engine;
+pub mod loudness;
 pub mod media_controls;
 pub mod output;
 pub mod spectral;
 pub mod stream;
 pub mod telemetry;
 
+pub use detail::{AudioSpectrum, DETAIL_BANDS, DETAIL_NOTES, PIANO_KEYS, SPECTRUM_BANDS, WAVE_POINTS};
+pub use loudness::{SongLoudness, SongLoudnessStatus};
 pub use output::list_output_devices;
 pub use telemetry::{AudioTelemetryHandle, AudioTelemetrySnapshot, OfflineAnalyzer};
 
@@ -17,6 +21,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use ytm_core::{AudioCommand, AudioEvent, PlaybackSnapshot, StreamResolver, YtmError};
 
 use crate::engine::EngineActor;
+use crate::loudness::{LoudnessScout, StreamTaps};
 use crate::media_controls::OsMediaControls;
 use crate::telemetry::AudioTelemetry;
 
@@ -26,6 +31,7 @@ pub struct AudioEngineHandle {
     cmd_tx: mpsc::UnboundedSender<AudioCommand>,
     snapshot_rx: watch::Receiver<PlaybackSnapshot>,
     telemetry: AudioTelemetryHandle,
+    scout: LoudnessScout,
 }
 
 impl AudioEngineHandle {
@@ -50,6 +56,8 @@ impl AudioEngineHandle {
             OsMediaControls::new(window_handle, cmd_tx.clone(), snapshot_rx.clone());
 
         let telemetry_arc = Arc::new(AudioTelemetry::new());
+        let taps = StreamTaps::default();
+        let scout = LoudnessScout::new(rt_handle.clone(), Arc::clone(&resolver), taps.clone());
         let actor = EngineActor::new(
             rt_handle.clone(),
             resolver,
@@ -58,6 +66,7 @@ impl AudioEngineHandle {
             event_tx,
             media_controls,
             Arc::clone(&telemetry_arc),
+            taps,
         );
 
         rt_handle.spawn(actor.run());
@@ -66,6 +75,7 @@ impl AudioEngineHandle {
             cmd_tx,
             snapshot_rx: snapshot_rx.clone(),
             telemetry: AudioTelemetryHandle::from_arc(telemetry_arc),
+            scout,
         };
         Ok((handle, snapshot_rx, event_rx))
     }
@@ -80,6 +90,12 @@ impl AudioEngineHandle {
 
     pub fn telemetry(&self) -> AudioTelemetryHandle {
         self.telemetry.clone()
+    }
+
+    /// Loudness curve of a whole song. The first call starts measuring in the background, later
+    /// calls are cheap polls; finished songs stay in a small cache.
+    pub fn song_loudness(&self, video_id: &str) -> SongLoudnessStatus {
+        self.scout.poll(video_id)
     }
 }
 

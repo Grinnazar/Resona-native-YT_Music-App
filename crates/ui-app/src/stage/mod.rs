@@ -1,27 +1,36 @@
 //! "Metal stage": the animated, music-driven backdrop of the full-screen artwork view for rock and
 //! metal tracks.
 //!
-//! [`director`] listens to the audio and decides *what* happens, [`actors`] and [`moves`] decide
-//! *how* it looks as poses, [`particles`] adds lava, smoke and fire, and [`gpu`] draws it all.
+//! [`climax`] reads the loudness of the whole song and schedules the eruptions, [`director`] listens
+//! to the audio and decides *what* else happens, [`actors`], [`singer`], [`drummer`] and [`pit`] decide
+//! *how* it looks as poses, [`hair`] lets their hair fly, [`powers`] and [`particles`] add lightning, sound
+//! waves, lava, smoke and fire, and [`gpu`] draws it all.
 //! Nothing here runs, and no memory is held, unless that view is open.
 
 mod actors;
 mod assets;
+mod climax;
 mod director;
+mod drummer;
 mod gpu;
+mod hair;
 mod moves;
 mod particles;
+mod pit;
+mod powers;
+mod puppet;
 mod rig;
+mod singer;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use audio_engine::AudioTelemetrySnapshot;
+use audio_engine::{AudioTelemetrySnapshot, SongLoudnessStatus};
 use eframe::{egui_glow, glow};
 
 use actors::{Cast, StageEvent};
 use assets::DecodedArt;
-use director::{Cues, Director, DirectorInput, hash01, smoothstep};
+use director::{Cues, Director, DirectorInput, STRIKE_FALL_SECS, hash01, smoothstep};
 use gpu::{GpuStage, StageFrame};
 use particles::Particles;
 use rig::{V2, v2};
@@ -29,6 +38,8 @@ use rig::{V2, v2};
 const CANVAS: V2 = v2(2560.0, 1600.0);
 /// Longest simulated step; slower frames play in slow motion instead of exploding.
 const MAX_DT: f32 = 0.05;
+/// Canvas pixels the lava front travels at full volume; the longest vein is ~770 long.
+const LAVA_REACH: f32 = 920.0;
 
 enum Art {
     Idle,
@@ -61,8 +72,12 @@ struct Show {
     push_in: f32,
     flash: f32,
     lightning: f32,
+    /// How far lava has run down the small volcano (px).
+    far_flow: f32,
     moon_red: f32,
     last_position: f32,
+    /// Song position when the curtain went up.
+    joined_at: Option<f32>,
 }
 
 pub struct StageInput<'a> {
@@ -72,6 +87,8 @@ pub struct StageInput<'a> {
     pub position_secs: f32,
     pub duration_secs: f32,
     pub playing: bool,
+    /// Loudness of the whole song, which decides when the volcano erupts.
+    pub loudness: SongLoudnessStatus,
 }
 
 pub struct MetalStage {
@@ -119,13 +136,38 @@ impl Show {
             push_in: 0.0,
             flash: 0.0,
             lightning: 0.0,
+            far_flow: 0.0,
             moon_red: 0.0,
             last_position: 0.0,
+            joined_at: None,
         })
+    }
+
+    /// Schedules the eruptions as soon as the loudness of the song is known.
+    fn script(&mut self, input: &StageInput<'_>) {
+        let joined_at = *self.joined_at.get_or_insert(input.position_secs);
+        if !self.director.needs_script() {
+            return;
+        }
+        match &input.loudness {
+            SongLoudnessStatus::Measuring => {}
+            SongLoudnessStatus::Ready(song) => {
+                let mut plan = climax::plan(song, 0.0);
+                let missed = |t: &f32| (joined_at..=input.position_secs).contains(t);
+                if plan.times.iter().any(missed) && plan.times.iter().all(|t| *t <= input.position_secs) {
+                    // Measuring took longer than the song needed to get there; take the next best.
+                    plan = climax::plan(song, input.position_secs + 1.0);
+                }
+                tracing::info!(track = %self.track, eruptions = ?plan.times, "stage scripted from the song's loudness");
+                self.director.follow(plan);
+            }
+            SongLoudnessStatus::Unavailable => self.director.improvise(input.duration_secs),
+        }
     }
 
     fn step(&mut self, dt: f32, input: &StageInput<'_>, frame: &mut StageFrame, spots: Option<&Vec<V2>>) {
         self.time += dt;
+        self.script(input);
         self.cues = self.director.step(DirectorInput {
             dt,
             snap: input.snap,
@@ -134,7 +176,7 @@ impl Show {
         });
         let c = &self.cues;
         self.main_flow += dt * (0.55 + 0.85 * c.energy + 1.3 * c.eruption_env);
-        self.small_flow += dt * (0.12 + 1.10 * c.loud + 0.9 * c.eruption_env);
+        self.small_flow += dt * (0.12 + 1.10 * c.volume + 0.9 * c.eruption_env);
         self.cast.step(c, dt, &mut frame.cast);
 
         let decay = |v: &mut f32, tau: f32| *v *= (-dt / tau).exp();
@@ -153,12 +195,22 @@ impl Show {
             self.flash = 1.0;
         }
         self.shake = self.shake.max(0.55 * c.eruption_env * (1.0 - smoothstep(2.0, 6.0, c.eruption.unwrap_or(9.0))));
+        self.shake = self.shake.max(0.16 * c.omen);
         self.push_in = self.push_in.max(0.35 * c.hit * c.loud);
         let strike = c.snare_now && c.loud > 0.6 && hash01((c.beat * 8.0) as u32 ^ self.director.seed()) < 0.10 + 0.22 * c.eruption_env;
         if strike || c.eruption_now {
             self.lightning = 1.0;
         }
         self.moon_red += (1.0 - (-dt / 2.0f32).exp()) * (0.25 * c.loud + 0.75 * c.eruption_env - self.moon_red);
+
+        // Lava runs down the small volcano while it erupts; afterwards the streams dry out from below.
+        self.far_flow = match c.far_eruption {
+            Some(t) if t < 6.5 => (self.far_flow + 62.0 * dt * c.far_burst).min(190.0),
+            _ => (self.far_flow - 45.0 * dt).max(0.0),
+        };
+        if c.strike.is_some_and(|(t, power)| power >= 1.0 && t >= STRIKE_FALL_SECS && t - dt < STRIKE_FALL_SECS) {
+            self.shake = self.shake.max(0.8);
+        }
 
         if self.fx.is_none() {
             self.fx = spots.map(|s| Particles::new(self.director.seed(), s.clone()));
@@ -251,6 +303,8 @@ impl MetalStage {
             u.erupt = [c.eruption_env, c.eruption.unwrap_or(0.0), show.flash, show.lightning];
             u.light = [c.bass, c.hit, show.moon_red, smoothstep(0.0, 1.0, self.appear)];
             u.shade = [(s0.x + s1.x) * 0.5, (s0.y + s1.y) * 0.5, (s1.x - s0.x) * 0.5, (s1.y - s0.y) * 0.5];
+            u.veins = [c.lava * LAVA_REACH, (0.22 * c.energy + 0.25 * c.loud * c.kick + c.far_burst).min(1.2), c.volume, c.omen];
+            u.far = [show.far_flow, c.far_eruption.map_or(0.0, |_| c.far_burst), 0.0, 0.0];
             u.fog_density = 1.0;
         }
         let shared = Arc::clone(&self.shared);
@@ -369,6 +423,7 @@ mod tests {
                 now: t0 + std::time::Duration::from_millis(ms),
                 snap: AudioTelemetrySnapshot { loudness_db: -8.0, ..Default::default() },
                 track, position_secs: ms as f32 / 1000.0, duration_secs: 200.0, playing,
+                loudness: SongLoudnessStatus::Unavailable,
             });
             (stage.show.as_ref().unwrap().time, stage.speed)
         };

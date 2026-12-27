@@ -1,105 +1,81 @@
+//! The custom, genre-adaptive music progress bar.
+//!
+//! [`ProgressBarController`] picks a style for every song, feeds the style's [`scene::Scene`] with
+//! audio and pointer input, and paints the result. It only does work while the bar is visible, the
+//! window has focus and something moves.
+
+pub mod audio;
 pub mod classifier;
 pub mod genre_lookup;
 pub mod gpu;
-pub mod sim;
+pub mod scene;
+pub mod styles;
 
+use std::cell::Cell;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use audio_engine::AudioTelemetrySnapshot;
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
+use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot, DETAIL_BANDS, DETAIL_NOTES};
+use egui::{Painter, Rect, pos2};
 use tokio::runtime::Handle;
 use ytm_api::TrackMetaHints;
 use ytm_core::Track;
 
 pub use classifier::{ProgressBarStyle, ProgressGenre};
+pub use scene::SIDE as BAR_SIDE;
+use audio::Listener;
 use classifier::{EarlyAudioAccumulator, classify_track};
 use genre_lookup::GenreLookupService;
-use gpu::{ProgressDrawPayload, ProgressGpuBank};
-use sim::{ProgressSimulation, SimFrameOutputs, SimInput};
+use gpu::{Frame, Gpu, UNIFORMS};
+use scene::rng::{ease, smoothstep};
+use scene::{Moment, Picture, Pointer, SIDE, Scene, Stage};
 
-use crate::theme::{self, AlbumPalette};
+use crate::theme::AlbumPalette;
 
-/// Smoothed audio levels dedicated to the adaptive progress bar (independent of `music_reactive_enabled`).
-#[derive(Debug, Clone, Copy, Default)]
-struct ProgressAudioSmoother {
-    rms: f32,
-    bass: f32,
-    mid: f32,
-    high: f32,
-    heat: f32,
-    drop_flash: f32,
-    beat_pulse: f32,
-    last_drop_seq: u32,
-    last_beat_seq: u32,
+/// Room a bar gets above and below its rail, in points.
+pub const BAR_UP: f32 = 54.0;
+pub const BAR_DOWN: f32 = 26.0;
+
+/// Motion goes on this long after the music stops, so liquids and leaves come to rest.
+const SETTLE: Duration = Duration::from_millis(2800);
+/// In the last part of it time itself runs slower and slower, until the picture stands still.
+const SLOW_DOWN: Duration = Duration::from_millis(1300);
+/// Seconds; springs and waves become unstable if time jumps too far.
+const LONGEST_STEP: f32 = 0.030;
+/// Steps a fresh scene runs unseen, so it does not appear in its start position.
+const WARM_UP_STEPS: usize = 24;
+
+/// What the mouse did to the bar since the last frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BarTouch {
+    /// 0..1, eased by the view.
+    pub hover: f32,
+    /// Position along the rail in `[0, 1]`.
+    pub x: f32,
+    /// Height above the rail in points.
+    pub y: f32,
+    pub dragging: bool,
+    pub clicked: Option<f32>,
 }
 
-impl ProgressAudioSmoother {
-    fn step(
-        &mut self,
-        dt: f32,
-        live: bool,
-        snap: AudioTelemetrySnapshot,
-        is_playing: bool,
-        time: f32,
-    ) -> bool {
-        let chase = |cur: &mut f32, target: f32, atk: f32, rel: f32| {
-            let tau = if target > *cur { atk } else { rel };
-            let a = (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0);
-            *cur = (*cur + a * (target - *cur)).clamp(0.0, 1.0);
-        };
-
-        let (t_rms, t_bass, t_mid, t_high, t_heat) = if live && snap.rms > 0.002 {
-            (snap.rms, snap.bass, snap.mid, snap.high, snap.heat)
-        } else if is_playing {
-            // Subtle musical motion fallback during brief buffering or silent intros / demo mode
-            let b = (time * 3.8).sin().abs().powf(2.2) * 0.52 + 0.16;
-            let m = (time * 2.5 + 0.9).sin() * 0.22 + 0.36;
-            let h = (time * 5.2 + 1.7).cos().abs() * 0.34 + 0.14;
-            (0.42 + 0.12 * (time * 1.9).sin(), b, m, h, 0.35)
-        } else {
-            (0.0, 0.0, 0.0, 0.0, 0.0)
-        };
-
-        chase(&mut self.rms, t_rms, 0.04, 0.18);
-        chase(&mut self.bass, t_bass, 0.03, 0.16);
-        chase(&mut self.mid, t_mid, 0.045, 0.18);
-        chase(&mut self.high, t_high, 0.035, 0.14);
-        chase(&mut self.heat, t_heat, 0.18, 0.55);
-
-        self.drop_flash *= (-dt / 0.22).exp();
-        self.beat_pulse *= (-dt / 0.14).exp();
-
-        let mut beat_fired = false;
-        if live {
-            if snap.drop_seq != self.last_drop_seq {
-                self.drop_flash = self.drop_flash.max(snap.drop_strength.clamp(0.35, 1.0));
-                self.beat_pulse = 1.0;
-                beat_fired = true;
-            }
-            if snap.beat_seq != self.last_beat_seq {
-                self.beat_pulse = self.beat_pulse.max(0.85);
-                beat_fired = true;
-            }
-            self.last_drop_seq = snap.drop_seq;
-            self.last_beat_seq = snap.beat_seq;
-        } else if is_playing {
-            let prev_tick = ((time - dt) * 2.1).floor();
-            let cur_tick = (time * 2.1).floor();
-            if cur_tick > prev_tick {
-                self.beat_pulse = 0.72;
-                beat_fired = true;
-            }
-        }
-        beat_fired
-    }
+/// Scene of the song that is playing plus everything needed to redraw it.
+struct Show {
+    scene: Box<dyn Scene>,
+    genre: ProgressGenre,
+    stage: Stage,
+    time: f32,
+    head: f32,
+    pointer: Option<Pointer>,
 }
 
-/// Top-level controller owned by `YtMusicApp` managing song classification, physics, and GL shaders.
+/// Owned by the app; see the module docs.
 pub struct ProgressBarController {
-    gpu: Arc<ProgressGpuBank>,
-    sim: ProgressSimulation,
-    audio: ProgressAudioSmoother,
+    gpu: Arc<Gpu>,
+    show: Option<Show>,
+    /// Finished pictures; a small ring, because the GPU may still hold the last one.
+    pictures: [Arc<Picture>; 3],
+    serial: u64,
+    listener: Listener,
     early_audio: EarlyAudioAccumulator,
     genre_lookup: Option<GenreLookupService>,
 
@@ -107,65 +83,50 @@ pub struct ProgressBarController {
     classified_confident: bool,
     refined_from_audio: bool,
     applied_meta_hints: bool,
-    needs_sim_reset: bool,
-    last_sim_progress: f32,
     track_id: Option<String>,
     track_seed: f32,
     context_hint: Option<String>,
 
     last_tick: Instant,
-    sim_time: f32,
-    last_outputs: SimFrameOutputs,
-    cached_data_arc: Arc<[f32]>,
-    prewarmed_for_screenshot: bool,
-    interactive_settle_until: Option<Instant>,
-
-    // Latest UI hover/click telemetry fed back from player_bar / artwork_overlay
-    pending_hover_t: f32,
-    pending_hover_x: f32,
-    pending_dragging: bool,
-    pending_click_x: Option<f32>,
+    settle_until: Option<Instant>,
+    /// Speed of time in the scene, `[0, 1]`.
+    pace: f32,
+    was_playing: bool,
+    touch: BarTouch,
+    /// Size of the bar when it was last painted, and since when it has been that size.
+    painted: Cell<Option<Stage>>,
+    painted_since: Cell<Instant>,
 }
 
 impl Default for ProgressBarController {
     fn default() -> Self {
-        let sim = ProgressSimulation::new(ProgressGenre::default(), 0.37);
-        let cached_data_arc: Arc<[f32]> = Arc::from(sim.data_rgba.as_slice());
         Self {
-            gpu: ProgressGpuBank::new(),
-            sim,
-            audio: ProgressAudioSmoother::default(),
+            gpu: Gpu::new(),
+            show: None,
+            pictures: Default::default(),
+            serial: 0,
+            listener: Listener::default(),
             early_audio: EarlyAudioAccumulator::default(),
             genre_lookup: None,
             classified_genre: ProgressGenre::default(),
             classified_confident: false,
             refined_from_audio: false,
             applied_meta_hints: false,
-            needs_sim_reset: false,
-            last_sim_progress: 0.0,
             track_id: None,
             track_seed: 0.37,
             context_hint: None,
             last_tick: Instant::now(),
-            sim_time: 1.08,
-            last_outputs: SimFrameOutputs::default(),
-            cached_data_arc,
-            prewarmed_for_screenshot: false,
-            interactive_settle_until: None,
-            pending_hover_t: 0.0,
-            pending_hover_x: 0.5,
-            pending_dragging: false,
-            pending_click_x: None,
+            settle_until: None,
+            pace: 1.0,
+            was_playing: false,
+            touch: BarTouch::default(),
+            painted: Cell::new(None),
+            painted_since: Cell::new(Instant::now()),
         }
     }
 }
 
 impl ProgressBarController {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Creates a controller with background iTunes + MusicBrainz + disk-cached genre lookup.
     pub fn with_runtime(rt_handle: Handle) -> Self {
         Self {
@@ -199,32 +160,34 @@ impl ProgressBarController {
         }
     }
 
-    /// Returns `true` if recent hover/click interaction still wants smooth repaints while paused.
-    pub fn wants_interactive_repaint(&self, now: Instant) -> bool {
-        self.interactive_settle_until.is_some_and(|until| now < until)
+    /// Parts of the audio analysis the active style needs beyond plain levels.
+    pub fn wanted_detail(&self, style_setting: ProgressBarStyle) -> u32 {
+        match self.active_genre(style_setting) {
+            ProgressGenre::ClassicalPiano => DETAIL_BANDS | DETAIL_NOTES,
+            _ => DETAIL_BANDS,
+        }
     }
 
-    /// Reports scrub-bar pointer interaction from the view so physics (piano keys, water splash) respond!
-    pub fn report_interaction(
-        &mut self,
-        hover_t: f32,
-        hover_x: f32,
-        dragging: bool,
-        clicked_x: Option<f32>,
-    ) {
-        if hover_t > 0.05 || dragging || clicked_x.is_some() {
-            self.pending_hover_t = self.pending_hover_t.max(hover_t);
-            self.pending_hover_x = hover_x.clamp(0.0, 1.0);
-            self.pending_dragging |= dragging;
-            if let Some(cx) = clicked_x {
-                self.pending_click_x = Some(cx.clamp(0.0, 1.0));
-                self.interactive_settle_until =
-                    Some(Instant::now() + std::time::Duration::from_millis(650));
-            } else if hover_t > 0.25 || dragging {
-                self.interactive_settle_until =
-                    Some(Instant::now() + std::time::Duration::from_millis(320));
-            }
+    /// Returns `true` while the bar still moves although no music plays (hover, seek, settling).
+    pub fn wants_interactive_repaint(&self, now: Instant) -> bool {
+        self.settle_until.is_some_and(|until| now < until)
+    }
+
+    /// Reports pointer interaction from the view, so the physics can respond to it.
+    pub fn report_interaction(&mut self, touch: BarTouch) {
+        if touch.hover > 0.05 || touch.dragging || touch.clicked.is_some() {
+            self.touch.hover = self.touch.hover.max(touch.hover);
+            self.touch.x = touch.x.clamp(0.0, 1.0);
+            self.touch.y = touch.y;
+            self.touch.dragging |= touch.dragging;
+            self.touch.clicked = touch.clicked.or(self.touch.clicked);
+            let rest = if touch.clicked.is_some() || touch.dragging { SETTLE } else { SLOW_DOWN };
+            self.settle(Instant::now() + rest);
         }
+    }
+
+    fn settle(&mut self, until: Instant) {
+        self.settle_until = Some(self.settle_until.map_or(until, |u| u.max(until)));
     }
 
     /// Classifies the track when a new song starts, applies cached/remote genre lookups and
@@ -241,6 +204,7 @@ impl ProgressBarController {
         is_playing: bool,
         live_telemetry: bool,
         snap: AudioTelemetrySnapshot,
+        spectrum: &AudioSpectrum,
         screenshot_mode: bool,
         now: Instant,
     ) -> bool {
@@ -278,9 +242,8 @@ impl ProgressBarController {
             self.track_id = new_id.map(str::to_owned);
             self.applied_meta_hints = false;
             self.refined_from_audio = false;
-            self.needs_sim_reset = true;
+            self.show = None;
             self.early_audio.reset(snap.beat_seq);
-            self.prewarmed_for_screenshot = false;
 
             if let Some(tr) = track {
                 let primary_artist = tr.artists.first().map(String::as_str);
@@ -365,309 +328,211 @@ impl ProgressBarController {
         }
 
         if !enabled {
-            self.pending_hover_t = 0.0;
-            self.pending_dragging = false;
-            self.pending_click_x = None;
+            self.show = None;
+            self.touch = BarTouch::default();
             return remote_updated;
         }
 
-        let target_genre = self.active_genre(style_setting);
-        let progress_delta = (progress - self.last_sim_progress).abs();
-        let big_progress_jump = progress_delta > 0.06;
+        let genre = self.active_genre(style_setting);
+        let stage = self.painted.get().unwrap_or(Stage { w: 360.0, up: BAR_UP, down: BAR_DOWN });
+        let progress = progress.clamp(0.0, 1.0);
+        let fresh = match &self.show {
+            Some(show) => show.genre != genre || self.outgrown(show.stage, stage, now),
+            None => true,
+        };
+        if fresh {
+            self.show = Some(Show {
+                scene: styles::build(genre, stage, progress * stage.w, self.track_seed),
+                genre,
+                stage,
+                time: 0.0,
+                head: progress * stage.w,
+                pointer: None,
+            });
+        }
 
-        if self.sim.genre() != target_genre || self.needs_sim_reset || big_progress_jump {
-            self.sim.reset(target_genre, self.track_seed);
-            self.needs_sim_reset = false;
-            self.prewarmed_for_screenshot = false;
-            // Pre-warm live style switch / focus-restore jump / seek so visuals match `progress` immediately!
-            let warm_steps = if progress > 0.01 { 85 } else { 15 };
-            self.sim.prewarm(progress, self.track_seed, warm_steps);
-            self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
-            self.last_sim_progress = progress;
+        if self.was_playing && !is_playing {
+            self.settle(now + SETTLE);
+        }
+        self.was_playing = is_playing;
+        let moved = self.show.as_ref().is_some_and(|s| (s.head - progress * s.stage.w).abs() > 0.02);
+        if moved && !is_playing {
+            self.settle(now + SETTLE);
         }
 
         if screenshot_mode {
-            if !self.prewarmed_for_screenshot {
-                self.sim.reset(target_genre, self.track_seed);
-                self.sim.prewarm(progress, self.track_seed, 120);
-                self.sim_time = 3.2;
-                self.audio.rms = 0.70;
-                self.audio.bass = 0.78;
-                self.audio.mid = 0.64;
-                self.audio.high = 0.62;
-                self.audio.heat = 0.74;
-                self.audio.drop_flash = 0.45;
-                self.audio.beat_pulse = 0.85;
-                self.last_outputs = self.sim.step(SimInput {
-                    dt: 1.0 / 60.0,
-                    time: self.sim_time,
-                    progress,
-                    is_playing: true,
-                    rms: self.audio.rms,
-                    bass: self.audio.bass,
-                    mid: self.audio.mid,
-                    high: self.audio.high,
-                    heat: self.audio.heat,
-                    drop_flash: self.audio.drop_flash,
-                    beat_pulse: self.audio.beat_pulse,
-                    beat_fired: true,
-                    hover_t: 0.0,
-                    hover_x: progress,
-                    dragging: false,
-                    clicked_x: None,
-                    seed: self.track_seed,
-                });
-                self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
-                self.last_sim_progress = progress;
-                self.prewarmed_for_screenshot = true;
+            if fresh {
+                for _ in 0..WARM_UP_STEPS * 6 {
+                    self.advance(1.0 / 60.0, progress, true, false, &snap, spectrum);
+                }
+                self.publish();
             }
             return remote_updated;
         }
-
-        // Advance simulation clock & physics smoothly when playing, during hover/click settle,
-        // OR whenever playback progress moved (e.g. seek while paused or unfocused position sync).
-        let progress_moved = progress_delta > 0.001;
-        let interactive_active =
-            self.pending_hover_t > 0.05 || self.pending_dragging || self.pending_click_x.is_some()
-                || self.wants_interactive_repaint(now);
-        if is_playing || interactive_active || progress_moved {
-            self.sim_time += dt;
-            let beat_fired =
-                self.audio
-                    .step(dt, live_telemetry, snap, is_playing, self.sim_time);
-
-            let input = SimInput {
-                dt,
-                time: self.sim_time,
-                progress,
-                is_playing,
-                rms: self.audio.rms,
-                bass: self.audio.bass,
-                mid: self.audio.mid,
-                high: self.audio.high,
-                heat: self.audio.heat,
-                drop_flash: self.audio.drop_flash,
-                beat_pulse: self.audio.beat_pulse,
-                beat_fired,
-                hover_t: self.pending_hover_t,
-                hover_x: self.pending_hover_x,
-                dragging: self.pending_dragging,
-                clicked_x: self.pending_click_x.take(),
-                seed: self.track_seed,
-            };
-            self.last_outputs = self.sim.step(input);
-            self.cached_data_arc = Arc::from(self.sim.data_rgba.as_slice());
-            self.last_sim_progress = progress;
-        } else {
-            self.pending_click_x = None;
+        if fresh {
+            for _ in 0..WARM_UP_STEPS {
+                self.advance(1.0 / 60.0, progress, is_playing, live_telemetry, &snap, spectrum);
+            }
         }
-
-        // Clear per-frame interaction accumulators for the next render pass
-        self.pending_hover_t = 0.0;
-        self.pending_dragging = false;
+        if fresh || is_playing || moved || self.wants_interactive_repaint(now) {
+            let left = self.settle_until.map_or(0.0, |until| until.saturating_duration_since(now).as_secs_f32());
+            let pace = if is_playing { 1.0 } else { smoothstep(0.0, SLOW_DOWN.as_secs_f32(), left) };
+            ease(&mut self.pace, pace, 0.08, dt);
+            // When frames take long, the physics still moves on in small steps.
+            let parts = (dt / LONGEST_STEP).ceil().max(1.0);
+            for _ in 0..parts as usize {
+                self.advance(dt * self.pace.max(0.01) / parts, progress, is_playing, live_telemetry, &snap, spectrum);
+            }
+            self.publish();
+        }
+        // The views report the pointer again before the next frame.
+        self.touch = BarTouch { x: self.touch.x, y: self.touch.y, ..Default::default() };
         remote_updated
     }
 
-    /// Paints the unclipped GPU Genre-Adaptive Progress Line + Stitch glowing playhead pill.
+    /// A scene is rebuilt for a new bar size, but not on every frame while a window edge is dragged.
+    fn outgrown(&self, built: Stage, painted: Stage, now: Instant) -> bool {
+        let same = (built.w - painted.w).abs() < 0.6 && built.up == painted.up && built.down == painted.down;
+        let far_off = !(0.8..1.25).contains(&(painted.w / built.w));
+        !same && (far_off || now.saturating_duration_since(self.painted_since.get()) > Duration::from_millis(180))
+    }
+
+    fn advance(
+        &mut self,
+        dt: f32,
+        progress: f32,
+        is_playing: bool,
+        live: bool,
+        snap: &AudioTelemetrySnapshot,
+        spectrum: &AudioSpectrum,
+    ) {
+        self.listener.step(dt, live, is_playing, snap, spectrum);
+        let Some(show) = &mut self.show else { return };
+        let w = show.stage.w;
+        show.time += dt;
+        show.head = progress * w;
+        let touch = self.touch;
+        show.pointer = (touch.hover > 0.2 || touch.dragging).then(|| {
+            let (x, y) = (touch.x * w, touch.y);
+            let speed = |from: f32, to: f32| ((to - from) / dt).clamp(-900.0, 900.0);
+            let (vx, vy) = show.pointer.map_or((0.0, 0.0), |p| (speed(p.x, x), speed(p.y, y)));
+            Pointer { x, y, vx, vy }
+        });
+        let click = self.touch.clicked.take().map(|c| c * w);
+        let m = Moment {
+            dt, time: show.time, stage: show.stage, head: show.head,
+            audio: &self.listener.now, pointer: show.pointer, click,
+        };
+        show.scene.step(&m);
+    }
+
+    /// Lets the scene draw itself into a picture nobody is using any more.
+    fn publish(&mut self) {
+        let Some(show) = &mut self.show else { return };
+        self.pictures.rotate_right(1);
+        self.serial += 1;
+        let slot = &mut self.pictures[0];
+        if Arc::get_mut(slot).is_none() {
+            *slot = Arc::default();
+        }
+        if let Some(pic) = Arc::get_mut(slot) {
+            pic.clear();
+            let m = Moment {
+                dt: 0.0, time: show.time, stage: show.stage, head: show.head,
+                audio: &self.listener.now, pointer: show.pointer, click: None,
+            };
+            show.scene.draw(&m, pic);
+        }
+    }
+
+    /// Paints the bar around `bar_rect`, whose centre line is the rail.
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
         painter: &Painter,
         bar_rect: Rect,
-        style_setting: ProgressBarStyle,
         palette: &AlbumPalette,
         progress: f32,
-        is_playing: bool,
         hover_t: f32,
         hover_x_norm: f32,
         drag_t: f32,
         has_duration: bool,
-        pad_up: f32,
-        pad_down: f32,
+        up: f32,
+        down: f32,
     ) {
-        let genre = self.active_genre(style_setting);
-        let pad_x = 18.0;
-        let rail_y = bar_rect.center().y;
-
-        let shader_rect = Rect::from_min_max(
-            pos2(bar_rect.min.x - pad_x, rail_y - pad_up),
-            pos2(bar_rect.max.x + pad_x, rail_y + pad_down),
-        );
-        if shader_rect.width() <= 4.0 || shader_rect.height() <= 4.0 {
+        let stage = Stage { w: bar_rect.width(), up, down };
+        if stage.w < 40.0 {
             return;
         }
-
-        // Compute normalized UV coordinates of `bar_rect` inside `shader_rect`
-        // Remember OpenGL UV origin is bottom-left (`v = 0` at `shader_rect.max.y`, `v = 1` at `shader_rect.min.y`)!
-        let bar_u0 = (bar_rect.min.x - shader_rect.min.x) / shader_rect.width();
-        let bar_u1 = (bar_rect.max.x - shader_rect.min.x) / shader_rect.width();
-        let rail_v = (shader_rect.max.y - rail_y) / shader_rect.height();
-
-        let payload = ProgressDrawPayload {
-            genre,
-            rect_uniform: [bar_u0, bar_u1, rail_v, bar_rect.width()],
-            size_pt: [shader_rect.width(), shader_rect.height()],
-            progress: progress.clamp(0.0, 1.0),
-            time: self.sim_time,
-            audio: [
-                self.audio.rms,
-                self.audio.bass,
-                self.audio.mid,
-                self.audio.high,
-            ],
-            audio2: [
-                self.audio.heat,
-                self.audio.drop_flash,
-                self.audio.beat_pulse,
-                hover_t,
-            ],
-            interact: [
-                hover_x_norm.clamp(0.0, 1.0),
-                drag_t,
-                if is_playing { 1.0 } else { 0.0 },
-                self.last_outputs.particle_count as f32,
-            ],
-            accent: [
-                palette.primary.r() as f32 / 255.0,
-                palette.primary.g() as f32 / 255.0,
-                palette.primary.b() as f32 / 255.0,
-                self.last_outputs.cap_recoil_x,
-            ],
-            extra: [
-                self.last_outputs.cap_melt_heat,
-                self.last_outputs.global_warmth,
-                self.track_seed,
-                1.0,
-            ],
-            data_rgba: Arc::clone(&self.cached_data_arc),
-        };
-
-        // 1. Submit unclipped GPU shader callback
-        let unclipped = painter.with_clip_rect(shader_rect.expand(4.0));
-        unclipped.add(self.gpu.make_callback(shader_rect, payload));
-
-        // 2. Crisp Stitch Scrub Playhead Pill right at the active progress point!
-        if has_duration {
-            let recoil = if genre == ProgressGenre::SynthwaveRetro {
-                self.last_outputs.cap_recoil_x
-            } else {
-                0.0
-            };
-            let cap_x = (bar_rect.min.x + bar_rect.width() * progress.clamp(0.0, 1.0) + recoil)
-                .clamp(bar_rect.min.x + 3.0, bar_rect.max.x - 3.0);
-            let cap_center = pos2(cap_x, rail_y);
-            let pill_h = match genre {
-                ProgressGenre::ClassicalPiano | ProgressGenre::HipHopTrap => 22.0,
-                _ => 19.0,
-            };
-            paint_stitch_playhead(
-                &unclipped,
-                cap_center,
-                pill_h,
-                genre,
-                palette,
-                (hover_t + drag_t * 0.45).clamp(0.0, 1.0),
-                if genre == ProgressGenre::SynthwaveRetro {
-                    self.last_outputs.cap_melt_heat
-                } else {
-                    0.0
-                },
-            );
+        if self.painted.get() != Some(stage) {
+            self.painted.set(Some(stage));
+            self.painted_since.set(Instant::now());
         }
+        let Some(show) = &self.show else { return };
+        let rail_y = bar_rect.center().y;
+        let rect = Rect::from_min_max(
+            pos2(bar_rect.min.x - SIDE, rail_y - up),
+            pos2(bar_rect.max.x + SIDE, rail_y + down),
+        );
+        // The picture may still be of another size for a moment; then it is stretched to fit.
+        let w = show.stage.w;
+        let head = progress.clamp(0.0, 1.0) * w;
+        let pic = &self.pictures[0];
+        let a = &self.listener.now;
+        let accent = [palette.primary.r(), palette.primary.g(), palette.primary.b()].map(|c| f32::from(c) / 255.0);
+        let pixel = 1.0 / painter.ctx().pixels_per_point();
+        let mut uniforms = [[0.0; 4]; UNIFORMS];
+        uniforms[0] = [w, up, down, SIDE];
+        uniforms[1] = [head, show.time, self.track_seed, pixel];
+        uniforms[2] = [a.rms, a.bass, a.mid, a.high];
+        uniforms[3] = [a.loud, a.heat, a.flash, a.pulse];
+        uniforms[4] = [hover_x_norm * w, hover_t, drag_t, painter.opacity()];
+        uniforms[5] = [accent[0], accent[1], accent[2], 0.0];
+        uniforms[6] = pic.knobs[0];
+        uniforms[7] = pic.knobs[1];
+        uniforms[8] = pic.field.rect();
+        uniforms[9] = pic.pixels.rect();
+        let over = if has_duration {
+            styles::playhead(show.genre, head, (hover_t + drag_t * 0.45).min(1.0), a)
+        } else {
+            Vec::new()
+        };
+        let frame = Frame { genre: show.genre, pic: Arc::clone(pic), serial: self.serial, over, uniforms };
+        painter.with_clip_rect(rect.expand(4.0)).add(self.gpu.callback(rect, frame));
     }
 }
 
-/// Paints the crisp vertical Stitch scrub playhead (`w-2 h-5 rounded-pill bg-action-bright`
-/// with genre-matched neon glow halo; for Laser #8, adds an incandescent molten left wall
-/// showing the high-energy laser actively melting and pushing the control rectangle!).
-fn paint_stitch_playhead(
-    painter: &Painter,
-    center: Pos2,
-    height: f32,
-    genre: ProgressGenre,
-    palette: &AlbumPalette,
-    hover_t: f32,
-    melt_heat: f32,
-) {
-    let glow_col = genre.playhead_glow();
-    let w = 7.4 + hover_t * 1.3;
-    let h = height + hover_t * 2.2;
-    let cap_rect = Rect::from_center_size(center, vec2(w, h));
-    let cr = CornerRadius::same((w * 0.5).round().clamp(3.0, 5.0) as u8);
 
-    // Multi-pass genre-matched Stitch ambient playhead glow (`shadow-[0_0_12px_rgba(...)]`)
-    painter.circle_filled(
-        center,
-        h * 0.72 + hover_t * 3.0,
-        theme::with_alpha(glow_col, (34.0 + hover_t * 32.0).round() as u8),
-    );
-    painter.circle_filled(
-        center,
-        h * 0.45 + hover_t * 1.5,
-        theme::with_alpha(glow_col, (62.0 + hover_t * 42.0).round() as u8),
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Crisp subtle dark drop shadow behind pill
-    painter.rect_filled(
-        cap_rect.translate(Vec2::new(0.0, 1.0)).expand(0.6),
-        cr,
-        Color32::from_black_alpha(90),
-    );
+    /// Plays `secs` of loud music or silence and returns how far the time in the scene got.
+    fn run(bar: &mut ProgressBarController, now: &mut Instant, secs: f32, playing: bool) -> f32 {
+        let from = bar.show.as_ref().map_or(0.0, |s| s.time);
+        let snap = AudioTelemetrySnapshot { rms: 0.6, bass: 0.7, loudness_db: -12.0, ..Default::default() };
+        for _ in 0..(secs * 60.0) as u32 {
+            *now += Duration::from_secs_f32(1.0 / 60.0);
+            let style = ProgressBarStyle::Fixed(ProgressGenre::LofiChillhop);
+            bar.update_frame(true, style, None, None, 0.5, playing, playing, snap, &AudioSpectrum::default(), false, *now);
+        }
+        bar.show.as_ref().map_or(0.0, |s| s.time) - from
+    }
 
-    // Brushed action-bright pill body (`#F4F5F7`)
-    let body_col = theme::blend_rgb(
-        Color32::from_rgb(0xE2, 0xE7, 0xF0),
-        theme::ACTION_BRIGHT,
-        0.55 + hover_t * 0.45,
-    );
-    painter.rect_filled(cap_rect, cr, body_col);
-
-    // Subtle crisp Stitch border (`border-border-strong`)
-    painter.rect_stroke(
-        cap_rect,
-        cr,
-        Stroke::new(
-            1.0_f32,
-            theme::blend_rgb(palette.border_strong, glow_col, 0.28 + hover_t * 0.42),
-        ),
-        StrokeKind::Inside,
-    );
-
-    // Top specular catchlight inside playhead pill
-    let hi_rect = Rect::from_min_max(
-        pos2(cap_rect.min.x + 1.4, cap_rect.min.y + 1.4),
-        pos2(cap_rect.max.x - 1.4, cap_rect.center().y),
-    );
-    painter.rect_filled(
-        hi_rect,
-        CornerRadius::same(2),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 115),
-    );
-
-    // SPECIAL LASER EFFECT (#8): Molten incandescent left wall where the laser burns & pushes!
-    if melt_heat > 0.05 {
-        let mh = melt_heat.clamp(0.0, 1.0);
-        // Orange-amber heated metal gradient bleeding across the left half of the control rectangle
-        let heat_rect = Rect::from_min_max(
-            pos2(cap_rect.min.x + 0.5, cap_rect.min.y + 1.5),
-            pos2(cap_rect.center().x + 1.2, cap_rect.max.y - 1.5),
-        );
-        painter.rect_filled(
-            heat_rect,
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(255, 128, 38, (mh * 175.0).round() as u8),
-        );
-        // Blinding white-cyan molten ablation spot right where the laser beam impacts the left face!
-        let impact_pt = pos2(cap_rect.min.x + 1.0, cap_rect.center().y);
-        painter.circle_filled(
-            impact_pt,
-            4.8 + mh * 2.2,
-            Color32::from_rgba_unmultiplied(56, 232, 255, (mh * 155.0).round() as u8),
-        );
-        painter.circle_filled(
-            impact_pt,
-            2.6 + mh * 1.1,
-            Color32::from_rgba_unmultiplied(255, 245, 215, (mh * 245.0).round() as u8),
-        );
+    #[test]
+    fn a_pause_slows_time_down_to_a_standstill_and_costs_nothing_after_that() {
+        let mut bar = ProgressBarController::default();
+        let mut now = Instant::now();
+        run(&mut bar, &mut now, 1.0, true);
+        assert!(run(&mut bar, &mut now, 1.0, true) > 0.98);
+        let full = run(&mut bar, &mut now, 1.5, false);
+        let slow = run(&mut bar, &mut now, 1.1, false);
+        let last = run(&mut bar, &mut now, 0.3, false);
+        assert!(full > 1.45 && (0.4..0.9).contains(&slow) && last < 0.04, "{full} {slow} {last}");
+        let drawn = bar.serial;
+        assert!(!bar.wants_interactive_repaint(now));
+        assert_eq!(run(&mut bar, &mut now, 1.0, false), 0.0);
+        assert_eq!(bar.serial, drawn);
+        assert!(run(&mut bar, &mut now, 1.0, true) > 0.85);
     }
 }

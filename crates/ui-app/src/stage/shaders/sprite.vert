@@ -1,4 +1,4 @@
-#define MAX_BONES 32
+#define MAX_BONES 48
 in vec2 a_pos;     // canvas px * 8
 in vec2 a_uv;
 in vec4 a_bone;

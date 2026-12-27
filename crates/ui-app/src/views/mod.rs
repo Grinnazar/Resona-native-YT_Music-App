@@ -1,6 +1,7 @@
 pub mod artist;
 pub mod artwork_overlay;
 pub mod auth_modal;
+pub mod bar_gallery;
 pub mod explore;
 pub mod home;
 pub mod liked;

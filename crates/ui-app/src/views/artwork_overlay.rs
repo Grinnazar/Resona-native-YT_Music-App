@@ -7,6 +7,7 @@ use ytm_core::{ArtistRef, LikeStatus, PlaybackStatus, format_ms};
 use crate::anim;
 use crate::app::{UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::progress_bar::{BAR_DOWN, BAR_SIDE, BAR_UP, BarTouch};
 use crate::theme::{self, AlbumPalette};
 use crate::views;
 
@@ -36,6 +37,9 @@ struct StageLayout {
 const ART_MAX_SIDE: f32 = 340.0;
 const ART_MIN_SIDE: f32 = 80.0;
 const SCRUB_ROW_HEIGHT: f32 = 26.0;
+/// The custom progress bar needs room for splashes, sparks and leaves.
+const CUSTOM_SCRUB_ROW_HEIGHT: f32 = 46.0;
+const COMPACT_SCRUB_ROW_HEIGHT: f32 = 38.0;
 const TRANSPORT_ROW_HEIGHT: f32 = 54.0;
 const VOLUME_ROW_HEIGHT: f32 = 30.0;
 const DECK_PAD_Y: f32 = 16.0;
@@ -57,6 +61,7 @@ fn compute_stage_layout(
     title_h: f32,
     artist_h: f32,
     album_h: f32,
+    scrub_h: f32,
 ) -> StageLayout {
     let compact = screen.height() < 560.0;
     let title_size = if compact { 18.0 } else { 21.0 };
@@ -68,6 +73,7 @@ fn compute_stage_layout(
     let gap_artist_to_album = if compact { 2.0 } else { 4.0 };
     let gap_meta_to_scrub = if compact { 10.0 } else { 20.0 };
     let deck_pad_y = if compact { 10.0 } else { DECK_PAD_Y };
+    let scrub_h = if compact { scrub_h.min(COMPACT_SCRUB_ROW_HEIGHT) } else { scrub_h };
 
     // Exact height below the artwork slot (stage_ui uses item_spacing.y = 0.0).
     let mut chrome_h = if show_spectrum {
@@ -80,7 +86,7 @@ fn compute_stage_layout(
         chrome_h += gap_artist_to_album + album_h;
     }
     let deck_h = deck_pad_y * 2.0
-        + SCRUB_ROW_HEIGHT
+        + scrub_h
         + DECK_GAP_SCRUB_TO_TRANSPORT
         + TRANSPORT_ROW_HEIGHT
         + DECK_GAP_TRANSPORT_TO_VOLUME
@@ -124,7 +130,7 @@ fn compute_stage_layout(
         gap_artist_to_album,
         gap_meta_to_scrub,
         deck_pad_y,
-        scrub_h: SCRUB_ROW_HEIGHT,
+        scrub_h,
         transport_h: TRANSPORT_ROW_HEIGHT,
     }
 }
@@ -233,6 +239,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 title_h,
                 artist_h,
                 album_h,
+                if app.settings.custom_progress_bar_enabled { CUSTOM_SCRUB_ROW_HEIGHT } else { SCRUB_ROW_HEIGHT },
             );
 
             // Dual atmospheric radial glows centered behind the artwork, modulated by reactive energy.
@@ -499,7 +506,8 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 ui.add_space(layout.gap_meta_to_scrub);
 
                 // Floating Obsidian Glass Control Deck (r=18)
-                let deck_w = (stage_w - 8.0).min(480.0);
+                let deck_max = if app.settings.custom_progress_bar_enabled { 516.0 } else { 480.0 };
+                let deck_w = (stage_w - 8.0).min(deck_max);
                 let deck_h = layout.deck_pad_y * 2.0
                     + layout.scrub_h
                     + DECK_GAP_SCRUB_TO_TRANSPORT
@@ -672,7 +680,8 @@ fn render_compact_scrub(
         .size()
         .x;
     let time_w = pos_w.max(dur_w).ceil().max(36.0);
-    let gap = 10.0;
+    // The custom bars paint a little beyond both ends of their rail.
+    let gap = if app.settings.custom_progress_bar_enabled { BAR_SIDE + 3.0 } else { 10.0 };
     let bar_w = (width - time_w * 2.0 - gap * 2.0).max(80.0);
 
     ui.allocate_ui_with_layout(
@@ -693,7 +702,7 @@ fn render_compact_scrub(
                 },
             );
             let custom_bar = app.settings.custom_progress_bar_enabled;
-            let bar_hit_h = if custom_bar { 24.0 } else { 16.0 };
+            let bar_hit_h = if custom_bar { height - 6.0 } else { 16.0 };
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(bar_w, bar_hit_h), Sense::click_and_drag());
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -722,31 +731,31 @@ fn render_compact_scrub(
             );
             let drag_t = anim::active_t(ui.ctx(), resp.id.with("ov_scrub_d"), resp.dragged());
             if custom_bar {
-                let hover_x_norm = ui
+                let pointer = ui
                     .input(|i| i.pointer.hover_pos())
-                    .filter(|p| rect.expand(8.0).contains(*p))
-                    .map(|p| ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0))
-                    .unwrap_or(progress);
-                app.progress_bar.report_interaction(
-                    hover_t,
-                    hover_x_norm,
-                    resp.dragged(),
-                    clicked_frac,
-                );
-                let is_playing = matches!(app.snapshot.status, PlaybackStatus::Playing);
+                    .filter(|p| rect.expand(8.0).contains(*p));
+                let hover_x_norm = pointer
+                    .map_or(progress, |p| ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0));
+                app.progress_bar.report_interaction(BarTouch {
+                    hover: hover_t,
+                    x: hover_x_norm,
+                    y: pointer.map_or(0.0, |p| rect.center().y - p.y),
+                    dragging: resp.dragged(),
+                    clicked: clicked_frac,
+                });
+                // Small windows have the song title right above the deck.
+                let bar_up = if height < CUSTOM_SCRUB_ROW_HEIGHT { BAR_UP - 14.0 } else { BAR_UP };
                 app.progress_bar.paint(
                     ui.painter(),
                     rect,
-                    app.settings.progress_bar_style,
                     palette,
                     progress,
-                    is_playing,
                     hover_t,
                     hover_x_norm,
                     drag_t,
                     dur_ms > 0,
-                    26.0,
-                    20.0,
+                    bar_up,
+                    BAR_DOWN,
                 );
             } else {
                 let track_h = 6.5;
@@ -937,8 +946,8 @@ mod tests {
         for (w, h) in viewports {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
             for show_spectrum in [false, true] {
-                for has_album in [false, true] {
-                    let layout = compute_stage_layout(screen, show_spectrum, has_album, 28.0, 20.0, 16.0);
+                for (has_album, scrub_h) in [(false, SCRUB_ROW_HEIGHT), (true, SCRUB_ROW_HEIGHT), (true, CUSTOM_SCRUB_ROW_HEIGHT)] {
+                    let layout = compute_stage_layout(screen, show_spectrum, has_album, 28.0, 20.0, 16.0, scrub_h);
                     assert!(
                         layout.stage_rect.min.y >= screen.min.y + layout.top_pad - 0.01,
                         "top clipped for {w}x{h} spec={show_spectrum} album={has_album}: {layout:?}"
@@ -963,7 +972,7 @@ mod tests {
     #[test]
     fn stage_layout_centers_vertically_when_headroom_available() {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1528.0, 800.0));
-        let layout = compute_stage_layout(screen, true, true, 28.0, 20.0, 16.0);
+        let layout = compute_stage_layout(screen, true, true, 28.0, 20.0, 16.0, CUSTOM_SCRUB_ROW_HEIGHT);
         assert_eq!(layout.base_side, ART_MAX_SIDE);
         let safe_top_gap = layout.stage_rect.min.y - (screen.min.y + layout.top_pad);
         let safe_bottom_gap = (screen.max.y - layout.bottom_pad) - layout.stage_rect.max.y;

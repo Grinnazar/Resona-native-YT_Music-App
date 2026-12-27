@@ -1,8 +1,8 @@
-//! Body language for humanoid rigs: a pose vocabulary that can be blended, dance moves written in
-//! it, and the footwork that keeps soles planted on the rock.
+//! Body language of the guitarist: a pose vocabulary that can be blended, and the footwork that
+//! keeps soles planted on the rock.
 
-use super::director::{Cues, hash01, smoothstep};
-use super::rig::{Affine, Pose, Skeleton, Strand, StrandFeel, V2, v2};
+use super::director::smoothstep;
+use super::rig::{Affine, Pose, Skeleton, V2, v2};
 use std::f32::consts::{PI, TAU};
 
 /// A blendable full-body pose. Lengths are fractions of the figure's height, angles are radians.
@@ -36,13 +36,6 @@ impl Moves {
             self.foot[i] = self.foot[i] + o.foot[i] * w;
         }
     }
-
-    pub fn mix(a: &Moves, b: &Moves, t: f32) -> Moves {
-        let mut out = Moves::default();
-        out.add_scaled(a, 1.0 - t);
-        out.add_scaled(b, t);
-        out
-    }
 }
 
 /// 1.0 exactly on the beat, 0.0 between beats.
@@ -54,90 +47,6 @@ pub fn on_beat(b: f32) -> f32 {
 pub fn hop_arc(b: f32) -> f32 {
     let t = ((b.rem_euclid(1.0) - 0.12) / 0.76).clamp(0.0, 1.0);
     4.0 * t * (1.0 - t)
-}
-
-fn wave(b: f32) -> f32 {
-    (TAU * b).sin()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dance {
-    Sway,
-    FistPump,
-    HornsJump,
-    Headbang,
-    TwoStep,
-    Mosh,
-}
-
-pub fn dance(kind: Dance, b: f32, seed: f32) -> Moves {
-    let hit = on_beat(b);
-    let mut m = Moves::default();
-    match kind {
-        Dance::Sway => {
-            let s = wave(b * 0.25 + seed);
-            m.sway = 0.022 * s;
-            m.lean = 0.05 * s;
-            m.head = 0.10 * hit + 0.05 * s;
-            m.crouch = 0.010 * hit;
-            m.arm = [[-0.35 + 0.10 * s, -0.25, 0.0], [-0.35 - 0.10 * s, -0.25, 0.0]];
-        }
-        Dance::FistPump => {
-            let lead = usize::from(seed > 0.5);
-            m.crouch = 0.035 * hit;
-            m.lean = 0.10 * hit;
-            m.chest = 0.08 * wave(b * 0.5);
-            m.head = 0.22 * hit;
-            m.arm[lead] = [0.42 - 0.62 * hit, 0.40 - 0.75 * hit, 0.2 * hit];
-            m.arm[1 - lead] = [-0.25 + 0.15 * wave(b), -0.2, 0.0];
-            m.sway = 0.02 * wave(b * 0.5);
-        }
-        Dance::HornsJump => {
-            let air = hop_arc(b);
-            m.hop = 0.13 * air;
-            m.crouch = 0.055 * hit;
-            m.arm = [[0.20 + 0.25 * air, 0.12 - 0.35 * hit, 0.0], [0.20 + 0.25 * air, 0.12 - 0.35 * hit, 0.0]];
-            m.head = -0.12 + 0.25 * hit;
-            m.foot = [v2(-0.02 * air, 0.0), v2(0.02 * air, 0.0)];
-        }
-        Dance::Headbang => {
-            m.lean = 0.16 + 0.30 * hit;
-            m.chest = 0.10 + 0.24 * hit;
-            m.head = -0.30 + 1.0 * hit;
-            m.crouch = 0.05 + 0.03 * hit;
-            m.arm = [[-0.30 - 0.25 * hit, 0.3 * hit, 0.0], [-0.30 - 0.25 * hit, 0.3 * hit, 0.0]];
-        }
-        Dance::TwoStep => {
-            // Hardcore two-step: knees and opposite elbows drive on every beat.
-            let s = wave(b * 0.5);
-            m.sway = 0.04 * s;
-            m.lean = 0.14;
-            m.chest = -0.16 * s;
-            m.head = 0.2 * hit;
-            m.arm = [[0.55 * s, 0.35 * s, 0.0], [-0.55 * s, -0.35 * s, 0.0]];
-            m.foot = [
-                v2(0.06 * s, -0.17 * s.max(0.0)),
-                v2(-0.06 * s, -0.17 * (-s).max(0.0)),
-            ];
-            m.crouch = 0.03;
-        }
-        Dance::Mosh => {
-            // Windmilling arms with uneven timing, stomps and shoulder checks.
-            let j = b * 1.0 + 0.35 * wave(b * 0.37 + seed);
-            m.sway = 0.07 * wave(b * 0.5 + seed);
-            m.lean = 0.22 * wave(b * 0.5 + seed + 0.12);
-            m.chest = 0.25 * wave(j);
-            m.head = 0.30 * wave(j * 0.5 + 0.2) + 0.25 * hit;
-            m.crouch = 0.06 * hit;
-            m.arm = [
-                [0.75 * wave(j), 0.8 * wave(j + 0.18), 0.3 * wave(j * 2.0)],
-                [0.75 * wave(j + 0.45), 0.8 * wave(j + 0.63), 0.3 * wave(j * 2.0 + 0.3)],
-            ];
-            let s = wave(b * 0.5 + 0.25);
-            m.foot = [v2(-0.03, -0.09 * s.max(0.0)), v2(0.03, -0.09 * (-s).max(0.0))];
-        }
-    }
-    m
 }
 
 /// Procedural stepping: feet stay glued to the ground until the body has drifted too far, then they
@@ -200,7 +109,7 @@ struct Leg {
     foot: usize,
 }
 
-/// Bone handles of a humanoid rig plus its live physics state.
+/// Bone handles of a humanoid rig plus its footwork.
 #[derive(Debug, Clone)]
 pub struct Humanoid {
     pub root: usize,
@@ -210,7 +119,6 @@ pub struct Humanoid {
     jaw: Option<usize>,
     pub arms: [Option<Arm>; 2],
     legs: [Option<Leg>; 2],
-    pub strands: Vec<Strand>,
     pub height: f32,
     /// `1.0` looks right, `-1.0` left, `0.0` at the camera.
     pub facing: f32,
@@ -244,7 +152,6 @@ impl Humanoid {
             jaw: sk.bone("jaw"),
             arms: [arm("L"), arm("R")],
             legs,
-            strands: ["hA", "hB", "hC", "hF"].iter().filter_map(|p| Strand::find(sk, p)).collect(),
             height: ground.y - sk.joints[head].tip.y,
             facing,
             ground,
@@ -297,76 +204,6 @@ impl Humanoid {
             let toe = if sk.joints[l.foot].tip.x < ankle.x { -1.0 } else { 1.0 };
             pose.set(l.foot, Affine::pivot(ankle, target, toe * tip, v2(1.0, 1.0)));
         }
-    }
-
-    pub fn hair(&mut self, sk: &Skeleton, pose: &mut Pose, dt: f32, feel: StrandFeel) {
-        for s in &mut self.strands {
-            s.step(sk, pose, dt, feel);
-        }
-    }
-}
-
-/// Picks a dance for a block of eight beats so that neighbours rarely do the same thing.
-pub fn pick_dance(cues: &Cues, seed: u32, block: i32) -> Dance {
-    let r = hash01(seed.wrapping_mul(131).wrapping_add(block as u32));
-    if cues.eruption_env > 0.25 {
-        return [Dance::HornsJump, Dance::Mosh, Dance::Headbang][(r * 3.0) as usize % 3];
-    }
-    if cues.energy_slow.max(cues.loud * 0.8) < 0.34 {
-        return Dance::Sway;
-    }
-    if cues.loud > 0.55 {
-        [Dance::Headbang, Dance::Mosh, Dance::TwoStep, Dance::HornsJump, Dance::FistPump][(r * 5.0) as usize % 5]
-    } else {
-        [Dance::FistPump, Dance::Sway, Dance::FistPump, Dance::TwoStep][(r * 4.0) as usize % 4]
-    }
-}
-
-/// Crossfading dance player for one dancer.
-#[derive(Debug, Clone)]
-pub struct DanceMixer {
-    current: Dance,
-    previous: Dance,
-    fade: f32,
-    block: i32,
-}
-
-impl Default for DanceMixer {
-    fn default() -> Self {
-        Self { current: Dance::Sway, previous: Dance::Sway, fade: 1.0, block: i32::MIN }
-    }
-}
-
-impl DanceMixer {
-    pub fn step(&mut self, cues: &Cues, dt: f32, seed: u32) -> Moves {
-        let r = hash01(seed);
-        let block = ((cues.beat + r * 8.0) / 8.0).floor() as i32;
-        let quiet = cues.energy < 0.3 && self.current != Dance::Sway;
-        if block != self.block || cues.eruption_now || quiet {
-            self.block = block;
-            let next = if quiet { Dance::Sway } else { pick_dance(cues, seed, block) };
-            if next != self.current {
-                self.previous = self.current;
-                self.current = next;
-                self.fade = 0.0;
-            }
-        }
-        self.fade = (self.fade + dt / 0.35).min(1.0);
-        // Humans are never perfectly on the grid.
-        let b = cues.beat + (r - 0.5) * 0.16;
-        let half = if cues.bpm > 165.0 { 0.5 } else { 1.0 };
-        let a = dance(self.previous, b * half, r);
-        let c = dance(self.current, b * half, r);
-        let mut m = Moves::mix(&a, &c, smoothstep(0.0, 1.0, self.fade));
-        let gusto = 0.72 + 0.34 * cues.energy + 0.25 * cues.eruption_env;
-        let base = m;
-        m = Moves::default();
-        m.add_scaled(&base, gusto);
-        m
-    }
-
-    pub fn is(&self, d: Dance) -> bool {
-        self.current == d
     }
 }
 
