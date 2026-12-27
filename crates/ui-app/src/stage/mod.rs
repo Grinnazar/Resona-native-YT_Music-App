@@ -9,7 +9,7 @@
 
 mod actors;
 mod assets;
-mod climax;
+pub mod climax;
 mod director;
 mod drummer;
 mod gpu;

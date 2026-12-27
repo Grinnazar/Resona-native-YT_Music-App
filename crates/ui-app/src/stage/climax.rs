@@ -41,13 +41,13 @@ struct Moment {
 }
 
 /// Running sums of power, so the mean over any window costs two lookups.
-struct Curve {
+pub struct Curve {
     hop: f32,
     sum: Vec<f64>,
 }
 
 impl Curve {
-    fn new(song: &SongLoudness) -> Self {
+    pub fn new(song: &SongLoudness) -> Self {
         let mut sum = Vec::with_capacity(song.db.len() + 1);
         let mut acc = 0.0;
         sum.push(acc);
@@ -59,7 +59,7 @@ impl Curve {
     }
 
     /// Mean loudness in dB. Below -50 dB everything counts as the same silence.
-    fn db(&self, from: f32, to: f32) -> f32 {
+    pub fn db(&self, from: f32, to: f32) -> f32 {
         let at = |t: f32| ((t / self.hop).round().max(0.0) as usize).min(self.sum.len() - 1);
         let (a, b) = (at(from), at(to));
         if b <= a {

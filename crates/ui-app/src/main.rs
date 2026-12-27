@@ -13,6 +13,7 @@ mod progress_bar;
 mod recorder;
 mod single_instance;
 mod stage;
+mod tale;
 mod theme;
 mod tray;
 mod updater;
@@ -121,7 +122,7 @@ where
             opts.demo_scale = Some(parse_demo_scale(&val)?);
         } else if let Some(val) = arg.strip_prefix("--demo-scale=") {
             opts.demo_scale = Some(parse_demo_scale(val)?);
-        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-seek" | "--demo-fps" | "--demo-size")) =
+        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-seek" | "--demo-seed" | "--demo-fps" | "--demo-size")) =
             Some(arg.split('=').next().unwrap_or_default())
         {
             let val = match arg.split_once('=') {
@@ -141,6 +142,7 @@ where
                 "--demo-from" => rec.from_secs = number()?,
                 "--demo-to" => rec.to_secs = Some(number()?),
                 "--demo-seek" => rec.seek = Some(number()?),
+                "--demo-seed" => rec.seed = number()?.fract(),
                 "--demo-fps" => rec.fps = Some(number()?),
                 _ => {
                     let (w, h) = val
@@ -203,6 +205,7 @@ fn print_usage() {
          \t--demo-from <s> --demo-to <s> --demo-fps <n> --demo-size <WxH>\n\
          \t                                                           Part, frame rate and window size of that video\n\
          \t--demo-seek <0..1>                                         Where in a longer song that video pretends to start\n\
+         \t--demo-seed <0..1>                                         Which of the many pixel or goth stories that video tells\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
         updater::CURRENT_VERSION

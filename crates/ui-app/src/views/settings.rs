@@ -436,6 +436,21 @@ fn render_appearance_card(
 
             row_divider(ui, palette);
 
+            let stories = app.settings.story_scenes_enabled;
+            setting_row(
+                ui,
+                "Pixel & Goth stories",
+                "Every play tells a new story behind the full-screen artwork: a voyage at sea or a night in the graveyard (CPU use only while open)",
+                56.0,
+                |ui| {
+                    if studio_toggle(ui, palette, "toggle_story_scenes", stories) {
+                        actions.push(UiAction::SetStoryScenesEnabled(!stories));
+                    }
+                },
+            );
+
+            row_divider(ui, palette);
+
             let reactive_enabled = app.settings.music_reactive_enabled;
             setting_row(
                 ui,

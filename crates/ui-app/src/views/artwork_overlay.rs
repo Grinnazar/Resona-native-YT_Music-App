@@ -263,9 +263,19 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 );
                 app.metal_stage.paint(painter, screen, shade);
             }
+            let story_on = app.tale_theme().is_some();
+            if story_on {
+                let title = Rect::from_min_max(
+                    pos2(layout.stage_rect.center().x - 190.0, layout.stage_rect.min.y + layout.base_side + 14.0),
+                    pos2(layout.stage_rect.center().x + 190.0, layout.stage_rect.min.y + layout.base_side + 112.0),
+                );
+                app.tale.paint(painter, screen, title);
+            }
+            // Both bring their own light.
+            let stage_on = stage_on || story_on;
             let cx = screen.center().x;
             let cy = layout.stage_rect.min.y + layout.base_side * 0.5;
-            // The metal stage brings its own light; album-coloured glows are for the plain backdrop.
+            // Album-coloured glows are for the plain backdrop.
             if !stage_on {
                 theme::paint_radial_glow(
                     painter,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use audio_engine::{AudioSpectrum, AudioEngineHandle, AudioTelemetryHandle, AudioTelemetrySnapshot};
+use audio_engine::{AudioEngineHandle, AudioSpectrum, AudioTelemetryHandle, AudioTelemetrySnapshot, DETAIL_BANDS};
 use egui::{Align2, Frame, Margin, PointerButton, RichText, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
@@ -26,6 +26,7 @@ use crate::progress_bar::{ProgressBarController, ProgressBarStyle, ProgressGenre
 use crate::recorder::{RecordOptions, Recorder};
 use crate::single_instance::SingleInstanceGuard;
 use crate::stage::{MetalStage, StageInput};
+use crate::tale::{Tale, TaleInput, Theme};
 use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, ReactiveLevel, ThemeStyle};
 use crate::tray::{self, CloseDecision, TrayController, WindowWakeTarget};
 use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress};
@@ -177,6 +178,7 @@ pub enum UiAction {
     SetCustomProgressBarEnabled(bool),
     SetProgressBarStyle(ProgressBarStyle),
     SetMetalStageEnabled(bool),
+    SetStoryScenesEnabled(bool),
     SetMusicReactiveEnabled(bool),
     SetMusicReactiveLevel(ReactiveLevel),
     SetAutoCheckUpdates(bool),
@@ -401,6 +403,8 @@ pub struct YtMusicApp {
     pub progress_bar: ProgressBarController,
     /// Living backdrop of the full-screen artwork view for rock & metal.
     pub metal_stage: MetalStage,
+    /// Living backdrop of the full-screen artwork view for chiptunes & goth.
+    pub tale: Tale,
     /// Only for `--demo-view bars`.
     bar_gallery: Option<BarGallery>,
     smooth_progress: SmoothProgress,
@@ -707,6 +711,7 @@ impl YtMusicApp {
             scrub_dragging_ms: None,
             toast: None,
             metal_stage: MetalStage::default(),
+            tale: Tale::default(),
             bar_gallery: None,
             screenshot: ScreenshotState::new(cli.screenshot),
             recorder: None,
@@ -780,6 +785,39 @@ impl YtMusicApp {
             && genre == ProgressGenre::MetalHardRock
             && self.snapshot.current_track.is_some()
             && !self.metal_stage.failed()
+            && self.tale_theme().is_none()
+    }
+
+    /// The story that replaces the plain artwork backdrop: it belongs to the look of the progress bar.
+    pub fn tale_theme(&self) -> Option<Theme> {
+        let wanted = self.show_artwork_overlay
+            && self.settings.story_scenes_enabled
+            && self.settings.animations_enabled
+            && self.snapshot.current_track.is_some();
+        let genre = if self.settings.custom_progress_bar_enabled { self.active_progress_genre() } else { self.progress_bar.track_genre() };
+        Theme::of(genre).filter(|_| wanted)
+    }
+
+    fn update_tale(&mut self, ctx: &egui::Context, visible: bool, live: bool, snap: AudioTelemetrySnapshot) {
+        let Some(theme) = self.tale_theme() else {
+            self.tale.retire();
+            return;
+        };
+        let Some(track) = self.snapshot.current_track.as_ref().filter(|_| visible) else { return };
+        self.tale.update(theme, &TaleInput {
+            now: Instant::now(),
+            snap,
+            spectrum: &self.telemetry.spectrum(),
+            live,
+            track: &track.video_id,
+            position_secs: (self.cached_position_ms / 1000.0) as f32,
+            duration_secs: self.snapshot.duration_ms as f32 / 1000.0,
+            playing: matches!(self.snapshot.status, PlaybackStatus::Playing),
+            loudness: self.engine.song_loudness(&track.video_id),
+            view: ctx.content_rect().size(),
+            pixels_per_point: ctx.pixels_per_point(),
+            rate: Some(story_rate(self.settings.music_reactive_level)),
+        });
     }
 
     fn update_metal_stage(&mut self, ctx: &egui::Context, visible: bool, snap: AudioTelemetrySnapshot) {
@@ -811,6 +849,7 @@ impl YtMusicApp {
                 self.snapshot.status = PlaybackStatus::Playing;
                 self.snapshot.duration_ms = (rec.shown_duration_secs() * 1000.0) as u64;
                 self.snapshot.position_ms = (rec.shown_secs(0.0) * 1000.0) as u64;
+                self.tale.fixed_seed = Some(rec.seed());
                 if let Some(track) = self.snapshot.current_track.as_mut() {
                     track.title = rec.title();
                     track.artists = vec!["Resona".to_owned()];
@@ -859,6 +898,8 @@ impl YtMusicApp {
             loudness: loudness.clone(),
         };
         let staged = self.metal_stage_wanted();
+        let told = self.tale_theme();
+        let (view, pixels_per_point) = (ctx.content_rect().size(), ctx.pixels_per_point());
         if staged && !self.metal_stage.has_art() {
             // Hold the clock until the artwork is on the GPU.
             self.metal_stage.update(&input(last.0, last.1, 0.0));
@@ -866,6 +907,22 @@ impl YtMusicApp {
             for step in rec.advance() {
                 if staged {
                     self.metal_stage.update(&input(step.now, step.snap, step.secs));
+                }
+                if let Some(theme) = told {
+                    self.tale.update(theme, &TaleInput {
+                        now: step.now,
+                        snap: step.snap,
+                        spectrum: &step.spectrum,
+                        live: true,
+                        track: "recording",
+                        position_secs: step.secs as f32,
+                        duration_secs,
+                        playing: true,
+                        loudness: loudness.clone(),
+                        view,
+                        pixels_per_point,
+                        rate: None,
+                    });
                 }
                 self.cached_position_ms = rec.shown_secs(step.secs) * 1000.0;
                 self.snapshot.position_ms = self.cached_position_ms as u64;
@@ -877,6 +934,7 @@ impl YtMusicApp {
                 }
                 last = (step.now, step.snap);
             }
+            self.tale.finish();
             rec.expect_frame();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -3299,6 +3357,11 @@ impl YtMusicApp {
                     self.persist_settings();
                     ctx.request_repaint();
                 }
+                UiAction::SetStoryScenesEnabled(enabled) => {
+                    self.settings.story_scenes_enabled = enabled;
+                    self.persist_settings();
+                    ctx.request_repaint();
+                }
                 UiAction::SetProgressBarStyle(style) => {
                     self.settings.progress_bar_style = style;
                     self.persist_settings();
@@ -3931,7 +3994,9 @@ impl YtMusicApp {
         //    STRICTLY pauses (zero continuous repaints) when unfocused, paused, hidden, or disabled.
         let reactive_enabled = self.settings.music_reactive_enabled;
         let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
-        if focused && self.metal_stage_wanted() && (is_playing || self.metal_stage.is_settling()) {
+        let staged = self.metal_stage_wanted() && (is_playing || self.metal_stage.is_settling());
+        let told = self.tale_theme().is_some() && (is_playing || self.tale.is_settling());
+        if focused && (staged || told) {
             // "Subtle" doubles as the low-power mode with a third fewer frames.
             ctx.request_repaint_after(match self.settings.music_reactive_level {
                 ReactiveLevel::Subtle => anim::PLAYING_REPAINT_INTERVAL,
@@ -4080,19 +4145,17 @@ impl eframe::App for YtMusicApp {
 
         // Update lock-free audio telemetry gate & sample per-frame music-reactive + progress bar state.
         let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
+        let told = self.tale_theme().is_some();
         let telemetry_live = !self.demo_mode
-            && (self.settings.music_reactive_enabled || custom_progress_enabled || self.metal_stage_wanted())
+            && (self.settings.music_reactive_enabled || custom_progress_enabled || self.metal_stage_wanted() || told)
             && focused
             && window_visible
             && is_playing
             && !self.snapshot.muted;
         let reactive_live = telemetry_live && self.settings.music_reactive_enabled;
         self.telemetry.set_enabled(telemetry_live);
-        self.telemetry.want_detail(if custom_progress_enabled {
-            self.progress_bar.wanted_detail(self.settings.progress_bar_style)
-        } else {
-            0
-        });
+        let bar_detail = if custom_progress_enabled { self.progress_bar.wanted_detail(self.settings.progress_bar_style) } else { 0 };
+        self.telemetry.want_detail(bar_detail | if told { DETAIL_BANDS } else { 0 });
         let recording = self.step_recording(ctx);
         let audio_snap = recording.map_or_else(|| self.telemetry.snapshot(), |(_, snap)| snap);
         let reactive_frame = if self.screenshot.is_active() && self.settings.music_reactive_enabled
@@ -4137,6 +4200,7 @@ impl eframe::App for YtMusicApp {
         }
         if recording.is_none() {
             self.update_metal_stage(ctx, focused && window_visible, audio_snap);
+            self.update_tale(ctx, focused && window_visible, telemetry_live, audio_snap);
         }
 
         if let Some(gallery) = &self.bar_gallery {
@@ -4304,6 +4368,15 @@ impl eframe::App for YtMusicApp {
         self.single_instance.release();
         self.tray.shutdown();
         self.engine.send(AudioCommand::Shutdown);
+    }
+}
+
+/// Pictures a second of the pixel stories: the old consoles managed 30, "Vivid" gets all of them.
+fn story_rate(level: ReactiveLevel) -> f32 {
+    match level {
+        ReactiveLevel::Subtle => 20.0,
+        ReactiveLevel::Dynamic => 30.0,
+        ReactiveLevel::Vivid => 60.0,
     }
 }
 

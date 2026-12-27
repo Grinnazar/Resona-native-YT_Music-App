@@ -695,6 +695,9 @@ pub struct AppSettings {
     /// Animated volcano / band / crowd scene behind the full-screen artwork for rock & metal.
     #[serde(default = "default_true")]
     pub metal_stage_enabled: bool,
+    /// Pixel stories behind the full-screen artwork: a voyage for chiptunes, a graveyard for goth.
+    #[serde(default = "default_true")]
+    pub story_scenes_enabled: bool,
     #[serde(default)]
     pub music_reactive_enabled: bool,
     #[serde(default)]
@@ -734,6 +737,7 @@ impl Default for AppSettings {
             custom_progress_bar_enabled: true,
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
             metal_stage_enabled: true,
+            story_scenes_enabled: true,
             music_reactive_enabled: false,
             music_reactive_level: ReactiveLevel::default(),
             output_device: None,
@@ -2731,6 +2735,7 @@ mod tests {
                 crate::progress_bar::ProgressGenre::MetalHardRock,
             ),
             metal_stage_enabled: false,
+            story_scenes_enabled: false,
             music_reactive_enabled: true,
             music_reactive_level: ReactiveLevel::Vivid,
             output_device: Some("sink-headset".to_owned()),
@@ -2774,6 +2779,7 @@ mod tests {
         assert!(parsed.animations_enabled);
         assert!(parsed.custom_progress_bar_enabled);
         assert!(parsed.metal_stage_enabled);
+        assert!(parsed.story_scenes_enabled);
         assert_eq!(
             parsed.progress_bar_style,
             crate::progress_bar::ProgressBarStyle::Auto

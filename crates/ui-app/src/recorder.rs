@@ -25,6 +25,8 @@ pub struct RecordOptions {
     pub fps: Option<f64>,
     /// Pretend the audio is the part of a longer song that starts at this fraction of it.
     pub seek: Option<f64>,
+    /// The same number always gives the same story.
+    pub seed: f64,
 }
 
 /// One simulation step's worth of input.
@@ -114,6 +116,10 @@ impl Recorder {
 
     pub fn now(&self) -> Instant {
         self.epoch + Duration::from_secs_f64(self.secs())
+    }
+
+    pub fn seed(&self) -> f32 {
+        self.opts.seed as f32
     }
 
     /// `forged_in_fire.wav` → `Forged In Fire`.

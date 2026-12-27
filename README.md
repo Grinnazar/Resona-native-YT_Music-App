@@ -92,6 +92,12 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - The two leads play with power. The guitarist's strings glow and crackle with the riffs; in the eruption the guitar goes up and calls the lightning that sets off the small volcano. The singer's voice leaves the microphone as waves and runs down the cable; the scream of the eruption shatters the lava raining on the stage. Nothing of it shows when the music is quiet.
   - Their hair is simulated with the [Rapier](https://rapier.rs) physics engine: every painted lock is a chain of small bodies with inertia, weight, wind and springs, so it swings, whips and settles with each move.
   - Cut-out puppets animated on the GPU (`crates/ui-app/src/stage`), with nothing but 1.5 MB of painted art shipped. It draws only while the overlay is open and focused, draws a third fewer frames on the `Subtle` animation level and frees its GPU memory when closed. The people are painted and rigged by a script (`tools/stage-art`). Toggle: **Settings → Appearance → Metal stage**.
+- **Pixel & Goth Stories (full-screen artwork, chiptune & goth only)**:
+  - Every play of a song tells another story in big pixels, in the world of its progress bar. The song's loudness is measured first and cut into chapters, so calm parts, wild parts and the biggest moment each get a scene that fits, and the big moment of the scene lands on the big moment of the song.
+  - **Pixel, the voyage**: a captain and his cat bring a flame across the sea to a dark lighthouse. On the way they fish, sail through storms, meet pirates, mermaids, a kraken, whales, ghost ships, icebergs and glowing jellyfish. The lights they win on the way hang on the ship and light the lighthouse in the end.
+  - **Goth, the night**: a girl with a lantern walks through a foggy graveyard in PS1 look. She opens the old gate, lights candles, dances with the dead, crosses the lake, rides with the headless horseman, flies on a raven, plays with Death, and what she wakes up stays awake until the dawn.
+  - Things that happen stay for the rest of the song and are new in the next one. Guests, weather, order and camera change every time.
+  - Drawn in software on its own thread at about 270 lines, only while the overlay is open, with nothing but code shipped (`crates/ui-app/src/tale`). 60 pictures per second on `Vivid`, 30 on `Dynamic`, 20 on `Subtle`. Toggle: **Settings → Appearance → Pixel & Goth stories**.
 - **Clickable Artist Pages**:
   - Click any artist link (Player Bar, Karaoke stage, Discover, Search, Liked Songs, Playlists/Albums, Queue) to open full YouTube Music Artist pages with hero banners, subscriber counts, expandable bio, **Top Songs** (*See all songs*), **Albums**, **Singles & EPs**, and **Fans Might Also Like**.
 - **Interactive UI Polish**:
@@ -211,6 +217,7 @@ OPTIONS:
     --demo-from <secs> / --demo-to <secs> / --demo-fps <n>                          Range and frame rate of the recording
     --demo-seek <0..1>                                                              Where in a longer song the recording pretends to start
     --demo-size <WxH>                                                               Window size for demos & recordings
+    --demo-seed <0..1>                                                              Tell always the same Pixel & Goth story
     -V, --version                                                                   Print version information
     -h, --help                                                                      Print help message
 ```
