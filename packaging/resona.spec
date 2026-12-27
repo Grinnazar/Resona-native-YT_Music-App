@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.2.0
+Version:        1.2.1
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,11 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Sun Dec 27 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.1-1
+- Add full-screen Pixel story: a pixel-art sea voyage for chiptune songs that follows the loudness, drums and notes of the song
+- Add full-screen Goth story: a 3D graveyard night for goth / darkwave / emo songs
+- Add "Pixel & Goth stories" toggle in Settings -> Appearance
+
 * Sun Dec 27 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.0-1
 - Rebuild all 10 custom progress bar styles as small living scenes with real physics (particle liquids, smoke, springs, strings) that follow the real spectrum, notes and drums of the song
 - Add 3 progress bar styles: Pixel Sea (chiptune), Candle Fog (goth / darkwave / emo) and Jelly Candy (pop / K-pop / latin)
