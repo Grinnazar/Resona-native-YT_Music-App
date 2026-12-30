@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.2.1
+Version:        1.2.2
 Release:        1%{?dist}
 Summary:        Native YouTube Music Studio
 License:        MIT
@@ -42,6 +42,13 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Wed Dec 30 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.2-1
+- Start with no effects: the power knob in Settings -> Look stands on "Saver" until it is turned
+- Redraw the whole interface, with settings in six tabs and one big power knob
+- Add full-screen Stars and Neon stories, and "Hide controls" for the full-screen view
+- Find lyrics more often and keep them on disk
+- Ship the Windows program again and fix the Windows install script
+
 * Sun Dec 27 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.1-1
 - Add full-screen Pixel story: a pixel-art sea voyage for chiptune songs that follows the loudness, drums and notes of the song
 - Add full-screen Goth story: a 3D graveyard night for goth / darkwave / emo songs

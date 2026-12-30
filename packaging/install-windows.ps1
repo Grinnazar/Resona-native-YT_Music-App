@@ -59,9 +59,10 @@ try {
     Move-Item -LiteralPath $TempExe -Destination $TargetExe -Force
 
     Write-Host "Registering Resona shortcuts and Apps & Features entry..."
-    & $TargetExe --install
-    if ($LASTEXITCODE -ne 0) {
-        throw "Resona --install exited with code $LASTEXITCODE."
+    # Resona is a windowed program: "&" would not wait for it and leaves no exit code.
+    $Setup = Start-Process -FilePath $TargetExe -ArgumentList "--install" -Wait -PassThru
+    if ($Setup.ExitCode -ne 0) {
+        throw "Resona --install exited with code $($Setup.ExitCode)."
     }
 
     Write-Host "Resona installed successfully! Launching..."
