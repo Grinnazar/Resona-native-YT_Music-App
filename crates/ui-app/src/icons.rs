@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::anim;
-use crate::theme::{self, AlbumPalette};
+use crate::theme;
 
 /// Crisp DPI-independent vector icons painted directly with `egui::Painter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,9 +30,9 @@ pub enum Icon {
     VolumeMute,
     AudioOutput,
     Home,
-    Heart,
     HeartFilled,
     Playlist,
+    Cassette,
     Search,
     User,
     Artist,
@@ -42,14 +42,13 @@ pub enum Icon {
     Forward,
     Close,
     Plus,
-    Minus,
     PlayNext,
     SignOut,
     SignIn,
     Expand,
-    Verified,
     ChevronDown,
     ChevronUp,
+    ChevronRight,
     Check,
     Download,
     Settings,
@@ -58,6 +57,11 @@ pub enum Icon {
     ExternalLink,
     PanelClose,
     PanelOpen,
+    Compass,
+    Roller,
+    Bolt,
+    Keyboard,
+    Info,
 }
 
 /// Paint a crisp vector icon inside `rect` using `color`.
@@ -237,18 +241,13 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Home => {
-            painter.circle_stroke(c, s * 0.36, stroke);
-            let needle = vec![
-                pos2(c.x + s * 0.17, c.y - s * 0.17),
-                pos2(c.x + s * 0.05, c.y + s * 0.05),
-                pos2(c.x - s * 0.17, c.y + s * 0.17),
-                pos2(c.x - s * 0.05, c.y - s * 0.05),
-            ];
-            painter.add(Shape::convex_polygon(needle, color, Stroke::NONE));
+            let at = |x: f32, y: f32| c + vec2(x, y) * s;
+            painter.add(Shape::line(vec![at(-0.42, 0.0), at(0.0, -0.38), at(0.42, 0.0)], stroke));
+            painter.add(Shape::line(vec![at(-0.29, -0.08), at(-0.29, 0.36), at(0.29, 0.36), at(0.29, -0.08)], stroke));
+            painter.rect_filled(Rect::from_min_max(at(-0.09, 0.09), at(0.09, 0.36)), CornerRadius::ZERO, color);
         }
-        Icon::Heart | Icon::HeartFilled => {
-            let filled = matches!(icon, Icon::HeartFilled);
-            paint_heart(painter, c, s * 0.42, filled, color, stroke);
+        Icon::HeartFilled => {
+            paint_heart(painter, c, s * 0.42, true, color, stroke);
         }
         Icon::Playlist => {
             let x0 = c.x - s * 0.34;
@@ -266,6 +265,14 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             );
             painter.circle_filled(pos2(nx - s * 0.07, c.y + s * 0.22), s * 0.10, color);
+        }
+        Icon::Cassette => {
+            let body = Rect::from_center_size(c, vec2(s * 0.92, s * 0.62));
+            painter.rect_stroke(body, CornerRadius::same((s * 0.11) as u8), stroke, StrokeKind::Inside);
+            for x in [-0.20, 0.20] {
+                painter.circle_filled(pos2(c.x + s * x, c.y - s * 0.03), s * 0.092, color);
+            }
+            painter.line_segment([pos2(c.x - s * 0.17, c.y + s * 0.20), pos2(c.x + s * 0.17, c.y + s * 0.20)], stroke);
         }
         Icon::Search => {
             let lens = pos2(c.x - s * 0.06, c.y - s * 0.06);
@@ -373,10 +380,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
             painter.line_segment([pos2(c.x, c.y - d), pos2(c.x, c.y + d)], stroke);
         }
-        Icon::Minus => {
-            let d = s * 0.28;
-            painter.line_segment([pos2(c.x - d, c.y), pos2(c.x + d, c.y)], stroke);
-        }
         Icon::PlayNext => {
             let tri = vec![
                 pos2(c.x - s * 0.34, c.y - s * 0.26),
@@ -465,19 +468,9 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             ));
         }
-        Icon::Verified => {
-            // Crisp badge seal circle + inner checkmark
-            painter.circle_filled(c, s * 0.42, color);
-            let check_color = theme::contrast_foreground(color);
-            let check_stroke = Stroke::new((s * 0.13).clamp(1.4, 2.2), check_color);
-            painter.add(Shape::line(
-                vec![
-                    pos2(c.x - s * 0.19, c.y + s * 0.01),
-                    pos2(c.x - s * 0.04, c.y + s * 0.16),
-                    pos2(c.x + s * 0.21, c.y - s * 0.14),
-                ],
-                check_stroke,
-            ));
+        Icon::ChevronRight => {
+            let (dx, dy) = (s * 0.14, s * 0.27);
+            painter.add(Shape::line(vec![pos2(c.x - dx, c.y - dy), pos2(c.x + dx, c.y), pos2(c.x - dx, c.y + dy)], Stroke::new(stroke_w * 1.35, color)));
         }
         Icon::ChevronDown => {
             let dx = s * 0.25;
@@ -633,6 +626,38 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 stroke,
             ));
+        }
+        Icon::Compass => {
+            painter.circle_stroke(c, s * 0.38, stroke);
+            let tip = vec2(s * 0.17, -s * 0.17);
+            let side = vec2(s * 0.065, s * 0.065);
+            painter.add(Shape::convex_polygon(vec![c + tip, c + side, c - tip, c - side], color, Stroke::NONE));
+        }
+        Icon::Roller => {
+            // Paint roller
+            let head = Rect::from_min_max(c + vec2(-0.36, -0.36) * s, c + vec2(0.24, -0.10) * s);
+            painter.rect_filled(head, CornerRadius::same((s * 0.07) as u8), color);
+            painter.add(Shape::line(
+                vec![c + vec2(0.24, -0.23) * s, c + vec2(0.37, -0.23) * s, c + vec2(0.37, 0.04) * s, c + vec2(0.0, 0.04) * s, c + vec2(0.0, 0.14) * s],
+                stroke,
+            ));
+            painter.rect_filled(Rect::from_min_max(c + vec2(-0.075, 0.12) * s, c + vec2(0.075, 0.40) * s), CornerRadius::same(1), color);
+        }
+        Icon::Bolt => {
+            painter.add(Shape::convex_polygon(vec![c + vec2(0.10, -0.42) * s, c + vec2(-0.26, 0.07) * s, c + vec2(0.04, 0.07) * s], color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![c + vec2(-0.10, 0.42) * s, c + vec2(0.26, -0.07) * s, c + vec2(-0.04, -0.07) * s], color, Stroke::NONE));
+        }
+        Icon::Keyboard => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(s * 0.84, s * 0.56)), CornerRadius::same((s * 0.1) as u8), stroke, StrokeKind::Middle);
+            for x in [-0.22, 0.0, 0.22] {
+                painter.circle_filled(c + vec2(x, -0.10) * s, s * 0.055, color);
+            }
+            painter.line_segment([c + vec2(-0.18, 0.12) * s, c + vec2(0.18, 0.12) * s], stroke);
+        }
+        Icon::Info => {
+            painter.circle_stroke(c, s * 0.38, stroke);
+            painter.circle_filled(c + vec2(0.0, -0.17) * s, s * 0.06, color);
+            painter.line_segment([c + vec2(0.0, -0.03) * s, c + vec2(0.0, 0.20) * s], stroke);
         }
         Icon::PanelClose | Icon::PanelOpen => {
             let box_rect = Rect::from_center_size(c, vec2(s * 0.72, s * 0.62));
@@ -840,8 +865,8 @@ fn paint_heart(
     }
 }
 
-/// Interactive circular vector icon button with smooth hover fill/color lerp,
-/// restrained tactile press scale (`0.94` pressed -> `1.0` rest), and tooltip.
+/// A small flat icon for actions inside rows. It gets a patch under the pointer instead of a key
+/// edge, so long lists stay quiet.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(
     ui: &mut Ui,
@@ -907,6 +932,7 @@ fn icon_button_with_pulse(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(button_size), Sense::click());
     let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
     let response = if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
@@ -920,56 +946,12 @@ fn icon_button_with_pulse(
         let press_scale = anim::press_scale(ui.ctx(), response.id.with("ib_p"), pressed);
 
         let base_bg = active_bg.unwrap_or(Color32::TRANSPARENT);
-        let hover_bg = ui.visuals().widgets.hovered.bg_fill;
-        let bg = if hover_t > 0.005 {
-            if base_bg == Color32::TRANSPARENT {
-                theme::with_alpha(hover_bg, (hover_t * 215.0).round() as u8)
-            } else {
-                theme::lerp_rgba(base_bg, hover_bg, hover_t)
-            }
-        } else {
-            base_bg
-        };
-
-        if bg != Color32::TRANSPARENT {
+        let bg = theme::lerp_rgba(base_bg, theme::with_alpha(theme::TEXT_PRIMARY, base_bg.a().max(30)), hover_t * if base_bg.a() == 255 { 0.14 } else { 1.0 });
+        if bg.a() > 0 {
             let bg_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
-            let radius = bg_rect.height() * 0.5;
-            if active_bg.is_some() {
-                let top = theme::lerp_rgba(bg, Color32::from_white_alpha(bg.a()), 0.06);
-                let bottom = theme::lerp_rgba(bg, Color32::from_black_alpha(bg.a()), 0.16);
-                let border = Color32::from_white_alpha(
-                    (22.0 + hover_t * 24.0).clamp(0.0, 255.0).round() as u8,
-                );
-                theme::paint_soft_shadow(
-                    ui.painter(),
-                    bg_rect,
-                    radius,
-                    2.6 + hover_t * 1.2,
-                    if enabled { 0.85 } else { 0.4 },
-                );
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    bg_rect,
-                    radius,
-                    top,
-                    top,
-                    bottom,
-                    Stroke::new(1.0_f32, border),
-                );
-                theme::paint_top_specular_rim(
-                    ui.painter(),
-                    bg_rect,
-                    radius,
-                    Color32::from_white_alpha((34.0 + hover_t * 26.0).round() as u8),
-                );
-            } else {
-                ui.painter().rect_filled(
-                    bg_rect,
-                    CornerRadius::same(radius.round() as u8),
-                    bg,
-                );
-            }
+            ui.painter().rect_filled(bg_rect, CornerRadius::same((button_size * 0.28).round() as u8), bg);
         }
+        crate::kit::focus_ring(ui, &response, rect, button_size * 0.28);
 
         // Optional crisp one-shot Like pulse (scale pop + subtle fading concentric ring)
         let mut pulse_scale = 1.0_f32;
@@ -1007,230 +989,31 @@ fn icon_button_with_pulse(
     }
 }
 
-/// Interactive tactile 3D machined squircle keycap button (used for transport controls,
-/// sidebar collapse/expand, dock utilities, and fullscreen volume steps).
-#[allow(clippy::too_many_arguments)]
-pub fn keycap_icon_button(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    icon: Icon,
-    button_size: f32,
-    icon_size: f32,
-    active: bool,
-    tooltip: &str,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(button_size), Sense::click());
-    let enabled = ui.is_enabled();
-    let response = if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    };
-
-    if ui.is_rect_visible(rect) {
-        let hovered = enabled && response.hovered();
-        let pressed = enabled && response.is_pointer_button_down_on();
-        let hover_t = anim::hover_t(ui.ctx(), response.id.with("kc_h"), hovered);
-        let active_t = anim::active_t(ui.ctx(), response.id.with("kc_a"), active);
-        let press_t = if pressed { 1.0 } else { 0.0 };
-        let radius = (button_size * 0.27).clamp(6.0, 10.0);
-
-        if enabled {
-            theme::paint_machined_keycap(
-                ui.painter(),
-                rect,
-                radius,
-                palette,
-                hover_t,
-                active_t,
-                press_t,
-            );
-        } else {
-            let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-            ui.painter().rect(
-                rect,
-                cr,
-                theme::with_alpha(palette.bg_surface, 150),
-                Stroke::new(1.0_f32, theme::with_alpha(palette.border_subtle, 170)),
-                StrokeKind::Inside,
-            );
-        }
-
-        let base_fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
-        let fg = if !enabled {
-            theme::with_alpha(theme::TEXT_MUTED, 150)
-        } else {
-            theme::lerp_rgba(base_fg, palette.primary_hover, active_t)
-        };
-        let icon_center = rect.center() + vec2(0.0, press_t * 1.4);
-        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_size));
-        paint_icon(ui.painter(), icon_rect, icon, fg);
-    }
-
-    if tooltip.is_empty() {
-        response
-    } else {
-        response.on_hover_text(tooltip)
-    }
+fn seed_hash(seed: &str) -> u32 {
+    seed.bytes().fold(2166136261u32, |acc, b| acc.wrapping_mul(16777619) ^ b as u32)
 }
 
-/// Circular machined rotary Play/Pause dial recessed in a dark hardware well with brushed
-/// light-metallic dial face, specular rim, and subtle dynamic accent halo.
-pub fn play_circle_button(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    playing: bool,
-    buffering: bool,
-    diameter: f32,
-) -> Response {
-    let well_size = diameter + 8.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(well_size), Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let c = rect.center();
-        let hovered = response.hovered();
-        let pressed = response.is_pointer_button_down_on();
-        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("pb_h"), hovered, 0.13);
-        let press_scale = anim::press_scale(ui.ctx(), response.id.with("pb_p"), pressed);
-
-        // Recessed dark rotary well
-        let well_r = well_size * 0.5;
-        painter.circle_filled(c, well_r, theme::blend_rgb(theme::ETCHED_DARK, palette.bg_canvas, 0.55));
-        painter.circle_stroke(c, well_r, Stroke::new(1.0_f32, theme::ETCHED_DARK));
-        painter.circle_stroke(
-            c,
-            well_r - 0.8,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 16)),
-        );
-
-        let r = diameter * 0.5 * (1.0 + hover_t * 0.04) * press_scale;
-
-        // Grounded soft drop shadow beneath the primary button
-        painter.circle_filled(
-            rect.center() + vec2(0.0, 4.5 + hover_t * 1.5),
-            r + 2.5,
-            Color32::from_black_alpha(44),
-        );
-        painter.circle_filled(
-            rect.center() + vec2(0.0, 2.0),
-            r + 0.5,
-            Color32::from_black_alpha(78),
-        );
-
-        // Subtle dynamic accent halo when hovered or playing
-        let halo_a = ((if playing { 36.0 } else { 14.0 }) + hover_t * 54.0).round() as u8;
-        painter.circle_filled(c, r + 2.5 + hover_t * 2.5, palette.primary_alpha(halo_a));
-
-        // Grounded shadow beneath dial
-        painter.circle_filled(c + vec2(0.0, 2.0), r, Color32::from_black_alpha(165));
-
-        // Brushed light-metallic rotary dial body (top bright -> bottom silver)
-        let dial_rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
-        let top_col = theme::blend_rgb(theme::ACTION_BRIGHT, Color32::WHITE, hover_t * 0.5);
-        let bot_col = theme::blend_rgb(theme::TEXT_SECONDARY, theme::ACTION_BRIGHT, 0.28 + hover_t * 0.2);
-        theme::paint_rounded_gradient_rect(
-            painter,
-            dial_rect,
-            r,
-            top_col,
-            top_col,
-            bot_col,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 210)),
-        );
-
-        // Subtle inner machined bevel ring
-        painter.circle_stroke(
-            c,
-            (r - 2.0).max(2.0),
-            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
-        );
-
-        if buffering {
-            let t = if anim::animations_enabled(ui.ctx()) && anim::is_window_focused(ui.ctx()) {
-                anim::anim_time(ui.ctx()) as f32
-            } else {
-                0.0
-            };
-            let ring_r = r + 3.0;
-            let mut arc = Vec::with_capacity(14);
-            for i in 0..=12 {
-                let a = t * 5.0 + (i as f32 / 12.0) * 1.9;
-                arc.push(pos2(c.x + a.cos() * ring_r, c.y + a.sin() * ring_r));
-            }
-            painter.add(Shape::line(arc, Stroke::new(2.0_f32, palette.primary_hover)));
-        }
-
-        let icon = if playing { Icon::Pause } else { Icon::Play };
-        let offset_x = if playing { 0.0 } else { diameter * 0.045 };
-        let icon_rect = Rect::from_center_size(
-            pos2(c.x + offset_x, c.y),
-            Vec2::splat(diameter * 0.46 * press_scale),
-        );
-        paint_icon(painter, icon_rect, icon, theme::INK_DARK);
-    }
-
-    response.on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" })
+/// Colour for something without a picture. The same name always gets the same one.
+pub fn seed_color(seed: &str) -> Color32 {
+    theme::tone((seed_hash(seed) % 24) as f32 * 15.0, 0.42, 0.10)
 }
 
-/// Tasteful obsidian studio placeholder artwork for tracks/playlists without a loaded thumbnail.
-pub fn paint_art_placeholder(
-    painter: &Painter,
-    rect: Rect,
-    corner_radius: CornerRadius,
-    seed: &str,
-) {
-    let hash = seed
-        .bytes()
-        .fold(2166136261u32, |acc, b| acc.wrapping_mul(16777619) ^ b as u32);
-    let accent_tones = [
-        Color32::from_rgb(0x2A, 0x1A, 0x24),
-        Color32::from_rgb(0x1B, 0x22, 0x34),
-        Color32::from_rgb(0x24, 0x1E, 0x32),
-        Color32::from_rgb(0x19, 0x29, 0x2A),
-        Color32::from_rgb(0x2D, 0x21, 0x1D),
-    ];
-    let bg = accent_tones[(hash as usize) % accent_tones.len()];
-
-    painter.rect(
-        rect,
-        corner_radius,
-        bg,
-        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-        StrokeKind::Inside,
-    );
-
-    let icon_size = (rect.width().min(rect.height()) * 0.36).clamp(14.0, 44.0);
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
-    paint_icon(painter, icon_rect, Icon::MusicNote, theme::TEXT_MUTED);
+/// Plain card sleeve for songs and playlists without a cover: the colour comes from the title.
+pub fn paint_art_placeholder(painter: &Painter, rect: Rect, corner_radius: CornerRadius, seed: &str) {
+    let card = seed_color(seed);
+    painter.rect_filled(rect, corner_radius, card);
+    let side = rect.width().min(rect.height());
+    painter.circle_filled(rect.center(), side * 0.30, theme::blend_rgb(card, Color32::BLACK, 0.34));
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat((side * 0.34).clamp(12.0, 60.0)));
+    paint_icon(painter, icon_rect, Icon::MusicNote, theme::with_alpha(theme::TEXT_PRIMARY, 200));
 }
 
-/// Circular artist avatar placeholder with dynamic palette tint.
-pub fn paint_artist_placeholder(
-    painter: &Painter,
-    rect: Rect,
-    palette: &AlbumPalette,
-    seed: &str,
-) {
-    let hash = seed
-        .bytes()
-        .fold(2166136261u32, |acc, b| acc.wrapping_mul(16777619) ^ b as u32);
-    let bg = if hash % 2 == 0 {
-        theme::blend_rgb(palette.bg_surface, palette.primary, 0.20)
-    } else {
-        theme::blend_rgb(palette.bg_surface, palette.secondary, 0.20)
-    };
+/// Round placeholder for artists without a photo.
+pub fn paint_artist_placeholder(painter: &Painter, rect: Rect, seed: &str) {
     let r = rect.width().min(rect.height()) * 0.5;
-    painter.circle(
-        rect.center(),
-        r,
-        bg,
-        Stroke::new(1.0_f32, palette.border_strong),
-    );
-    let icon_size = (r * 0.82).clamp(14.0, 44.0);
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
-    paint_icon(painter, icon_rect, Icon::Artist, theme::TEXT_SECONDARY);
+    painter.circle_filled(rect.center(), r, seed_color(seed));
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat((r * 0.82).clamp(12.0, 60.0)));
+    paint_icon(painter, icon_rect, Icon::Artist, theme::with_alpha(theme::TEXT_PRIMARY, 200));
 }
 
 #[cfg(test)]

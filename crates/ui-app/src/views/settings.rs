@@ -1,2129 +1,770 @@
 use egui::load::SizedTexture;
-use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Image, Layout, Margin, Rect,
-    Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
-use ytm_core::{AudioQuality, PlaybackStatus};
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Image, Layout, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use ytm_core::AudioQuality;
 
 use crate::anim;
 use crate::app::{UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::install::DesktopIntegrationStatus;
+use crate::kit::{self, Tone, Weight, ink};
 use crate::progress_bar::{ProgressBarStyle, ProgressGenre};
-use crate::theme::{self, AlbumPalette, ReactiveLevel, ThemeStyle};
+use crate::theme::{self, AlbumPalette, Power, ReactiveLevel, ThemeStyle};
 use crate::updater;
-use crate::views;
+use crate::views::{self, place};
 
-/// GitHub repository URL displayed in About Resona.
+/// The home of the project, opened from "About".
 pub const REPO_URL: &str = "https://github.com/Grinnazar/yt-music-fast";
 
-/// Real keyboard shortcuts bound in `app::YtMusicApp::handle_keyboard_shortcuts`.
-pub const KEYBOARD_SHORTCUTS: &[(&str, &str)] = &[
-    ("Play / Pause", "Space"),
-    ("Seek ±5 seconds", "Left / Right"),
-    ("Previous / Next track", "Ctrl+Left / Right"),
-    ("Volume ±5%", "Up / Down"),
-    ("Mute / Unmute", "M"),
-    ("Search catalog", "Ctrl+F"),
-    ("Toggle Karaoke Lyrics", "L"),
-    ("Toggle Up Next Queue", "Q"),
-    ("Navigate Back / Forward", "Alt+Left / Right"),
-    ("Open Settings", "Ctrl+,"),
-    ("Hide / Show sidebar", "Tab"),
-    ("Zoom UI in / out / reset", "Ctrl++ / Ctrl+- / Ctrl+0"),
-    ("Quit Resona", "Ctrl+Q"),
+/// The keys bound in `app::YtMusicApp::handle_keyboard_shortcuts`: what they do and which to press.
+const KEYBOARD_SHORTCUTS: &[(&str, &[&[&str]])] = &[
+    ("Play or pause", &[&["Space"]]),
+    ("Back or ahead 5 seconds", &[&["Left"], &["Right"]]),
+    ("Previous or next song", &[&["Ctrl", "Left"], &["Ctrl", "Right"]]),
+    ("Louder or quieter", &[&["Up"], &["Down"]]),
+    ("Mute", &[&["M"]]),
+    ("Lyrics", &[&["L"]]),
+    ("Up next", &[&["Q"]]),
+    ("Search", &[&["Ctrl", "F"]]),
+    ("Page back or forward", &[&["Alt", "Left"], &["Alt", "Right"]]),
+    ("Hide or show the menu", &[&["Tab"]]),
+    ("Hide or show the controls in full screen", &[&["H"]]),
+    ("Walk over the buttons", &[&["Shift", "Tab"]]),
+    ("Settings", &[&["Ctrl", ","]]),
+    ("Bigger or smaller", &[&["Ctrl", "+"], &["Ctrl", "-"]]),
+    ("Normal size", &[&["Ctrl", "0"]]),
+    ("Quit Resona", &[&["Ctrl", "Q"]]),
 ];
 
-/// Full-page Obsidian Studio Settings view with organized preference cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Look,
+    Sound,
+    App,
+    Account,
+    Keys,
+    About,
+}
+
+const TABS: &[(SettingsTab, Option<Icon>, &str)] = &[
+    (SettingsTab::Look, Some(Icon::Roller), "Look"),
+    (SettingsTab::Sound, Some(Icon::VolumeHigh), "Sound"),
+    (SettingsTab::App, Some(Icon::Settings), "App"),
+    (SettingsTab::Account, Some(Icon::User), "Account"),
+    (SettingsTab::Keys, Some(Icon::Keyboard), "Shortcuts"),
+    (SettingsTab::About, Some(Icon::Info), "About"),
+];
+
+/// From this width on, a page of settings has two sides and needs little or no scrolling.
+const TWO_SIDES_FROM: f32 = 1060.0;
+
+type Part = fn(&mut YtMusicApp, &mut Ui, &AlbumPalette, &mut Vec<UiAction>);
+
+/// Two parts beside each other where there is room, below each other where there is not.
+fn two_sides(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>, parts: [Part; 2]) {
+    let room = ui.available_width();
+    if room < TWO_SIDES_FROM {
+        for part in parts {
+            part(app, ui, palette, actions);
+        }
+        return;
+    }
+    let gap = 28.0;
+    let width = (room - gap) * 0.5;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for part in parts {
+            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_width(width);
+                part(app, ui, palette, actions);
+            });
+        }
+    });
+}
+
 pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
-
-    Frame::new()
-        .inner_margin(Margin::symmetric(28, 20))
-        .show(ui, |ui| {
-            // Top bar: Back/Forward + Settings title + version badge
-            ui.horizontal(|ui| {
-                views::render_nav_history_buttons(app, ui, actions);
-                ui.add_space(10.0);
-
-                ui.label(
-                    RichText::new("Settings")
-                        .size(25.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-
-                if ui.available_width() >= 310.0 {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Preferences & studio configuration")
-                            .size(13.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    compact_badge(
-                        ui,
-                        &palette,
-                        &format!("v{}", updater::CURRENT_VERSION),
-                        false,
-                    );
-                });
-            });
-
-            ui.add_space(16.0);
-
-            ScrollArea::vertical()
-                .id_salt("settings_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let avail_w = ui.available_width();
-                    let content_w = (avail_w - 8.0).clamp(320.0, 880.0);
-                    let pad_x = ((avail_w - content_w) * 0.5).max(0.0);
-
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        if pad_x > 0.0 {
-                            ui.add_space(pad_x);
-                        }
-                        ui.vertical(|ui| {
-                            ui.set_width(content_w);
-                            ui.spacing_mut().item_spacing.y = 16.0;
-
-                            render_appearance_card(app, ui, &palette, actions);
-                            render_window_system_card(app, ui, &palette, actions);
-                            render_playback_audio_card(app, ui, &palette, actions);
-                            render_account_storage_card(app, ui, &palette, actions);
-                            render_advanced_card(app, ui, &palette, actions);
-                            render_shortcuts_card(ui, &palette);
-                            render_about_card(app, ui, &palette, actions);
-
-                            ui.add_space(8.0);
-                        });
-                    });
-                });
-        });
-}
-
-// ============================================================================
-// Card 4b: Advanced Settings (Collapsed by Default)
-// ============================================================================
-
-fn render_advanced_card(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let expanded = app.settings_show_advanced;
-    let w = ui.available_width();
-    let card_h_id = ui.id().with(("advanced_card_h", expanded));
-    let prev_h = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<f32>(card_h_id))
-        .unwrap_or(if expanded { 220.0 } else { 62.0 });
-    let origin = ui.cursor().min;
-    let bg_rect = Rect::from_min_size(origin, vec2(w, prev_h));
-    theme::paint_3d_card_surface(
-        ui.painter(),
-        bg_rect,
-        14.0,
-        palette.bg_hover,
-        palette.bg_surface,
-        palette.border_strong,
-        1.0,
-        0.0,
-        56,
-    );
-
-    let resp = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(20, 16))
-        .show(ui, |ui| {
-            ui.set_width((w - 40.0).max(200.0));
-
-            // Clickable header row to expand / collapse
-            let header_w = ui.available_width();
-            let (hdr_rect, hdr_resp) =
-                ui.allocate_exact_size(vec2(header_w, 30.0), Sense::click());
-            let hdr_resp = hdr_resp.on_hover_cursor(CursorIcon::PointingHand);
-            if hdr_resp.clicked() {
-                app.settings_show_advanced = !app.settings_show_advanced;
-            }
-
-            if ui.is_rect_visible(hdr_rect) {
-                ui.painter().text(
-                    pos2(hdr_rect.min.x, hdr_rect.center().y - 6.0),
-                    Align2::LEFT_CENTER,
-                    "Advanced Settings",
-                    FontId::proportional(15.0),
-                    theme::TEXT_PRIMARY,
-                );
-                ui.painter().text(
-                    pos2(hdr_rect.min.x, hdr_rect.center().y + 10.0),
-                    Align2::LEFT_CENTER,
-                    if expanded {
-                        "Click to hide advanced limits & power-user options"
-                    } else {
-                        "Liked Songs fetch limit, autoplay & power-user options (click to expand)"
-                    },
-                    FontId::proportional(11.8),
-                    theme::TEXT_MUTED,
-                );
-                let chev_rect = Rect::from_center_size(
-                    pos2(hdr_rect.max.x - 10.0, hdr_rect.center().y),
-                    Vec2::splat(14.0),
-                );
-                icons::paint_icon(
-                    ui.painter(),
-                    chev_rect,
-                    if expanded {
-                        Icon::ChevronUp
-                    } else {
-                        Icon::ChevronDown
-                    },
-                    theme::TEXT_SECONDARY,
-                );
-            }
-
-            if expanded {
-                row_divider(ui, palette);
-
-                // Liked Songs "Fetch All" limit (default 2,000)
-                let cur_limit = app.settings.liked_fetch_limit;
-                setting_row(
-                    ui,
-                    "Liked Songs fetch limit",
-                    "Maximum tracks loaded when clicking Fetch All in Liked Songs (default 2,000)",
-                    236.0,
-                    |ui| {
-                        let seg_w = 54.0;
-                        let seg_h = 26.0;
-                        let pad = 3.0;
-                        let gap = 3.0;
-                        let total_w = pad * 2.0
-                            + seg_w * theme::LIKED_FETCH_LIMIT_PRESETS.len() as f32
-                            + gap * (theme::LIKED_FETCH_LIMIT_PRESETS.len().saturating_sub(1)) as f32;
-                        let (rail, _) =
-                            ui.allocate_exact_size(vec2(total_w, seg_h + pad * 2.0), Sense::hover());
-                        theme::paint_studio_well(ui.painter(), rail, 9.0, palette);
-
-                        for (idx, &preset) in theme::LIKED_FETCH_LIMIT_PRESETS.iter().enumerate() {
-                            let x = rail.min.x + pad + idx as f32 * (seg_w + gap);
-                            let seg_rect =
-                                Rect::from_min_size(pos2(x, rail.min.y + pad), vec2(seg_w, seg_h));
-                            let r = ui
-                                .interact(
-                                    seg_rect,
-                                    ui.id().with(("liked_lim_seg", preset)),
-                                    Sense::click(),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            let selected = cur_limit == preset;
-                            let active_t =
-                                anim::active_t(ui.ctx(), r.id.with("ll_a"), selected);
-                            let hover_t =
-                                anim::hover_t(ui.ctx(), r.id.with("ll_h"), r.hovered());
-
-                            if active_t > 0.01 {
-                                let border = theme::with_alpha(
-                                    theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, 0.7),
-                                    (active_t * 230.0).round() as u8,
-                                );
-                                theme::paint_rounded_gradient_rect(
-                                    ui.painter(),
-                                    seg_rect,
-                                    7.0,
-                                    palette.bg_hover,
-                                    palette.bg_hover,
-                                    palette.bg_surface,
-                                    Stroke::new(1.0_f32, border),
-                                );
-                            } else if hover_t > 0.01 {
-                                ui.painter().rect_filled(
-                                    seg_rect,
-                                    CornerRadius::same(7),
-                                    theme::with_alpha(palette.bg_hover, (hover_t * 140.0).round() as u8),
-                                );
-                            }
-
-                            let label = if preset >= 1000 {
-                                format!("{}K", preset / 1000)
-                            } else {
-                                format!("{preset}")
-                            };
-                            let fg = theme::lerp_rgba(
-                                theme::TEXT_SECONDARY,
-                                theme::TEXT_PRIMARY,
-                                active_t.max(hover_t),
-                            );
-                            ui.painter().text(
-                                seg_rect.center(),
-                                Align2::CENTER_CENTER,
-                                label,
-                                FontId::monospace(11.5),
-                                fg,
-                            );
-
-                            if r.clicked() && !selected {
-                                actions.push(UiAction::SetLikedFetchLimit(preset));
-                            }
-                        }
-                    },
-                );
-
-                row_divider(ui, palette);
-
-                let auto_updates = app.settings.auto_check_updates;
-                setting_row(
-                    ui,
-                    "Automatic update checks",
-                    "Check GitHub Releases on startup for newer Resona builds",
-                    56.0,
-                    |ui| {
-                        if studio_toggle(ui, palette, "adv_toggle_updates", auto_updates) {
-                            actions.push(UiAction::SetAutoCheckUpdates(!auto_updates));
-                        }
-                    },
-                );
-            }
-        });
-
-    let actual_h = resp.response.rect.height();
-    ui.ctx().data_mut(|d| d.insert_temp(card_h_id, actual_h));
-    if (actual_h - prev_h).abs() > 0.5 {
-        ui.ctx().request_repaint();
-    }
-}
-
-// ============================================================================
-// Card 1: Appearance
-// ============================================================================
-
-fn render_appearance_card(
-    app: &YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let active_theme_desc = theme_style_description(app.settings.theme_style);
-    settings_card(
-        ui,
-        palette,
-        "Appearance",
-        "Color theme presets, interface scaling, and motion",
-        |ui| {
-            // Theme preset header + active caption
-            let header_w = ui.available_width();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Theme preset")
-                        .size(13.5)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-                if header_w >= 460.0 {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(active_theme_desc)
-                                    .size(11.8)
-                                    .color(theme::TEXT_MUTED),
-                            )
-                            .truncate(),
-                        );
-                    });
-                }
-            });
-            ui.add_space(8.0);
-
-            render_theme_preset_grid(ui, palette, app.settings.theme_style, actions);
-
-            row_divider(ui, palette);
-
-            render_ui_scale_row(ui, palette, app.settings.sanitized_ui_scale(), actions);
-
-            row_divider(ui, palette);
-
-            let anim_enabled = app.settings.animations_enabled;
-            setting_row(
-                ui,
-                "Interface animations",
-                "Subtle playback indicator & UI transitions; pauses when unfocused",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_animations", anim_enabled) {
-                        actions.push(UiAction::SetAnimationsEnabled(!anim_enabled));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let always_hires = app.settings.always_high_res_images;
-            setting_row(
-                ui,
-                "Always use high-resolution images",
-                "Load crisp full-resolution cover art & banners everywhere (uses more bandwidth & VRAM)",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_always_high_res_images", always_hires) {
-                        actions.push(UiAction::SetAlwaysHighResImages(!always_hires));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let custom_progress = app.settings.custom_progress_bar_enabled;
-            let active_genre = app.active_progress_genre();
-            let custom_desc = if custom_progress {
-                match app.settings.progress_bar_style {
-                    ProgressBarStyle::Auto => format!(
-                        "Genre-adaptive animated shader progress bar (active: {})",
-                        active_genre.display_name()
-                    ),
-                    ProgressBarStyle::Fixed(g) => format!(
-                        "Locked to {} (switch to Auto for automatic song classification)",
-                        g.display_name()
-                    ),
-                }
-            } else {
-                format!(
-                    "Animated progress bar with real physics in {} styles, picked by genre; classic fader when off",
-                    ProgressGenre::ALL.len()
-                )
-            };
-            setting_row(
-                ui,
-                "Custom music progress bar",
-                &custom_desc,
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_custom_progress_bar", custom_progress) {
-                        actions.push(UiAction::SetCustomProgressBarEnabled(!custom_progress));
-                    }
-                },
-            );
-
-            if custom_progress {
-                ui.add_space(6.0);
-                render_progress_style_picker(
-                    ui,
-                    palette,
-                    app.settings.progress_bar_style,
-                    active_genre,
-                    actions,
-                );
-            }
-
-            row_divider(ui, palette);
-
-            let metal_stage = app.settings.metal_stage_enabled;
-            setting_row(
-                ui,
-                "Metal stage",
-                "Rock & metal songs get a live volcano, band and crowd behind the full-screen artwork (GPU use only while open)",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_metal_stage", metal_stage) {
-                        actions.push(UiAction::SetMetalStageEnabled(!metal_stage));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let stories = app.settings.story_scenes_enabled;
-            setting_row(
-                ui,
-                "Pixel & Goth stories",
-                "Every play tells a new story behind the full-screen artwork: a voyage at sea or a night in the graveyard (CPU use only while open)",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_story_scenes", stories) {
-                        actions.push(UiAction::SetStoryScenesEnabled(!stories));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let reactive_enabled = app.settings.music_reactive_enabled;
-            setting_row(
-                ui,
-                "Music-reactive animations",
-                "Real-time audio-driven EQ, glow, and peak/drop ripples (independent; pauses when unfocused)",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_music_reactive", reactive_enabled) {
-                        actions.push(UiAction::SetMusicReactiveEnabled(!reactive_enabled));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let current_level = app.settings.music_reactive_level;
-            setting_row(
-                ui,
-                "Animation intensity",
-                current_level.description(),
-                224.0,
-                |ui| {
-                    if let Some(next_lvl) =
-                        reactive_level_segmented_control(ui, palette, current_level)
-                    {
-                        actions.push(UiAction::SetMusicReactiveLevel(next_lvl));
-                    }
-                },
-            );
-        },
-    );
-}
-
-fn render_ui_scale_row(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current_scale: f32,
-    actions: &mut Vec<UiAction>,
-) {
-    let is_default = (current_scale - theme::UI_SCALE_DEFAULT).abs() < 0.005;
-    let pct_label = theme::format_ui_scale_percent(current_scale);
-    let avail_w = ui.available_width();
-    let control_w = ui_scale_control_width();
-    let side_by_side = avail_w >= control_w + 260.0;
-
-    let render_header_and_desc = |ui: &mut Ui, width: f32, actions: &mut Vec<UiAction>| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            ui.label(
-                RichText::new("UI scale")
-                    .size(13.5)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            compact_badge(ui, palette, &pct_label, !is_default);
-            if !is_default && reset_scale_pill(ui, palette).clicked() {
-                actions.push(UiAction::SetUiScale(theme::UI_SCALE_DEFAULT));
-            }
-        });
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "Optional interface zoom for larger or more compact layouts (Ctrl++ / Ctrl+- / Ctrl+0)",
-                )
-                .size(12.0)
-                .color(theme::TEXT_SECONDARY),
-            )
-            .wrap(),
-        );
-    };
-
-    if side_by_side {
-        let text_w = (avail_w - control_w - 16.0).max(180.0);
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                vec2(text_w, 0.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    render_header_and_desc(ui, text_w, actions);
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(next_scale) = ui_scale_segmented_control(ui, palette, current_scale) {
-                    actions.push(UiAction::SetUiScale(next_scale));
-                }
-            });
-        });
-    } else {
-        ui.vertical(|ui| {
-            render_header_and_desc(ui, avail_w, actions);
-            ui.add_space(8.0);
-            if let Some(next_scale) = ui_scale_segmented_control(ui, palette, current_scale) {
-                actions.push(UiAction::SetUiScale(next_scale));
-            }
-        });
-    }
-}
-
-fn ui_scale_control_width() -> f32 {
-    let seg_w = 48.0;
-    let pad = 3.0;
-    let gap = 3.0;
-    let count = theme::UI_SCALE_PRESETS.len() as f32;
-    pad * 2.0 + seg_w * count + gap * (count - 1.0)
-}
-
-/// Compact clickable `Reset` cue displayed next to the UI scale badge when != `100%`.
-fn reset_scale_pill(ui: &mut Ui, palette: &AlbumPalette) -> Response {
-    let label = "Reset";
-    let font_id = FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font_id, theme::TEXT_SECONDARY);
-    let size = vec2((galley.size().x + 16.0).max(46.0), 21.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Reset UI scale to 100% (Ctrl+0)");
-
-    if ui.is_rect_visible(rect) {
-        let hover_t = anim::hover_t(ui.ctx(), resp.id.with("reset_scale_h"), resp.hovered());
-        let fill = theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t);
-        let border = theme::blend_rgb(palette.border_subtle, palette.primary, hover_t);
-        let fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t);
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(10),
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-        let text_pos = pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
-    }
-
-    resp
-}
-
-/// Obsidian segmented preset selector for `ui_scale` (`90%`..`150%`, click-to-apply).
-fn ui_scale_segmented_control(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current: f32,
-) -> Option<f32> {
-    let mut selected_next = None;
-    let seg_w = 48.0;
-    let seg_h = 26.0;
-    let pad = 3.0;
-    let gap = 3.0;
-    let total_w = ui_scale_control_width();
-    let total_h = pad * 2.0 + seg_h;
-
-    let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
-    if ui.is_rect_visible(rail_rect) {
-        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
-    }
-
-    for (idx, &preset) in theme::UI_SCALE_PRESETS.iter().enumerate() {
-        let x = rail_rect.min.x + pad + idx as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(pos2(x, rail_rect.min.y + pad), vec2(seg_w, seg_h));
-        let pct_label = theme::format_ui_scale_percent(preset);
-        let is_default_preset = (preset - theme::UI_SCALE_DEFAULT).abs() < 0.005;
-        let tip = if is_default_preset {
-            "Set UI scale to 100% (Default)".to_owned()
-        } else {
-            format!("Set UI scale to {pct_label}")
-        };
-        let resp = ui
-            .interact(seg_rect, ui.id().with(("ui_scale_seg", idx)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(tip);
-
-        let active = (current - preset).abs() < 0.005;
-        if ui.is_rect_visible(seg_rect) {
-            let hover_t = anim::hover_t(ui.ctx(), resp.id.with("sseg_h"), resp.hovered());
-            let active_t = anim::active_t(ui.ctx(), resp.id.with("sseg_a"), active);
-
-            if hover_t > 0.01 && active_t < 0.99 {
-                ui.painter().rect_filled(
-                    seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(
-                        palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
-                    ),
-                );
-            }
-            if active_t > 0.01 {
-                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
-                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    seg_rect,
-                    7.0,
-                    top,
-                    top,
-                    bot,
-                    Stroke::new(
-                        1.1_f32,
-                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
-                    ),
-                );
-            }
-            let fg = theme::lerp_rgba(
-                theme::TEXT_SECONDARY,
-                theme::TEXT_PRIMARY,
-                active_t.max(hover_t),
-            );
-            ui.painter().text(
-                seg_rect.center(),
-                Align2::CENTER_CENTER,
-                &pct_label,
-                FontId::proportional(11.8),
-                fg,
-            );
+    Frame::new().inner_margin(views::PAGE_MARGIN).show(ui, |ui| {
+        views::page_header(app, ui, actions, place::SETTINGS, "Settings", |_, _| {});
+        if let Some(tab) = kit::deck(ui, &palette, TABS, app.settings_tab, 37.0) {
+            app.settings_tab = tab;
         }
-
-        if resp.clicked() && !active {
-            selected_next = Some(preset);
-        }
-    }
-
-    selected_next
+        ui.add_space(16.0);
+        ScrollArea::vertical().id_salt(("settings_scroll", app.settings_tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            let room = ui.available_width() - views::SCROLLBAR_ROOM;
+            // Shortcuts stay narrow, so the eye finds the keys that belong to a name.
+            let wide = room >= TWO_SIDES_FROM && app.settings_tab != SettingsTab::Keys;
+            ui.set_max_width(room.min(if wide { 1400.0 } else { 900.0 }));
+            match app.settings_tab {
+                SettingsTab::Look => look(app, ui, &palette, actions),
+                SettingsTab::Sound => sound(app, ui, &palette, actions),
+                SettingsTab::App => program(app, ui, &palette, actions),
+                SettingsTab::Account => account(app, ui, &palette, actions),
+                SettingsTab::Keys => shortcuts(ui, &palette),
+                SettingsTab::About => about(app, ui, &palette, actions),
+            }
+            ui.add_space(24.0);
+        });
+    });
 }
 
-fn render_progress_style_picker(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current_style: ProgressBarStyle,
-    active_genre: ProgressGenre,
-    actions: &mut Vec<UiAction>,
-) {
-    let mut items: Vec<(ProgressBarStyle, &str, Color32, String)> = Vec::with_capacity(ProgressGenre::ALL.len() + 1);
-    items.push((
-        ProgressBarStyle::Auto,
-        "Auto",
-        palette.primary,
-        format!(
-            "Automatically classify each song at start (currently: {})",
-            active_genre.display_name()
-        ),
-    ));
-    for &genre in ProgressGenre::ALL {
-        items.push((
-            ProgressBarStyle::Fixed(genre),
-            genre.short_label(),
-            genre.playhead_glow(),
-            format!("Preview / lock {}", genre.display_name()),
-        ));
+// ============================================================================
+// Look
+// ============================================================================
+
+fn look(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    if let Some(power) = power_poster(ui, palette, &app.settings) {
+        actions.push(UiAction::SetPower(power));
     }
+    ui.add_space(26.0);
+    two_sides(app, ui, palette, actions, [colour_and_size, motion]);
+}
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for (idx, (style, label, dot_col, tip)) in items.into_iter().enumerate() {
-            let selected = current_style == style;
-            let is_auto_active =
-                matches!(current_style, ProgressBarStyle::Auto) && style == ProgressBarStyle::Fixed(active_genre);
-            let font_id = FontId::proportional(11.3);
-            let galley = ui
-                .painter()
-                .layout_no_wrap(label.to_owned(), font_id.clone(), theme::TEXT_PRIMARY);
-            let chip_w = (galley.size().x + 26.0).max(58.0);
-            let chip_h = 26.0;
-            let (rect, resp) = ui.allocate_exact_size(vec2(chip_w, chip_h), Sense::click());
-            let resp = resp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tip);
+fn colour_and_size(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let style = app.settings.theme_style;
+    group(ui, palette, "Paint the room", |ui| {
+        Frame::new().inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 12 }).show(ui, |ui| {
+            let columns = if ui.available_width() > 720.0 { 10 } else { 5 };
+            if let Some(next) = ui.scope(|ui| views::sidebar::style_grid(ui, palette, style, columns)).inner {
+                actions.push(UiAction::SetThemeStyle(next));
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new(style_note(style)).size(13.5).color(theme::TEXT_SECONDARY));
+        });
+    });
 
-            if ui.is_rect_visible(rect) {
-                let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("pb_style_h", idx)), resp.hovered());
-                let active_t = anim::active_t(ui.ctx(), resp.id.with(("pb_style_a", idx)), selected);
-                let fill_top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t.max(hover_t * 0.65));
-                let fill_bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t * 0.65);
-                let border = if selected {
-                    theme::blend_rgb(dot_col, theme::ACTION_BRIGHT, 0.35)
-                } else if is_auto_active {
-                    theme::with_alpha(dot_col, 155)
-                } else {
-                    theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t)
-                };
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    rect,
-                    8.0,
-                    fill_top,
-                    fill_top,
-                    fill_bot,
-                    Stroke::new(if selected { 1.3_f32 } else { 1.0_f32 }, border),
-                );
-                // Luminous genre dot
-                let dot_c = pos2(rect.min.x + 11.0, rect.center().y);
-                if selected || is_auto_active {
-                    ui.painter().circle_filled(dot_c, 5.2, theme::with_alpha(dot_col, 65));
+    group(ui, palette, "Size", |ui| {
+        let scale = app.settings.sanitized_ui_scale();
+        let names: Vec<String> = theme::UI_SCALE_PRESETS.iter().map(|&p| theme::format_ui_scale_percent(p)).collect();
+        // Compared in whole percent, so a size set with the keyboard still finds its key.
+        let percent = |v: f32| (v * 100.0).round() as u32;
+        let choices: Vec<_> = theme::UI_SCALE_PRESETS.iter().zip(&names).map(|(&p, n)| (percent(p), None, n.as_str())).collect();
+        let note = format!("Now at {}. Ctrl with + or - works on every page.", theme::format_ui_scale_percent(scale));
+        control_row(ui, "Size of everything", &note, vec2(372.0, 32.0), |ui| {
+            if let Some(next) = kit::deck(ui, palette, &choices, percent(scale), 32.0) {
+                actions.push(UiAction::SetUiScale(next as f32 / 100.0));
+            }
+        });
+    });
+}
+
+fn motion(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let s = app.settings.clone();
+    group(ui, palette, "What moves and shines", |ui| {
+        if toggle_row(ui, palette, "Moving interface", "Records turn and pages slide. Rests while Resona is in the background.", s.animations_enabled) {
+            actions.push(UiAction::SetAnimationsEnabled(!s.animations_enabled));
+        }
+        let genre = app.active_progress_genre();
+        if toggle_row(ui, palette, "Animated progress bar", "A small moving scene that fits the song takes the place of the plain slider.", s.custom_progress_bar_enabled) {
+            actions.push(UiAction::SetCustomProgressBarEnabled(!s.custom_progress_bar_enabled));
+        }
+        if s.custom_progress_bar_enabled {
+            if let Some(next) = scene_picker(ui, palette, s.progress_bar_style, genre) {
+                actions.push(UiAction::SetProgressBarStyle(next));
+            }
+        }
+        if toggle_row(ui, palette, "Stage for rock and metal", "A band plays behind the full-screen cover, with a crowd and a volcano.", s.metal_stage_enabled) {
+            actions.push(UiAction::SetMetalStageEnabled(!s.metal_stage_enabled));
+        }
+        if toggle_row(ui, palette, "Stories for synth, pixel, goth and film music", "Every play tells a new one behind the full-screen cover.", s.story_scenes_enabled) {
+            actions.push(UiAction::SetStoryScenesEnabled(!s.story_scenes_enabled));
+        }
+        if toggle_row(ui, palette, "Dance with the music", "The wall, the covers and the bars follow the beat.", s.music_reactive_enabled) {
+            actions.push(UiAction::SetMusicReactiveEnabled(!s.music_reactive_enabled));
+        }
+        if s.music_reactive_enabled {
+            let levels: Vec<_> = ReactiveLevel::ALL.iter().map(|&l| (l, None, l.display_name())).collect();
+            indented(ui, |ui| {
+                if let Some(next) = kit::deck(ui, palette, &levels, s.music_reactive_level, 31.0) {
+                    actions.push(UiAction::SetMusicReactiveLevel(next));
                 }
-                ui.painter().circle_filled(
-                    dot_c,
-                    if selected { 3.3 } else { 2.7 },
-                    if selected || is_auto_active || hover_t > 0.2 {
-                        dot_col
-                    } else {
-                        theme::with_alpha(dot_col, 170)
-                    },
-                );
-                let fg = theme::lerp_rgba(
-                    theme::TEXT_SECONDARY,
-                    theme::TEXT_PRIMARY,
-                    active_t.max(hover_t).max(if is_auto_active { 0.55 } else { 0.0 }),
-                );
-                ui.painter().text(
-                    pos2(rect.min.x + 20.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    font_id,
-                    fg,
-                );
-            }
-
-            if resp.clicked() && !selected {
-                actions.push(UiAction::SetProgressBarStyle(style));
-            }
+            });
+        }
+        if toggle_row(ui, palette, "Sharp covers everywhere", "Loads the large picture of every cover. Needs more data and graphics memory.", s.always_high_res_images) {
+            actions.push(UiAction::SetAlwaysHighResImages(!s.always_high_res_images));
         }
     });
 }
 
-fn render_theme_preset_grid(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current: ThemeStyle,
-    actions: &mut Vec<UiAction>,
-) {
-    let avail_w = ui.available_width();
-    let cols = if avail_w >= 680.0 {
-        5
-    } else if avail_w >= 430.0 {
-        3
-    } else {
-        2
-    };
-    let gap = 9.0;
-    let tile_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(100.0);
-    let tile_h = 54.0;
-
-    let chunks: Vec<&[ThemeStyle]> = ThemeStyle::ALL.chunks(cols).collect();
-    for (row_idx, row_styles) in chunks.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for &style in *row_styles {
-                let selected = current == style;
-                let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, tile_h), Sense::click());
-                let resp = resp
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(theme_style_description(style));
-
-                if ui.is_rect_visible(rect) {
-                    let hover_t = anim::hover_t(ui.ctx(), resp.id.with("preset_h"), resp.hovered());
-                    let active_t = anim::active_t(ui.ctx(), resp.id.with("preset_a"), selected);
-                    let top_col = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t.max(hover_t * 0.7));
-                    let bot_col = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t * 0.6);
-                    let base_border =
-                        theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.35);
-                    let border = theme::blend_rgb(base_border, theme::ACTION_BRIGHT, active_t);
-                    let stroke_w: f32 = 1.0 + 0.45 * active_t;
-
-                    theme::paint_rounded_gradient_rect(
-                        ui.painter(),
-                        rect,
-                        9.0,
-                        top_col,
-                        top_col,
-                        bot_col,
-                        Stroke::new(stroke_w, border),
-                    );
-                    theme::paint_top_specular_line(
-                        ui.painter(),
-                        rect,
-                        9.0,
-                        (44.0 + active_t * 36.0).round() as u8,
-                    );
-
-                    // Top strip: crisp swatch dot + optional checkmark
-                    let swatch_center = pos2(rect.min.x + 18.0, rect.min.y + 18.0);
-                    views::sidebar::paint_theme_swatch(
-                        ui.painter(),
-                        swatch_center,
-                        7.5,
-                        style,
-                        palette,
-                    );
-
-                    // Mini accent preview bar beside swatch
-                    let (swatch_bg, swatch_accent) = if style == ThemeStyle::AutoAlbum {
-                        (palette.bg_canvas, palette.primary)
-                    } else {
-                        style.swatch_colors()
-                    };
-                    let bar_rect = Rect::from_min_size(
-                        pos2(rect.min.x + 32.0, rect.min.y + 13.0),
-                        vec2((tile_w - 60.0).clamp(24.0, 62.0), 10.0),
-                    );
-                    ui.painter()
-                        .rect_filled(bar_rect, CornerRadius::same(4), swatch_bg);
-                    let accent_pill = Rect::from_min_size(
-                        pos2(bar_rect.min.x + 2.0, bar_rect.min.y + 2.0),
-                        vec2(bar_rect.width() * 0.45, 6.0),
-                    );
-                    ui.painter()
-                        .rect_filled(accent_pill, CornerRadius::same(3), swatch_accent);
-
-                    if selected {
-                        let check_rect = Rect::from_center_size(
-                            pos2(rect.max.x - 15.0, rect.min.y + 18.0),
-                            Vec2::splat(12.0),
-                        );
-                        icons::paint_icon(
-                            ui.painter(),
-                            check_rect,
-                            Icon::Check,
-                            theme::ACTION_BRIGHT,
-                        );
-                    }
-
-                    // Bottom preset label fitted cleanly inside tile at all zoom scales
-                    let label_clip = Rect::from_min_max(
-                        pos2(rect.min.x + 9.0, rect.min.y + 30.0),
-                        pos2(rect.max.x - 8.0, rect.max.y - 4.0),
-                    );
-                    let fg = theme::lerp_rgba(
-                        theme::TEXT_SECONDARY,
-                        theme::TEXT_PRIMARY,
-                        active_t.max(hover_t),
-                    );
-                    let full_galley = ui.painter().layout_no_wrap(
-                        style.display_name().to_owned(),
-                        FontId::proportional(11.5),
-                        fg,
-                    );
-                    let (label_text, label_font) = if full_galley.size().x <= label_clip.width() {
-                        (style.display_name(), FontId::proportional(11.5))
-                    } else {
-                        let compact_galley = ui.painter().layout_no_wrap(
-                            style.display_name().to_owned(),
-                            FontId::proportional(10.6),
-                            fg,
-                        );
-                        if compact_galley.size().x <= label_clip.width() {
-                            (style.display_name(), FontId::proportional(10.6))
-                        } else {
-                            (style.short_label(), FontId::proportional(11.5))
-                        }
-                    };
-                    ui.painter()
-                        .with_clip_rect(label_clip.intersect(ui.clip_rect()))
-                        .text(
-                            pos2(rect.min.x + 9.0, rect.max.y - 14.0),
-                            Align2::LEFT_CENTER,
-                            label_text,
-                            label_font,
-                            fg,
-                        );
-                }
-
-                if resp.clicked() && !selected {
-                    actions.push(UiAction::SetThemeStyle(style));
-                }
-            }
-        });
-        if row_idx + 1 < chunks.len() {
-            ui.add_space(gap);
-        }
-    }
-}
-
-fn theme_style_description(style: ThemeStyle) -> &'static str {
+fn style_note(style: ThemeStyle) -> &'static str {
     match style {
-        ThemeStyle::AutoAlbum => "Adapts canvas & accents dynamically to active album art",
-        ThemeStyle::PitchBlack => "True #000000 AMOLED canvas with crisp white accents",
-        ThemeStyle::Monochrome => "Restrained graphite & platinum monochrome studio palette",
-        ThemeStyle::ObsidianCrimson => "Signature Obsidian Dark canvas with crimson-coral accent",
-        ThemeStyle::MidnightBlue => "Deep midnight indigo canvas with electric cobalt accent",
-        ThemeStyle::EmeraldNight => "Dark forest obsidian canvas with luminous emerald accent",
-        ThemeStyle::WarmAmber => "Warm analog tape obsidian canvas with amber gold accent",
-        ThemeStyle::VioletSynth => "Nocturnal amethyst obsidian canvas with violet accent",
-        ThemeStyle::RoseQuartz => "Velvet dark obsidian canvas with rose quartz accent",
-        ThemeStyle::TealWave => "Deep ocean obsidian canvas with studio teal accent",
+        ThemeStyle::AutoAlbum => "The walls take the colour of the cover that is playing.",
+        ThemeStyle::PitchBlack => "Real black, the best choice for an OLED screen.",
+        ThemeStyle::Monochrome => "Grey walls, so only the covers have colour.",
+        _ => "This colour stays, whatever is playing.",
     }
 }
 
-// ============================================================================
-// Card 2: Window & System
-// ============================================================================
+const KNOB_SWING: f32 = 2.05;
+const KNOB_DOTS: usize = 17;
+/// Time for the way from one mark to another.
+const KNOB_SECS: f32 = 0.22;
 
-fn render_window_system_card(
-    app: &YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    settings_card(
-        ui,
-        palette,
-        "Window & System",
-        "Tray behavior, startup automation, updates, and OS integration",
-        |ui| {
-            let close_to_tray = app.settings.close_to_tray;
-            setting_row(
-                ui,
-                "Minimize to tray on close",
-                "Closing the window hides Resona and shows a tray icon only until reopened",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_close_to_tray", close_to_tray) {
-                        actions.push(UiAction::SetCloseToTray(!close_to_tray));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let launch_at_login = app.settings.launch_at_login;
-            let autostart_desc = if cfg!(target_os = "windows") {
-                "Automatically start Resona when signing in to Windows (HKCU Run)"
-            } else {
-                "Automatically start Resona on desktop login (~/.config/autostart/resona.desktop)"
-            };
-            setting_row(ui, "Launch Resona at login", autostart_desc, 56.0, |ui| {
-                if studio_toggle(ui, palette, "toggle_launch_at_login", launch_at_login) {
-                    actions.push(UiAction::SetLaunchAtLogin(!launch_at_login));
-                }
-            });
-
-            row_divider(ui, palette);
-
-            let auto_updates = app.settings.auto_check_updates;
-            setting_row(
-                ui,
-                "Check for updates on startup",
-                "Check GitHub Releases automatically when Resona opens",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_auto_updates", auto_updates) {
-                        actions.push(UiAction::SetAutoCheckUpdates(!auto_updates));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let (status_desc, badge_label, badge_accent) = match app.desktop_integration {
-                DesktopIntegrationStatus::InstalledSystem => (
-                    "Installed via system package with native desktop entry & icons",
-                    "System package",
-                    true,
-                ),
-                DesktopIntegrationStatus::InstalledUser => (
-                    if cfg!(target_os = "windows") {
-                        "Installed in Start Menu, Desktop, and Apps & Features"
-                    } else {
-                        "Installed in Applications menu (~/.local/bin/resona)"
-                    },
-                    "Installed",
-                    true,
-                ),
-                DesktopIntegrationStatus::Portable => (
-                    "Running as a portable binary — install to register launcher shortcuts & icons",
-                    "Portable",
-                    false,
-                ),
-            };
-
-            setting_row(ui, "Desktop integration", status_desc, 220.0, |ui| {
-                // Inside `setting_row`'s right-to-left control layout: emit the action button
-                // first so it aligns flush-right with the toggles above, with the status pill left of it.
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if app.installing_app {
-                    ui.label(
-                        RichText::new("Updating…")
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                    ui.spinner();
-                } else {
-                    match app.desktop_integration {
-                        DesktopIntegrationStatus::Portable => {
-                            if action_button_with_icon(
-                                ui,
-                                palette,
-                                Icon::Download,
-                                "Install App",
-                                true,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::InstallDesktopApp);
-                            }
-                            compact_badge(ui, palette, badge_label, badge_accent);
-                        }
-                        DesktopIntegrationStatus::InstalledUser => {
-                            if action_button_with_icon(
-                                ui,
-                                palette,
-                                Icon::Trash,
-                                "Uninstall",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::UninstallDesktopApp);
-                            }
-                            compact_badge(ui, palette, badge_label, badge_accent);
-                        }
-                        DesktopIntegrationStatus::InstalledSystem => {
-                            compact_badge(ui, palette, badge_label, badge_accent);
-                        }
-                    }
-                }
-            });
-        },
-    );
+/// Where dot `i` of the dial stands. The first and the last one are the ends of the knob's way.
+fn knob_dot(i: usize) -> f32 {
+    (i as f32 / (KNOB_DOTS - 1) as f32 * 2.0 - 1.0) * KNOB_SWING
 }
 
-// ============================================================================
-// Card 3: Playback & Audio
-// ============================================================================
-
-fn render_playback_audio_card(
-    app: &YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    settings_card(
-        ui,
-        palette,
-        "Playback & Audio",
-        "Stream quality preference, radio continuation, and audio pipeline",
-        |ui| {
-            let current_quality = app.settings.audio_quality;
-            setting_row(
-                ui,
-                "Audio quality",
-                current_quality.description(),
-                224.0,
-                |ui| {
-                    if let Some(next_q) = quality_segmented_control(ui, palette, current_quality) {
-                        actions.push(UiAction::SetAudioQuality(next_q));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let active_out_label = app.active_output_device_label();
-            let active_out_id = app.snapshot.output_device_id.clone();
-            setting_row(
-                ui,
-                "Audio output device",
-                "Routes only Resona; remembered across restarts with automatic fallback to System Default",
-                250.0,
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if icons::icon_button(
-                        ui,
-                        Icon::Refresh,
-                        28.0,
-                        15.0,
-                        theme::TEXT_SECONDARY,
-                        palette.primary_hover,
-                        None,
-                        "Refresh audio output devices",
-                    )
-                    .clicked()
-                    {
-                        actions.push(UiAction::RefreshOutputDevices);
-                    }
-                    egui::ComboBox::from_id_salt("settings_output_device_combo")
-                        .width(204.0)
-                        .selected_text(&active_out_label)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(active_out_id.is_none(), "System Default")
-                                .clicked()
-                            {
-                                actions.push(UiAction::SelectOutputDevice(None));
-                            }
-                            for dev in &app.output_devices {
-                                let selected = active_out_id.as_deref() == Some(dev.id.as_str());
-                                let label = if dev.is_default {
-                                    format!("{} (OS default)", dev.name)
-                                } else {
-                                    dev.name.clone()
-                                };
-                                if ui.selectable_label(selected, label).clicked() {
-                                    actions.push(UiAction::SelectOutputDevice(Some(dev.id.clone())));
-                                }
-                            }
-                        });
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let current_country = app.settings.explore_country.clone();
-            let country_label = theme::explore_country_label(current_country.as_deref());
-            setting_row(
-                ui,
-                "Explore region",
-                "Auto uses your YouTube Music IP/account region; override to browse another country",
-                224.0,
-                |ui| {
-                    egui::ComboBox::from_id_salt("settings_explore_country_combo")
-                        .width(204.0)
-                        .selected_text(&country_label)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(current_country.is_none(), "Auto (YouTube Music)")
-                                .clicked()
-                            {
-                                actions.push(UiAction::SetExploreCountry(None));
-                            }
-                            for &(code, name) in theme::EXPLORE_COUNTRIES {
-                                let selected = current_country
-                                    .as_deref()
-                                    .is_some_and(|c| c.eq_ignore_ascii_case(code));
-                                if ui
-                                    .selectable_label(selected, format!("{name} ({code})"))
-                                    .clicked()
-                                {
-                                    actions.push(UiAction::SetExploreCountry(Some(code.to_owned())));
-                                }
-                            }
-                        });
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let autoplay = app.settings.autoplay_radio;
-            setting_row(
-                ui,
-                "Autoplay similar tracks when queue ends",
-                "Automatically queue related YouTube Music radio tracks for continuous listening",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_autoplay_radio", autoplay) {
-                        actions.push(UiAction::SetAutoplayRadio(!autoplay));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let remember_vol = app.settings.remember_volume;
-            setting_row(
-                ui,
-                "Remember volume between sessions",
-                "Restore your last volume level and mute state on startup",
-                56.0,
-                |ui| {
-                    if studio_toggle(ui, palette, "toggle_remember_volume", remember_vol) {
-                        actions.push(UiAction::SetRememberVolume(!remember_vol));
-                    }
-                },
-            );
-
-            row_divider(ui, palette);
-
-            let vol_pct = (app.snapshot.volume * 100.0).round() as u32;
-            let (status_label, status_accent) = match &app.snapshot.status {
-                PlaybackStatus::Playing => (
-                    if app.snapshot.muted {
-                        "Playing · Muted".to_owned()
-                    } else {
-                        format!("Playing · {vol_pct}%")
-                    },
-                    true,
-                ),
-                PlaybackStatus::Buffering => ("Buffering…".to_owned(), true),
-                PlaybackStatus::Paused => (
-                    if app.snapshot.muted {
-                        "Paused · Muted".to_owned()
-                    } else {
-                        format!("Paused · {vol_pct}%")
-                    },
-                    false,
-                ),
-                PlaybackStatus::Stopped => (
-                    if app.snapshot.muted {
-                        "Idle · Muted".to_owned()
-                    } else {
-                        format!("Idle · {vol_pct}%")
-                    },
-                    false,
-                ),
-                PlaybackStatus::Error(_) => ("Audio Error".to_owned(), false),
-            };
-
-            setting_row(
-                ui,
-                "Audio backend",
-                audio_engine::audio_backend_summary(),
-                180.0,
-                |ui| {
-                    compact_badge(ui, palette, &status_label, status_accent);
-                },
-            );
-        },
-    );
+fn dot_is_lit(i: usize, angle: f32) -> bool {
+    knob_dot(i) <= angle + 0.04
 }
 
-// ============================================================================
-// Card 4: Account & Storage
-// ============================================================================
-
-fn render_account_storage_card(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let cache_stats = app.art_cache.stats();
-    let config_display = formatted_config_dir();
-
-    settings_card(
-        ui,
-        palette,
-        "Account & Storage",
-        "YouTube Music session, GPU artwork cache, and local settings files",
-        |ui| {
-            // Account summary row
-            let account_row_w = ui.available_width();
-            let account_text_w = (account_row_w - 48.0 - 120.0 - 16.0).max(160.0);
-            ui.horizontal(|ui| {
-                if let Some(account) = app.account.clone() {
-                    let (avatar_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                    if let Some(url) = account.avatar_url.as_deref() {
-                        app.art_cache.paint_thumbnail(
-                            ui,
-                            avatar_rect,
-                            Some(url),
-                            CornerRadius::same(19),
-                            &account.name,
-                        );
-                    } else {
-                        ui.painter().circle(
-                            avatar_rect.center(),
-                            19.0,
-                            palette.bg_hover,
-                            Stroke::new(1.0_f32, palette.border_strong),
-                        );
-                        let ir = Rect::from_center_size(avatar_rect.center(), Vec2::splat(16.0));
-                        icons::paint_icon(ui.painter(), ir, Icon::User, theme::TEXT_SECONDARY);
-                    }
-
-                    ui.add_space(10.0);
-
-                    ui.allocate_ui_with_layout(
-                        vec2(account_text_w, 0.0),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            ui.set_width(account_text_w);
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&account.name)
-                                        .size(13.8)
-                                        .strong()
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                theme::badge(ui, palette, "Connected", true);
-                            });
-                            let sub = account
-                                .handle
-                                .as_deref()
-                                .unwrap_or("Signed in to YouTube Music");
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(sub).size(12.0).color(theme::TEXT_SECONDARY),
-                                )
-                                .wrap(),
-                            );
-                        },
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if action_button_with_icon(ui, palette, Icon::SignOut, "Sign out", false)
-                            .clicked()
-                        {
-                            actions.push(UiAction::SignOut);
-                        }
-                    });
-                } else {
-                    let (avatar_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                    ui.painter().circle(
-                        avatar_rect.center(),
-                        19.0,
-                        palette.bg_hover,
-                        Stroke::new(1.0_f32, palette.border_strong),
-                    );
-                    let ir = Rect::from_center_size(avatar_rect.center(), Vec2::splat(16.0));
-                    icons::paint_icon(ui.painter(), ir, Icon::User, theme::TEXT_SECONDARY);
-
-                    ui.add_space(10.0);
-
-                    ui.allocate_ui_with_layout(
-                        vec2(account_text_w, 0.0),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            ui.set_width(account_text_w);
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(
-                                RichText::new("Guest Mode")
-                                    .size(13.8)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "Sign in with Google for Liked Songs, Playlists, and 256 kbps audio",
-                                    )
-                                    .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
-                                )
-                                .wrap(),
-                            );
-                        },
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if action_button_with_icon(ui, palette, Icon::SignIn, "Sign in", true)
-                            .clicked()
-                        {
-                            actions.push(UiAction::OpenAuthModal);
-                        }
-                    });
-                }
-            });
-
-            row_divider(ui, palette);
-
-            // Album art cache row
-            let cache_desc = format!(
-                "{} / {} GPU textures · {} VRAM · {} cached color palettes",
-                cache_stats.texture_count,
-                cache_stats.max_textures,
-                cache_stats.vram_display(),
-                cache_stats.palette_count,
-            );
-            setting_row(ui, "Album artwork cache", &cache_desc, 190.0, |ui| {
-                if action_button_with_icon(
-                    ui,
-                    palette,
-                    Icon::Trash,
-                    "Clear artwork cache",
-                    false,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::ClearArtworkCache);
-                }
-            });
-
-            row_divider(ui, palette);
-
-            // Config folder row
-            setting_row(ui, "Configuration folder", &config_display, 190.0, |ui| {
-                if action_button_with_icon(
-                    ui,
-                    palette,
-                    Icon::Folder,
-                    "Open config folder",
-                    false,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::OpenConfigFolder);
-                }
-            });
-        },
-    );
-}
-
-// ============================================================================
-// Card 5: Keyboard Shortcuts
-// ============================================================================
-
-fn render_shortcuts_card(ui: &mut Ui, palette: &AlbumPalette) {
-    settings_card(
-        ui,
-        palette,
-        "Keyboard Shortcuts",
-        "Playback transport, volume, and workspace navigation",
-        |ui| {
-            let half = KEYBOARD_SHORTCUTS.len().div_ceil(2);
-            let left_col = &KEYBOARD_SHORTCUTS[..half];
-            let right_col = &KEYBOARD_SHORTCUTS[half..];
-            let avail_w = ui.available_width();
-            let use_two_cols = avail_w >= 720.0;
-
-            if use_two_cols {
-                let gutter = 24.0;
-                let col_w = ((avail_w - gutter) * 0.5).max(180.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gutter;
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for (label, key) in left_col {
-                            render_shortcut_row(ui, palette, label, key);
-                        }
-                    });
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for (label, key) in right_col {
-                            render_shortcut_row(ui, palette, label, key);
-                        }
-                    });
+/// One big knob for everything that costs power. Pick one of three marks, or fine-tune below.
+fn power_poster(ui: &mut Ui, palette: &AlbumPalette, settings: &theme::AppSettings) -> Option<Power> {
+    let current = Power::of(settings);
+    let mut picked = None;
+    let width = ui.available_width();
+    kit::poster_frame(ui, palette, Margin::same(20), None, |ui| {
+        ui.set_width(width - 40.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 26.0;
+            picked = knob(ui, palette, current, Power::share_on(settings));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.add_space(9.0);
+                let (title, note) = match current {
+                    Some(p) => (p.display_name(), p.note()),
+                    None => ("Your own mix", "You changed something below. Turn the knob to go back to a ready-made setting."),
+                };
+                ui.label(RichText::new(title).size(29.0).display().color(theme::TEXT_PRIMARY));
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width().min(600.0));
+                    ui.add(egui::Label::new(RichText::new(note).size(14.5).color(theme::TEXT_SECONDARY)).wrap());
                 });
-            } else {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    for (label, key) in KEYBOARD_SHORTCUTS {
-                        render_shortcut_row(ui, palette, label, key);
-                    }
-                });
-            }
-        },
-    );
-}
-
-fn render_shortcut_row(ui: &mut Ui, palette: &AlbumPalette, action_label: &str, keys: &str) {
-    Frame::new()
-        .fill(palette.bg_sidebar)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(11, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let font_id = FontId::monospace(11.0);
-            let galley = ui
-                .painter()
-                .layout_no_wrap(keys.to_owned(), font_id, theme::TEXT_PRIMARY);
-            let key_size = vec2((galley.size().x + 14.0).max(28.0), 20.0);
-            let label_max_w = (ui.available_width() - key_size.x - 10.0).max(80.0);
-            ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(label_max_w, key_size.y),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(action_label)
-                                    .size(12.5)
-                                    .color(theme::TEXT_SECONDARY),
-                            )
-                            .truncate(),
-                        );
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(key_size, Sense::hover());
-                    if ui.is_rect_visible(rect) {
-                        ui.painter().rect(
-                            rect,
-                            CornerRadius::same(5),
-                            palette.bg_canvas,
-                            Stroke::new(1.0_f32, palette.border_strong),
-                            StrokeKind::Inside,
-                        );
-                        let pos = pos2(
-                            rect.center().x - galley.size().x * 0.5,
-                            rect.center().y - galley.size().y * 0.5,
-                        );
-                        ui.painter()
-                            .galley_with_override_text_color(pos, galley, theme::TEXT_PRIMARY);
-                    }
-                });
+                ui.add_space(8.0);
+                let marks: Vec<_> = Power::ALL.iter().map(|&p| (Some(p), None, p.display_name())).collect();
+                if let Some(Some(p)) = kit::deck(ui, palette, &marks, current, 37.0) {
+                    picked = Some(p);
+                }
             });
         });
+    });
+    picked
 }
 
-// ============================================================================
-// Card 6: About Resona
-// ============================================================================
-
-fn render_about_card(
-    app: &YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    Frame::new()
-        .fill(palette.bg_surface)
-        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .inner_margin(Margin::symmetric(20, 18))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let about_w = ui.available_width();
-            let stacked_actions = about_w < 610.0;
-            let about_text_w = if stacked_actions {
-                (about_w - 56.0 - 12.0).max(160.0)
-            } else {
-                (about_w - 56.0 - 330.0 - 16.0).max(180.0)
-            };
-
-            let render_about_actions = |ui: &mut Ui, actions: &mut Vec<UiAction>| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-
-                if action_button_with_icon(ui, palette, Icon::ExternalLink, "GitHub", false)
-                    .on_hover_text(REPO_URL)
-                    .clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
-                }
-
-                match app.update_status.clone() {
-                    UpdateUiStatus::Checking => {
-                        ui.label(
-                            RichText::new("Checking…")
-                                .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                        ui.spinner();
-                    }
-                    UpdateUiStatus::Available(release) => {
-                        if action_button_with_icon(
-                            ui,
-                            palette,
-                            Icon::Download,
-                            &format!("Install v{}", release.version),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::InstallAvailableUpdate);
-                        }
-                    }
-                    UpdateUiStatus::Downloading { version, stage, .. } => {
-                        ui.label(
-                            RichText::new(format!("Updating v{version} ({stage})"))
-                                .size(12.0)
-                                .monospace()
-                                .color(palette.primary_hover),
-                        );
-                        ui.spinner();
-                    }
-                    UpdateUiStatus::Applying => {
-                        ui.label(
-                            RichText::new("Restarting…")
-                                .size(12.0)
-                                .color(palette.primary_hover),
-                        );
-                        ui.spinner();
-                    }
-                    UpdateUiStatus::UpToDate => {
-                        if action_button_with_icon(
-                            ui,
-                            palette,
-                            Icon::Refresh,
-                            "Check for updates",
-                            false,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::CheckForUpdates);
-                        }
-                        compact_badge(ui, palette, "Up to date", false);
-                    }
-                    UpdateUiStatus::Idle => {
-                        if action_button_with_icon(
-                            ui,
-                            palette,
-                            Icon::Refresh,
-                            "Check for updates",
-                            false,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::CheckForUpdates);
-                        }
-                    }
-                }
-            };
-
-            ui.horizontal(|ui| {
-                // Brand icon with subtle accent halo
-                let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                ui.painter().rect_filled(
-                    logo_rect.expand(2.0),
-                    CornerRadius::same(12),
-                    palette.primary_alpha(38),
-                );
-                if let Some(tex) = &app.brand_icon_texture {
-                    Image::from_texture(SizedTexture::new(tex.id(), logo_rect.size()))
-                        .corner_radius(CornerRadius::same(10))
-                        .paint_at(ui, logo_rect);
-                } else {
-                    ui.painter()
-                        .rect_filled(logo_rect, CornerRadius::same(10), palette.primary);
-                    let play_rect = Rect::from_center_size(
-                        logo_rect.center() + vec2(1.0, 0.0),
-                        Vec2::splat(18.0),
-                    );
-                    icons::paint_icon(ui.painter(), play_rect, Icon::Play, palette.on_primary);
-                }
-
-                ui.add_space(12.0);
-
-                ui.allocate_ui_with_layout(
-                    vec2(about_text_w, 0.0),
-                    Layout::top_down(Align::LEFT),
-                    |ui| {
-                        ui.set_width(about_text_w);
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Resona")
-                                    .size(16.5)
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            theme::badge(
-                                ui,
-                                palette,
-                                &format!("v{}", updater::CURRENT_VERSION),
-                                true,
-                            );
-                        });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "Native YouTube Music Studio · Pure-Rust audio & Obsidian Studio UI",
-                                )
-                                .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-
-                if !stacked_actions {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        render_about_actions(ui, actions);
-                    });
-                }
-            });
-
-            if stacked_actions {
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    render_about_actions(ui, actions);
-                });
-            }
-        });
-}
-
-// ============================================================================
-// Reusable Obsidian Studio Settings Primitives
-// ============================================================================
-
-fn settings_card(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    title: &str,
-    subtitle: &str,
-    add_contents: impl FnOnce(&mut Ui),
-) {
-    let avail_w = ui.available_width();
-    let h_id = ui.id().with(("settings_card_h", title));
-    let prev_h = ui.ctx().data_mut(|d| d.get_temp::<f32>(h_id)).unwrap_or(180.0);
-    let origin = ui.cursor().min;
-    let bg_rect = Rect::from_min_size(origin, vec2(avail_w, prev_h));
-    theme::paint_floating_panel(ui.painter(), bg_rect, theme::PANEL_RADIUS as f32, palette);
-
-    let resp = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(theme::PANEL_RADIUS))
-        .inner_margin(Margin::symmetric(20, 16))
-        .show(ui, |ui| {
-            ui.set_width((avail_w - 40.0).max(200.0));
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            ui.label(
-                RichText::new(title)
-                    .size(15.5)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            );
-            ui.add_space(2.0);
-            ui.label(RichText::new(subtitle).size(12.0).color(theme::TEXT_MUTED));
-            ui.add_space(12.0);
-
-            add_contents(ui);
-        });
-    let actual_h = resp.response.rect.height();
-    ui.ctx().data_mut(|d| d.insert_temp(h_id, actual_h));
-    if (actual_h - prev_h).abs() > 0.5 {
-        ui.ctx().request_repaint();
+/// Where the knob stands on its way to `target`. It also turns when it has just switched the
+/// animations off: that is the end of a movement somebody asked for, and nothing moves after it.
+fn turned(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
+    if anim::is_screenshot_mode(ctx) || !anim::is_window_visible(ctx) {
+        return target;
     }
+    ctx.animate_value_with_time(id, target, KNOB_SECS)
 }
 
-fn row_divider(ui: &mut Ui, _palette: &AlbumPalette) {
-    ui.add_space(9.0);
-    let avail_w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, 2.0), Sense::hover());
-    theme::paint_studio_divider(ui.painter(), rect.min.x, rect.max.x, rect.min.y);
-    ui.add_space(9.0);
+fn knob(ui: &mut Ui, palette: &AlbumPalette, current: Option<Power>, share: f32) -> Option<Power> {
+    let (rect, response) = ui.allocate_exact_size(vec2(164.0, 158.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Turn or click");
+    let center = rect.center() + vec2(0.0, 11.0);
+    let r = 47.0;
+    let mark = |i: usize| (i as f32 - 1.0) * KNOB_SWING;
+    let at = |angle: f32, dist: f32| center + Vec2::angled(angle - std::f32::consts::FRAC_PI_2) * dist;
+
+    // Turned to the pointer, it snaps to the nearest mark.
+    let mut picked = None;
+    if response.dragged() || response.clicked() {
+        if let Some(p) = response.interact_pointer_pos().map(|p| p - center).filter(|v| v.length() > 6.0) {
+            let angle = p.x.atan2(-p.y);
+            let i = (0..3).min_by(|&a, &b| (mark(a) - angle).abs().total_cmp(&(mark(b) - angle).abs())).unwrap_or(1);
+            picked = Some(Power::ALL[i]).filter(|&p| Some(p) != current);
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let target = current.map_or((share * 2.0 - 1.0) * KNOB_SWING, |p| mark(p as usize));
+        let ctx = ui.ctx();
+        let angle = turned(ctx, response.id.with("angle"), target);
+        let painter = ui.painter();
+        // The dial: dots that grow with the power, lit up to where the knob points.
+        for i in 0..KNOB_DOTS {
+            let color = if dot_is_lit(i, angle) { palette.pop } else { theme::with_alpha(theme::TEXT_PRIMARY, 60) };
+            painter.circle_filled(at(knob_dot(i), r + 16.0), 1.9 + i as f32 * 0.18, color);
+        }
+        let hover_t = anim::hover_t(ctx, response.id.with("h"), response.hovered() || response.dragged());
+        kit::soft_shadow(painter, Rect::from_center_size(center, Vec2::splat(r * 2.0)), CornerRadius::same(r as u8), 9, 18, 130);
+        painter.circle_filled(center + vec2(0.0, 5.0), r, kit::edge_of(palette.key));
+        painter.circle_filled(center, r, theme::blend_rgb(palette.key, palette.key_hover, 0.4 + hover_t * 0.6));
+        // Notches for the fingers turn with the knob.
+        for i in 0..20 {
+            let a = angle + std::f32::consts::TAU * i as f32 / 20.0;
+            painter.line_segment([at(a, r - 6.0), at(a, r - 1.0)], Stroke::new(2.0_f32, theme::with_alpha(kit::edge_of(palette.key), 190)));
+        }
+        painter.circle_filled(center, r - 11.0, theme::blend_rgb(palette.key, palette.key_hover, 0.8 + hover_t * 0.2));
+        painter.line_segment([at(angle, 13.0), at(angle, r - 13.0)], Stroke::new(6.0_f32, ink::CREAM));
+        let bolt = Rect::from_center_size(at(angle, -11.0), Vec2::splat(17.0));
+        icons::paint_icon(painter, bolt, Icon::Bolt, theme::with_alpha(theme::TEXT_PRIMARY, 120));
+    }
+    picked
 }
 
-fn setting_row(
-    ui: &mut Ui,
-    title: &str,
-    description: &str,
-    control_reserve_w: f32,
-    add_control: impl FnOnce(&mut Ui),
-) {
-    let total_w = ui.available_width();
-    let text_w = (total_w - control_reserve_w - 16.0).max(160.0);
+/// One key per moving scene, with the colour of its light.
+fn scene_picker(ui: &mut Ui, palette: &AlbumPalette, current: ProgressBarStyle, playing: ProgressGenre) -> Option<ProgressBarStyle> {
+    let mut picked = None;
+    indented(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
+            let auto = views::striped_key(ui, palette, "Fits the song", None, current == ProgressBarStyle::Auto);
+            if auto.on_hover_text(format!("Right now: {}", playing.display_name())).clicked() {
+                picked = Some(ProgressBarStyle::Auto);
+            }
+            for &genre in ProgressGenre::ALL {
+                let style = ProgressBarStyle::Fixed(genre);
+                let key = views::striped_key(ui, palette, genre.short_label(), Some(genre.playhead_glow()), current == style);
+                if key.on_hover_text(format!("Always {}", genre.display_name())).clicked() {
+                    picked = Some(style);
+                }
+            }
+        });
+    });
+    picked.filter(|&p| p != current)
+}
 
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            vec2(text_w, 0.0),
-            Layout::top_down(Align::LEFT),
-            |ui| {
-                ui.set_width(text_w);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .size(13.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .wrap(),
-                );
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(description)
-                            .size(12.0)
-                            .color(theme::TEXT_SECONDARY),
-                    )
-                    .wrap(),
-                );
-            },
-        );
+// ============================================================================
+// Sound
+// ============================================================================
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            add_control(ui);
+fn sound(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    two_sides(app, ui, palette, actions, [quality_and_habits, play_on]);
+}
+
+fn play_on(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    group(ui, palette, "Play on", |ui| {
+        ui.scope(|ui| views::output_picker::device_list(app, ui, palette, actions));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if kit::small_key(ui, palette, Some(Icon::Refresh), "Look for new devices", Tone::Plain).clicked() {
+                actions.push(UiAction::RefreshOutputDevices);
+            }
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("Only Resona moves. Everything else keeps its speakers.").size(13.5).color(theme::TEXT_SECONDARY)).truncate());
         });
     });
 }
 
-/// Tactile pill toggle switch matching Resona's Obsidian Studio aesthetic.
-fn studio_toggle(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    id_salt: &str,
-    checked: bool,
-) -> bool {
-    let size = vec2(42.0, 23.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-
-    if ui.is_rect_visible(rect) {
-        let t = anim::toggle_t(ui.ctx(), ui.id().with(id_salt), checked);
-        let hover_t = anim::hover_t(ui.ctx(), resp.id.with("tog_h"), resp.hovered());
-        let r = size.y * 0.5;
-
-        // Recessed dark obsidian hardware toggle well (Stitch)
-        theme::paint_studio_well(ui.painter(), rect, r, palette);
-        if hover_t > 0.01 {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(r.round() as u8),
-                Stroke::new(1.0_f32, theme::with_alpha(theme::ACTION_BRIGHT, (hover_t * 120.0).round() as u8)),
-                StrokeKind::Inside,
-            );
-        }
-
-        let knob_r = 8.2 * anim::press_scale(ui.ctx(), resp.id.with("tog_p"), resp.is_pointer_button_down_on());
-        let x_off = rect.min.x + 8.5 + 3.0;
-        let x_on = rect.max.x - 8.5 - 3.0;
-        let knob_center = pos2(x_off + (x_on - x_off) * t, rect.center().y);
-        // Drop shadow + brushed metallic 3D knob
-        ui.painter()
-            .circle_filled(knob_center + vec2(0.0, 1.5), knob_r, Color32::from_black_alpha(150));
-        let knob_rect = Rect::from_center_size(knob_center, Vec2::splat(knob_r * 2.0));
-        let k_top = theme::blend_rgb(theme::TEXT_SECONDARY, Color32::WHITE, 0.35 + t * 0.65);
-        let k_bot = theme::blend_rgb(palette.bg_hover, theme::TEXT_SECONDARY, 0.35 + t * 0.55);
-        theme::paint_rounded_gradient_rect(
-            ui.painter(),
-            knob_rect,
-            knob_r,
-            k_top,
-            k_top,
-            k_bot,
-            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 160)),
-        );
-    }
-
-    resp.clicked()
-}
-
-/// Obsidian segmented pill selector for `AudioQuality` (fixed height & strict left-to-right order).
-fn reactive_level_segmented_control(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current: ReactiveLevel,
-) -> Option<ReactiveLevel> {
-    let mut selected_next = None;
-    let seg_w = 66.0;
-    let seg_h = 26.0;
-    let pad = 3.0;
-    let gap = 3.0;
-    let count = ReactiveLevel::ALL.len() as f32;
-    let total_w = pad * 2.0 + seg_w * count + gap * (count - 1.0);
-    let total_h = pad * 2.0 + seg_h;
-
-    let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
-    if ui.is_rect_visible(rail_rect) {
-        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
-    }
-
-    for (idx, &lvl) in ReactiveLevel::ALL.iter().enumerate() {
-        let x = rail_rect.min.x + pad + idx as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(pos2(x, rail_rect.min.y + pad), vec2(seg_w, seg_h));
-        let resp = ui
-            .interact(seg_rect, ui.id().with(("reactive_lvl_seg", idx)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(lvl.description());
-
-        let active = current == lvl;
-        if ui.is_rect_visible(seg_rect) {
-            let hover_t = anim::hover_t(ui.ctx(), resp.id.with("rseg_h"), resp.hovered());
-            let active_t = anim::active_t(ui.ctx(), resp.id.with("rseg_a"), active);
-
-            if hover_t > 0.01 && active_t < 0.99 {
-                ui.painter().rect_filled(
-                    seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(
-                        palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
-                    ),
-                );
-            }
-            if active_t > 0.01 {
-                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
-                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    seg_rect,
-                    7.0,
-                    top,
-                    top,
-                    bot,
-                    Stroke::new(
-                        1.1_f32,
-                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
-                    ),
-                );
-            }
-            let fg = theme::lerp_rgba(
-                theme::TEXT_SECONDARY,
-                theme::TEXT_PRIMARY,
-                active_t.max(hover_t),
-            );
-            ui.painter().text(
-                seg_rect.center(),
-                Align2::CENTER_CENTER,
-                lvl.display_name(),
-                FontId::proportional(11.8),
-                fg,
-            );
-        }
-
-        if resp.clicked() && !active {
-            selected_next = Some(lvl);
-        }
-    }
-
-    selected_next
-}
-
-fn quality_segmented_control(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current: AudioQuality,
-) -> Option<AudioQuality> {
-    let mut selected_next = None;
-    let seg_w = 66.0;
-    let seg_h = 26.0;
-    let pad = 3.0;
-    let gap = 3.0;
-    let count = AudioQuality::ALL.len() as f32;
-    let total_w = pad * 2.0 + seg_w * count + gap * (count - 1.0);
-    let total_h = pad * 2.0 + seg_h;
-
-    let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
-    if ui.is_rect_visible(rail_rect) {
-        theme::paint_studio_well(ui.painter(), rail_rect, 9.0, palette);
-    }
-
-    for (idx, &q) in AudioQuality::ALL.iter().enumerate() {
-        let x = rail_rect.min.x + pad + idx as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(pos2(x, rail_rect.min.y + pad), vec2(seg_w, seg_h));
-        let resp = ui
-            .interact(seg_rect, ui.id().with(("audio_quality_seg", idx)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(q.description());
-
-        let active = current == q;
-        if ui.is_rect_visible(seg_rect) {
-            let hover_t = anim::hover_t(ui.ctx(), resp.id.with("qseg_h"), resp.hovered());
-            let active_t = anim::active_t(ui.ctx(), resp.id.with("qseg_a"), active);
-
-            if hover_t > 0.01 && active_t < 0.99 {
-                ui.painter().rect_filled(
-                    seg_rect,
-                    CornerRadius::same(7),
-                    theme::with_alpha(
-                        palette.bg_hover,
-                        (hover_t * (1.0 - active_t) * 255.0).round() as u8,
-                    ),
-                );
-            }
-            if active_t > 0.01 {
-                let top = theme::blend_rgb(palette.bg_surface, palette.bg_hover, active_t);
-                let bot = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, active_t);
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    seg_rect,
-                    7.0,
-                    top,
-                    top,
-                    bot,
-                    Stroke::new(
-                        1.1_f32,
-                        theme::with_alpha(theme::ACTION_BRIGHT, (active_t * 235.0).round() as u8),
-                    ),
-                );
-            }
-            let fg = theme::lerp_rgba(
-                theme::TEXT_SECONDARY,
-                theme::TEXT_PRIMARY,
-                active_t.max(hover_t),
-            );
-            ui.painter().text(
-                seg_rect.center(),
-                Align2::CENTER_CENTER,
-                q.display_name(),
-                FontId::proportional(12.2),
-                fg,
-            );
-        }
-
-        if resp.clicked() && !active {
-            selected_next = Some(q);
-        }
-    }
-
-    selected_next
-}
-
-/// Compact Obsidian Studio action button with leading crisp vector icon.
-fn action_button_with_icon(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    icon: Icon,
-    label: &str,
-    accent: bool,
-) -> Response {
-    let font_id = FontId::proportional(12.4);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font_id, Color32::WHITE);
-    let btn_w = (galley.size().x + 42.0).max(86.0);
-    let btn_h = 30.0;
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-
-    if ui.is_rect_visible(rect) {
-        let hover_t = anim::hover_t(ui.ctx(), resp.id.with("act_btn_h"), resp.hovered());
-        let (fill, border, fg) = if accent {
-            (
-                theme::blend_rgb(palette.primary, palette.primary_hover, hover_t),
-                palette.primary_hover,
-                palette.on_primary,
-            )
-        } else {
-            (
-                theme::blend_rgb(palette.bg_sidebar, palette.bg_hover, hover_t),
-                theme::blend_rgb(palette.border_subtle, palette.border_strong, hover_t),
-                theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t),
-            )
+fn quality_and_habits(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let s = app.settings.clone();
+    group(ui, palette, "Quality", |ui| {
+        let note = match s.audio_quality {
+            AudioQuality::Auto => "Good sound without wasting data, up to 256 kbps. Counts from the next song.",
+            AudioQuality::High => "The best there is, 256 kbps when you are signed in. Counts from the next song.",
+            AudioQuality::Normal => "About half the data, 128 kbps. Counts from the next song.",
         };
+        let choices: Vec<_> = AudioQuality::ALL.iter().map(|&q| (q, None, q.display_name())).collect();
+        control_row(ui, "Sound quality", note, vec2(196.0, 32.0), |ui| {
+            if let Some(next) = kit::deck(ui, palette, &choices, s.audio_quality, 32.0) {
+                actions.push(UiAction::SetAudioQuality(next));
+            }
+        });
+    });
 
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(8),
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-
-        let icon_rect = Rect::from_center_size(
-            pos2(rect.min.x + 16.0, rect.center().y),
-            Vec2::splat(13.0),
-        );
-        icons::paint_icon(ui.painter(), icon_rect, icon, fg);
-
-        let text_pos = pos2(rect.min.x + 29.0, rect.center().y - galley.size().y * 0.5);
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
-    }
-
-    resp
+    group(ui, palette, "While you listen", |ui| {
+        if toggle_row(ui, palette, "Keep the music going", "When the list ends, similar songs follow.", s.autoplay_radio) {
+            actions.push(UiAction::SetAutoplayRadio(!s.autoplay_radio));
+        }
+        if toggle_row(ui, palette, "Remember the volume", "Resona starts as loud as you left it.", s.remember_volume) {
+            actions.push(UiAction::SetRememberVolume(!s.remember_volume));
+        }
+    });
 }
 
-/// Fixed-height pill badge that never stretches vertically inside `right_to_left` rows.
-fn compact_badge(ui: &mut Ui, palette: &AlbumPalette, text: &str, accent: bool) {
-    let (fill, stroke_color, fg) = if accent {
-        (palette.primary_soft, palette.primary, palette.primary_hover)
-    } else {
-        (
-            palette.bg_hover,
-            palette.border_subtle,
-            theme::TEXT_SECONDARY,
-        )
-    };
-    let font_id = FontId::proportional(11.2);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font_id, fg);
-    let size = vec2((galley.size().x + 20.0).max(48.0), 22.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    if ui.is_rect_visible(rect) {
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(11),
-            fill,
-            Stroke::new(1.0_f32, stroke_color),
-            StrokeKind::Inside,
-        );
-        let text_pos = pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
-    }
+// ============================================================================
+// App
+// ============================================================================
+
+fn program(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    two_sides(app, ui, palette, actions, [window, your_music]);
+}
+
+fn window(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let s = app.settings.clone();
+    group(ui, palette, "Window", |ui| {
+        if toggle_row(ui, palette, "Keep playing when the window closes", "Resona stays in the tray. Off means closing the window quits it.", s.close_to_tray) {
+            actions.push(UiAction::SetCloseToTray(!s.close_to_tray));
+        }
+        if toggle_row(ui, palette, "Start with the computer", "Opens Resona when you log in.", s.launch_at_login) {
+            actions.push(UiAction::SetLaunchAtLogin(!s.launch_at_login));
+        }
+    });
+
+    group(ui, palette, "On this computer", |ui| {
+        let (title, note) = match app.desktop_integration {
+            DesktopIntegrationStatus::InstalledSystem => ("Installed", "Resona came with a system package. Remove it with your package manager."),
+            DesktopIntegrationStatus::InstalledUser if cfg!(target_os = "windows") => ("Installed", "You find Resona in the Start menu and on the desktop."),
+            DesktopIntegrationStatus::InstalledUser => ("Installed", "You find Resona among your applications."),
+            DesktopIntegrationStatus::Portable => ("Not installed yet", "Resona runs from a single file. Install it to find it among your applications."),
+        };
+        control_row(ui, title, note, vec2(116.0, 34.0), |ui| {
+            if app.installing_app {
+                ui.spinner();
+                return;
+            }
+            match app.desktop_integration {
+                DesktopIntegrationStatus::Portable => {
+                    if kit::key(ui, palette, Some(Icon::Download), "Install", Tone::Accent).clicked() {
+                        actions.push(UiAction::InstallDesktopApp);
+                    }
+                }
+                DesktopIntegrationStatus::InstalledUser => {
+                    if kit::small_key(ui, palette, Some(Icon::Trash), "Uninstall", Tone::Plain).clicked() {
+                        actions.push(UiAction::UninstallDesktopApp);
+                    }
+                }
+                DesktopIntegrationStatus::InstalledSystem => {}
+            }
+        });
+    });
+}
+
+fn your_music(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let s = app.settings.clone();
+    group(ui, palette, "Your music", |ui| {
+        let country = s.explore_country.clone();
+        control_row(ui, "Country for Explore", "Automatic follows your YouTube Music account.", vec2(230.0, 32.0), |ui| {
+            let mut name = theme::explore_country_label(country.as_deref());
+            if country.is_none() {
+                name = "Automatic".to_owned();
+            }
+            egui::ComboBox::from_id_salt("settings_explore_country_combo").width(214.0).height(320.0).selected_text(name).show_ui(ui, |ui| {
+                if ui.selectable_label(country.is_none(), "Automatic").clicked() {
+                    actions.push(UiAction::SetExploreCountry(None));
+                }
+                for &(code, name) in theme::EXPLORE_COUNTRIES {
+                    let on = country.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(code));
+                    if ui.selectable_label(on, name).clicked() {
+                        actions.push(UiAction::SetExploreCountry(Some(code.to_owned())));
+                    }
+                }
+            });
+        });
+        let names: Vec<String> = theme::LIKED_FETCH_LIMIT_PRESETS.iter().map(|&n| with_thousands(n)).collect();
+        let choices: Vec<_> = theme::LIKED_FETCH_LIMIT_PRESETS.iter().zip(&names).map(|(&n, name)| (n, None, name.as_str())).collect();
+        control_row(ui, "Liked songs to load at most", "Used by \u{201c}Load all\u{201d} on the Liked songs page.", vec2(250.0, 32.0), |ui| {
+            if let Some(next) = kit::deck(ui, palette, &choices, s.liked_fetch_limit, 32.0) {
+                actions.push(UiAction::SetLikedFetchLimit(next));
+            }
+        });
+    });
+}
+
+fn with_thousands(n: usize) -> String {
+    if n >= 1000 { format!("{},{:03}", n / 1000, n % 1000) } else { n.to_string() }
+}
+
+// ============================================================================
+// Account
+// ============================================================================
+
+fn account(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    two_sides(app, ui, palette, actions, [who_you_are, kept_here]);
+}
+
+fn who_you_are(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    group(ui, palette, "YouTube Music", |ui| {
+        let user = app.account.clone();
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
+        let avatar = Rect::from_center_size(pos2(rect.min.x + 38.0, rect.center().y), Vec2::splat(48.0));
+        let name = user.as_ref().map_or("You are not signed in", |a| a.name.as_str());
+        match user.as_ref().and_then(|a| a.avatar_url.as_deref()) {
+            Some(url) => app.art_cache.paint_thumbnail(ui, avatar, Some(url), CornerRadius::same(24), name),
+            None if user.is_some() => icons::paint_artist_placeholder(ui.painter(), avatar, name),
+            None => kit::paint_icon_sticker(ui.painter(), avatar.shrink(3.0), palette.key_hover, Icon::User, -0.06),
+        }
+        let note = match &user {
+            Some(a) => a.handle.as_deref().unwrap_or("Signed in"),
+            None => "Sign in for your liked songs, your playlists and better sound.",
+        };
+        let x = avatar.max.x + 16.0;
+        let room = rect.max.x - x - 130.0;
+        kit::paint_line(ui, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, name, kit::bold(16.0), theme::TEXT_PRIMARY, room);
+        kit::paint_line(ui, pos2(x, rect.center().y + 12.0), Align2::LEFT_CENTER, note, FontId::proportional(13.5), theme::TEXT_SECONDARY, room);
+        let mut end = right_side(ui, rect);
+        if user.is_some() {
+            if kit::small_key(&mut end, palette, Some(Icon::SignOut), "Sign out", Tone::Plain).clicked() {
+                actions.push(UiAction::SignOut);
+            }
+        } else if kit::key(&mut end, palette, Some(Icon::SignIn), "Sign in", Tone::Accent).clicked() {
+            actions.push(UiAction::OpenAuthModal);
+        }
+    });
+}
+
+fn kept_here(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    group(ui, palette, "Kept on this computer", |ui| {
+        let stats = app.art_cache.stats();
+        let note = format!("{} covers in graphics memory, {}. They load again when you need them.", stats.texture_count, stats.vram_display());
+        control_row(ui, "Covers", &note, vec2(96.0, 32.0), |ui| {
+            if kit::small_key(ui, palette, Some(Icon::Trash), "Clear", Tone::Plain).clicked() {
+                actions.push(UiAction::ClearArtworkCache);
+            }
+        });
+        control_row(ui, "Settings and sign-in", &formatted_config_dir(), vec2(130.0, 32.0), |ui| {
+            if kit::small_key(ui, palette, Some(Icon::Folder), "Open folder", Tone::Plain).clicked() {
+                actions.push(UiAction::OpenConfigFolder);
+            }
+        });
+    });
 }
 
 fn formatted_config_dir() -> String {
     let Ok(dir) = ytm_api::auth::config_dir() else {
-        return "Local user configuration directory".to_owned();
+        return "In the settings folder of your user account".to_owned();
     };
-    if let Some(base) = directories::BaseDirs::new() {
-        if let Ok(rel) = dir.strip_prefix(base.home_dir()) {
-            return format!("~/{}", rel.display());
+    directories::BaseDirs::new()
+        .and_then(|base| dir.strip_prefix(base.home_dir()).ok().map(|rel| format!("~/{}", rel.display())))
+        .unwrap_or_else(|| dir.display().to_string())
+}
+
+// ============================================================================
+// Shortcuts
+// ============================================================================
+
+fn shortcuts(ui: &mut Ui, palette: &AlbumPalette) {
+    group(ui, palette, "Without the mouse", |ui| {
+        let columns = if ui.available_width() > 700.0 { 2 } else { 1 };
+        let gap = 40.0;
+        let w = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+        let per = KEYBOARD_SHORTCUTS.len().div_ceil(columns);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for part in KEYBOARD_SHORTCUTS.chunks(per) {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (what, ways) in part {
+                        shortcut_row(ui, w, what, ways);
+                    }
+                });
+            }
+        });
+    });
+}
+
+fn shortcut_row(ui: &mut Ui, w: f32, what: &str, ways: &[&[&str]]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    let mut x = rect.max.x - 10.0;
+    for (i, way) in ways.iter().enumerate().rev() {
+        for key in way.iter().rev() {
+            // Drawn like the keys under your fingers, and those can be pressed.
+            let galley = ui.painter().layout_no_wrap((*key).to_owned(), kit::bold(12.5), theme::INK_DARK);
+            let size = vec2((galley.size().x + 15.0).max(28.0), 28.0);
+            let cap = Rect::from_min_size(pos2(x - size.x, rect.center().y - size.y * 0.5), size);
+            let top = kit::paint_key(ui.painter(), cap, 6.0, ink::CREAM, kit::KEY_DEPTH, 0.0);
+            ui.painter().galley(top.center() - galley.size() * 0.5, galley, theme::INK_DARK);
+            x = cap.min.x - 4.0;
+        }
+        if i > 0 {
+            let or = ui.painter().text(pos2(x - 5.0, rect.center().y), Align2::RIGHT_CENTER, "or", FontId::proportional(13.0), theme::TEXT_MUTED);
+            x = or.min.x - 9.0;
         }
     }
-    dir.display().to_string()
+    kit::paint_line(ui, pos2(rect.min.x + 14.0, rect.center().y), Align2::LEFT_CENTER, what, FontId::proportional(14.5), theme::TEXT_PRIMARY, x - rect.min.x - 22.0);
+}
+
+// ============================================================================
+// About
+// ============================================================================
+
+fn about(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width();
+    kit::poster_frame(ui, palette, Margin::same(24), None, |ui| {
+        ui.set_width(width - 48.0);
+        ui.horizontal(|ui| {
+            let (logo, _) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::hover());
+            if let Some(tex) = &app.brand_icon_texture {
+                Image::from_texture(SizedTexture::new(tex.id(), logo.size())).corner_radius(CornerRadius::same(24)).paint_at(ui, logo);
+            } else {
+                kit::paint_icon_sticker(ui.painter(), logo, theme::ACCENT, Icon::Play, 0.0);
+            }
+            ui.add_space(18.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(RichText::new("Resona").size(38.0).display().color(theme::TEXT_PRIMARY));
+                ui.label(RichText::new(format!("Version {}", updater::CURRENT_VERSION)).size(15.0).color(theme::TEXT_PRIMARY));
+                ui.label(RichText::new("A small, fast player for YouTube Music, written in Rust.").size(14.5).color(theme::TEXT_SECONDARY));
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    update_key(app, ui, palette, actions);
+                    if kit::key(ui, palette, Some(Icon::ExternalLink), "Open on GitHub", Tone::Plain).on_hover_text(REPO_URL).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
+                    }
+                });
+            });
+        });
+    });
+    ui.add_space(26.0);
+
+    two_sides(app, ui, palette, actions, [updates, inside]);
+}
+
+fn updates(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let auto = app.settings.auto_check_updates;
+    group(ui, palette, "Updates", |ui| {
+        if toggle_row(ui, palette, "Look for updates at the start", "Asks GitHub once when Resona opens. Nothing is installed without you.", auto) {
+            actions.push(UiAction::SetAutoCheckUpdates(!auto));
+        }
+    });
+}
+
+fn inside(_: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, _: &mut Vec<UiAction>) {
+    group(ui, palette, "Inside", |ui| {
+        control_row(ui, "Sound engine", &views::plain_facts(audio_engine::audio_backend_summary()), Vec2::ZERO, |_| {});
+        control_row(ui, "Letters", "Onest and Dela Gothic One, both free under the SIL Open Font License.", Vec2::ZERO, |_| {});
+    });
+}
+
+fn update_key(app: &YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let waiting = |ui: &mut Ui, text: String| {
+        ui.spinner();
+        ui.label(RichText::new(text).size(14.0).color(theme::TEXT_PRIMARY));
+    };
+    match &app.update_status {
+        UpdateUiStatus::Checking => waiting(ui, "Looking for updates".to_owned()),
+        UpdateUiStatus::Downloading { version, stage, .. } => waiting(ui, format!("Updating to {version}: {stage}")),
+        UpdateUiStatus::Applying => waiting(ui, "Restarting Resona".to_owned()),
+        UpdateUiStatus::Available(release) => {
+            if kit::key(ui, palette, Some(Icon::Download), &format!("Update to {}", release.version), Tone::Accent).clicked() {
+                actions.push(UiAction::InstallAvailableUpdate);
+            }
+        }
+        UpdateUiStatus::UpToDate | UpdateUiStatus::Idle => {
+            let done = matches!(app.update_status, UpdateUiStatus::UpToDate);
+            let (icon, label) = if done { (Icon::Check, "This is the newest version") } else { (Icon::Refresh, "Check for updates") };
+            if kit::key(ui, palette, Some(icon), label, Tone::Plain).clicked() {
+                actions.push(UiAction::CheckForUpdates);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Rows
+// ============================================================================
+
+fn group(ui: &mut Ui, palette: &AlbumPalette, title: &str, add: impl FnOnce(&mut Ui)) {
+    kit::section(ui, title);
+    ui.add_space(6.0);
+    let width = ui.available_width();
+    kit::sheet_frame(ui, palette, 12.0, Margin::same(8), |ui| {
+        ui.set_width(width - 16.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        add(ui);
+    });
+    ui.add_space(26.0);
+}
+
+fn indented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    Frame::new().inner_margin(Margin { left: 14, right: 14, top: 4, bottom: 14 }).show(ui, add);
+}
+
+fn right_side(ui: &mut Ui, rect: Rect) -> Ui {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)))
+}
+
+/// Name and explanation on the left. Returns the row, its answer, and where the control goes.
+fn row(ui: &mut Ui, title: &str, note: &str, control: Vec2, sense: Sense) -> (Rect, Response, Rect, impl FnOnce(&Ui, Rect) + use<>) {
+    let total = ui.available_width();
+    let pad = vec2(14.0, 11.0);
+    let beside = total - control.x - pad.x * 2.0 - 20.0;
+    let stacked = beside < 230.0;
+    let text_w = if stacked { total - pad.x * 2.0 } else { beside };
+    let title = kit::layout_rows(ui, title, kit::bold(15.0), theme::TEXT_PRIMARY, text_w, 1);
+    // Under 80 letters on a line.
+    let note = ui.painter().layout(note.to_owned(), FontId::proportional(13.5), theme::TEXT_SECONDARY, text_w.min(580.0));
+    let text_h = title.size().y + 3.0 + note.size().y;
+    let inner_h = if stacked { text_h + 10.0 + control.y } else { text_h.max(control.y) };
+    let (rect, response) = ui.allocate_exact_size(vec2(total, inner_h + pad.y * 2.0), sense);
+    let top = if stacked { rect.min.y + pad.y } else { rect.center().y - text_h * 0.5 };
+    let spot = if stacked {
+        Rect::from_min_size(pos2(rect.min.x + pad.x, rect.max.y - pad.y - control.y), control)
+    } else {
+        Rect::from_min_size(pos2(rect.max.x - pad.x - control.x, rect.center().y - control.y * 0.5), control)
+    };
+    let paint = move |ui: &Ui, rect: Rect| {
+        let x = rect.min.x + pad.x;
+        let note_y = top + title.size().y + 3.0;
+        ui.painter().galley(pos2(x, top), title, theme::TEXT_PRIMARY);
+        ui.painter().galley(pos2(x, note_y), note, theme::TEXT_SECONDARY);
+    };
+    (rect, response, spot, paint)
+}
+
+fn control_row(ui: &mut Ui, title: &str, note: &str, control: Vec2, add: impl FnOnce(&mut Ui)) {
+    let (rect, _, spot, paint) = row(ui, title, note, control, Sense::hover());
+    paint(ui, rect);
+    if control != Vec2::ZERO {
+        let right = spot.min.x > rect.center().x;
+        let layout = if right { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) };
+        add(&mut ui.new_child(egui::UiBuilder::new().max_rect(spot).layout(layout)));
+    }
+}
+
+/// The whole row is the switch, not only the switch.
+fn toggle_row(ui: &mut Ui, palette: &AlbumPalette, title: &str, note: &str, on: bool) -> bool {
+    let (rect, response, spot, paint) = row(ui, title, note, vec2(50.0, 28.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover_t = anim::hover_t(ui.ctx(), response.id.with("row"), ui.rect_contains_pointer(rect));
+    if hover_t > 0.01 {
+        let color: Color32 = theme::with_alpha(palette.bg_hover, (hover_t * 150.0) as u8);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), color);
+    }
+    paint(ui, rect);
+    let mut end = ui.new_child(egui::UiBuilder::new().max_rect(spot).layout(Layout::left_to_right(Align::Center)));
+    let switch = kit::switch(&mut end, palette, on, title);
+    response.clicked() || switch.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_numbers_get_a_comma() {
+        assert_eq!(with_thousands(500), "500");
+        assert_eq!(with_thousands(2000), "2,000");
+        assert_eq!(with_thousands(10_050), "10,050");
+    }
+
+    #[test]
+    fn the_dial_is_empty_for_saver_and_full_for_beautiful() {
+        let lit = |mark: f32| (0..KNOB_DOTS).filter(|&i| dot_is_lit(i, (mark - 1.0) * KNOB_SWING)).count();
+        assert_eq!(lit(Power::Saver as usize as f32), 1);
+        assert_eq!(lit(Power::Balanced as usize as f32), KNOB_DOTS / 2 + 1);
+        assert_eq!(lit(Power::Beautiful as usize as f32), KNOB_DOTS);
+    }
+
+    #[test]
+    fn the_knob_glides_between_all_marks_also_when_animations_are_off() {
+        let mark = |p: Power| (p as usize as f32 - 1.0) * KNOB_SWING;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |to: f32, animations: bool| {
+            time += 1.0 / 60.0;
+            let mut angle = 0.0;
+            let _ = ctx.run(egui::RawInput { time: Some(time), ..Default::default() }, |ctx| {
+                anim::sync_frame_state(ctx, animations, false, true);
+                angle = turned(ctx, egui::Id::new("knob"), to);
+            });
+            angle
+        };
+        let way = [Power::Beautiful, Power::Balanced, Power::Saver, Power::Balanced, Power::Beautiful];
+        let mut at = frame(mark(way[0]), true);
+        assert_eq!(at, mark(way[0]));
+        for p in &way[1..] {
+            let mut steps = 0;
+            while at != mark(*p) {
+                let next = frame(mark(*p), *p != Power::Saver);
+                assert!((next - at).abs() < KNOB_SWING * 0.2, "{p:?}: jumps from {at} to {next}");
+                (at, steps) = (next, steps + 1);
+                assert!(steps < 40);
+            }
+            assert!(steps >= 10, "{p:?} takes {steps} frames");
+        }
+    }
+
+    #[test]
+    fn every_settings_tab_has_a_key() {
+        use SettingsTab as T;
+        for tab in [T::Look, T::Sound, T::App, T::Account, T::Keys, T::About] {
+            assert_eq!(TABS.iter().filter(|(t, _, _)| *t == tab).count(), 1);
+        }
+    }
 }

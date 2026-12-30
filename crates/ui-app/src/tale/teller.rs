@@ -8,6 +8,8 @@ use egui::{Color32, ColorImage, Vec2};
 
 use super::canvas::{Canvas, bayer, ink};
 use super::script::{self, Chapter};
+use super::heavens::{Heavens, pen::Sheet};
+use super::neon::{Neon, film::Film, model::Library};
 use super::{DT, Frame, Theme, Tick, night::Night, voyage::Voyage};
 use crate::progress_bar::audio::BarAudio;
 use crate::progress_bar::scene::rng::hash;
@@ -40,9 +42,20 @@ pub struct Order {
     pub title: Option<[Vec2; 2]>,
 }
 
+/// A finished picture: big pixels, or a list of things for the graphics card to print.
+#[derive(Clone)]
+pub enum Page {
+    Pixels(Arc<ColorImage>),
+    Print(Arc<Sheet>),
+    /// A place in three dimensions, and what was built for it.
+    Film(Arc<Film>, Arc<Library>),
+}
+
 enum Plot {
     Voyage(Box<Voyage>),
     Night(Box<Night>),
+    Heavens(Box<Heavens>),
+    Neon(Box<Neon>),
 }
 
 struct Story {
@@ -53,12 +66,21 @@ struct Story {
 }
 
 impl Story {
-    fn begin(s: Start) -> Self {
+    /// `before` is what was told until now; the same song goes on with the same plates.
+    fn begin(s: Start, before: Option<&Self>) -> Self {
         let last = Beat { audio: BarAudio::default(), pos: s.pos };
         let tick = Tick { dt: DT, audio: &last.audio, chapters: &s.chapters, index: script::at(&s.chapters, s.pos), pos: s.pos };
         let plot = match s.theme {
             Theme::Voyage => Plot::Voyage(Box::new(Voyage::new(s.seed, s.frame, &tick))),
             Theme::Night => Plot::Night(Box::new(Night::new(s.seed, s.frame, &tick))),
+            Theme::Stars => {
+                let press = before.filter(|b| b.seed == s.seed).and_then(|b| if let Plot::Heavens(h) = &b.plot { Some(h.press()) } else { None });
+                Plot::Heavens(Box::new(Heavens::new(s.seed, s.frame, &tick, press)))
+            }
+            Theme::Neon => {
+                let library = before.and_then(|b| if let Plot::Neon(n) = &b.plot { Some(n.library()) } else { None });
+                Plot::Neon(Box::new(Neon::new(s.seed, s.frame, &tick, library)))
+            }
         };
         Self { plot, seed: s.seed, chapters: s.chapters, last }
     }
@@ -69,6 +91,8 @@ impl Story {
         match &mut self.plot {
             Plot::Voyage(v) => v.step(&tick),
             Plot::Night(n) => n.step(&tick),
+            Plot::Heavens(h) => h.step(&tick),
+            Plot::Neon(n) => n.step(&tick),
         }
     }
 
@@ -79,6 +103,8 @@ impl Story {
         match &mut self.plot {
             Plot::Voyage(v) => v.replan(&tick, self.seed),
             Plot::Night(n) => n.replan(&tick, self.seed),
+            Plot::Heavens(h) => h.replan(&tick, self.seed),
+            Plot::Neon(n) => n.replan(&tick, self.seed),
         }
     }
 
@@ -86,6 +112,7 @@ impl Story {
         match &mut self.plot {
             Plot::Voyage(v) => v.draw(c),
             Plot::Night(n) => n.draw(c),
+            Plot::Heavens(_) | Plot::Neon(_) => {}
         }
     }
 }
@@ -93,20 +120,33 @@ impl Story {
 /// Seconds one story takes to dissolve into the next one.
 const DISSOLVE: f32 = 0.9;
 
-fn tell(orders: &Receiver<Order>, pictures: &Sender<Arc<ColorImage>>) {
+fn tell(orders: &Receiver<Order>, pictures: &Sender<Page>) {
     let mut story: Option<Story> = None;
     let mut canvas = Canvas::default();
     let mut before: Option<(Canvas, f32)> = None;
+    // The last printed page, the one of another story that fades away, and a running number.
+    let mut page: Option<Arc<Sheet>> = None;
+    let mut used: Option<Arc<Sheet>> = None;
+    let mut old_page: Option<(Arc<Sheet>, f32)> = None;
+    let mut serial = 0;
+    // The same for films.
+    let mut film: Option<Arc<Film>> = None;
+    let mut old_film: Option<Arc<Film>> = None;
     while let Ok(order) = orders.recv() {
         if let Some(start) = order.start {
+            let print = matches!(start.theme, Theme::Stars | Theme::Neon);
+            old_page = page.take().filter(|_| print).map(|p| (p, 0.0));
             let mut old = std::mem::take(&mut canvas);
-            canvas.resize(start.frame.w, start.frame.h);
-            if (old.w, old.h) != (canvas.w, canvas.h) {
-                old.resize(canvas.w, canvas.h);
-                old.px.fill(ink(0, 0, 0));
+            before = None;
+            if !print {
+                canvas.resize(start.frame.w, start.frame.h);
+                if (old.w, old.h) != (canvas.w, canvas.h) {
+                    old.resize(canvas.w, canvas.h);
+                    old.px.fill(ink(0, 0, 0));
+                }
+                before = Some((old, 0.0));
             }
-            before = Some((old, 0.0));
-            story = Some(Story::begin(start));
+            story = Some(Story::begin(start, story.as_ref()));
         }
         let Some(story) = &mut story else { continue };
         if let Some(chapters) = order.chapters {
@@ -115,20 +155,57 @@ fn tell(orders: &Receiver<Order>, pictures: &Sender<Arc<ColorImage>>) {
         for beat in &order.beats {
             story.step(beat);
         }
+        if let Plot::Neon(n) = &mut story.plot {
+            page = None;
+            if let Some(film) = std::mem::replace(&mut old_film, film.take()).and_then(|f| Arc::try_unwrap(f).ok()) {
+                n.give_back(film);
+            }
+            let mut fresh = n.draw();
+            serial += 1;
+            fresh.serial = serial;
+            fresh.title = order.title.map_or([0.0; 4], |[m, half]| [m.x, 1.0 - m.y, half.x, half.y]);
+            let fresh = Arc::new(fresh);
+            film = Some(Arc::clone(&fresh));
+            if pictures.send(Page::Film(fresh, n.library())).is_err() {
+                return;
+            }
+            continue;
+        }
+        let passed = order.beats.len().max(1) as f32 * DT / DISSOLVE;
+        if let Plot::Heavens(h) = &mut story.plot {
+            if let Some((_, k)) = &mut old_page {
+                *k += passed;
+            }
+            old_page = old_page.filter(|p| p.1 < 1.0);
+            // The page before the last one is not on the screen any more: write on it again.
+            if let Some(sheet) = std::mem::replace(&mut used, page.take()).and_then(|p| Arc::try_unwrap(p).ok()) {
+                h.give_back(sheet);
+            }
+            let mut sheet = h.draw(old_page.as_ref().map(|(p, k)| (&**p, *k)));
+            serial += 1;
+            sheet.serial = serial;
+            sheet.title = order.title.map_or([0.0; 4], |[m, half]| [m.x, m.y, half.x, half.y]);
+            let sheet = Arc::new(sheet);
+            page = Some(Arc::clone(&sheet));
+            if pictures.send(Page::Print(sheet)).is_err() {
+                return;
+            }
+            continue;
+        }
         story.draw(&mut canvas);
         if let Some([mid, half]) = order.title {
             shade(&mut canvas, mid, half, 0.66);
         }
         let mut fade = None;
         if let Some((old, k)) = &mut before {
-            *k += order.beats.len().max(1) as f32 * DT / DISSOLVE;
+            *k += passed;
             fade = (*k < 1.0).then_some((&*old, *k));
         }
         let image = picture(&canvas, fade);
         if fade.is_none() {
             before = None;
         }
-        if pictures.send(Arc::new(image)).is_err() {
+        if pictures.send(Page::Pixels(Arc::new(image))).is_err() {
             return;
         }
     }
@@ -169,7 +246,7 @@ pub fn shade(c: &mut Canvas, mid: Vec2, half: Vec2, force: f32) {
 /// The other end of the thread. Dropping it ends the story and frees everything.
 pub struct Teller {
     orders: Sender<Order>,
-    pictures: Receiver<Arc<ColorImage>>,
+    pictures: Receiver<Page>,
     busy: bool,
 }
 
@@ -191,7 +268,7 @@ impl Teller {
     }
 
     /// The picture that was ordered last, once it is ready.
-    pub fn collect(&mut self, wait: bool) -> Option<Arc<ColorImage>> {
+    pub fn collect(&mut self, wait: bool) -> Option<Page> {
         if !self.busy {
             return None;
         }
@@ -230,20 +307,36 @@ mod tests {
         let mut rng = Rng::new(seed, 0x70_41);
         for n in 0..songs {
             let view = egui::vec2(rng.range(120.0, 3800.0), rng.range(120.0, 2200.0));
-            let (_, frame) = Frame::fit(view, 1.0);
+            let pixels = !matches!(theme, Theme::Stars | Theme::Neon);
+            let frame = if pixels { Frame::fit(view, 1.0).1 } else { Frame::print(view) };
             let secs = rng.range(8.0, 420.0);
             let mut chapters: Arc<[Chapter]> = script::guess(secs, rng.unit()).into();
             let mut pos = if n % 3 == 0 { 0.0 } else { rng.range(0.0, secs) };
             let seed = rng.unit();
             let start = |chapters: &Arc<[Chapter]>, pos: f32| Start { theme, seed, frame, chapters: Arc::clone(chapters), pos };
-            let mut story = Story::begin(start(&chapters, pos));
+            let mut story = Story::begin(start(&chapters, pos), None);
             let mut c = Canvas::default();
-            c.resize(frame.w, frame.h);
+            if pixels {
+                c.resize(frame.w, frame.h);
+            }
+            let mut old: Option<Sheet> = None;
             let wild = rng.unit();
             for i in 0..steps {
                 let audio = noise(&mut rng, wild);
                 story.step(&Beat { audio, pos });
                 if i % every == 0 {
+                    if let Plot::Heavens(h) = &mut story.plot {
+                        // Now and then over a picture of another story.
+                        let k = rng.unit();
+                        let sheet = h.draw(old.as_ref().filter(|_| k < 0.3).map(|o| (o, k)));
+                        super::super::heavens::acts::tests::check(&sheet, "torture");
+                        old = Some(sheet).filter(|s| s.marks.len() < 20_000);
+                    }
+                    if let Plot::Neon(n) = &mut story.plot {
+                        let film = n.draw();
+                        film.check("torture");
+                        n.give_back(film);
+                    }
                     story.draw(&mut c);
                 }
                 pos += DT;
@@ -252,7 +345,7 @@ mod tests {
                     pos = rng.range(0.0, secs + 4.0);
                     let new = script::at(&chapters, pos);
                     if new < old || new > old + 1 {
-                        story = Story::begin(start(&chapters, pos));
+                        story = Story::begin(start(&chapters, pos), Some(&story));
                     }
                 }
                 if rng.chance(0.0005) {
@@ -260,7 +353,9 @@ mod tests {
                     story.replan(Arc::clone(&chapters));
                 }
             }
-            assert!(c.px.iter().all(|p| p[3] != 0 || p[..3] == [0; 3]) && c.px.len() == (frame.w * frame.h) as usize);
+            if pixels {
+                assert!(c.px.iter().all(|p| p[3] != 0 || p[..3] == [0; 3]) && c.px.len() == (frame.w * frame.h) as usize);
+            }
         }
     }
 
@@ -272,6 +367,16 @@ mod tests {
     #[test]
     fn the_night_survives_any_song_window_and_jump() {
         torture(Theme::Night, 0.17, 14, 45, 22);
+    }
+
+    #[test]
+    fn the_stars_survive_any_song_window_and_jump() {
+        torture(Theme::Stars, 0.29, 14, 45, 22);
+    }
+
+    #[test]
+    fn the_neon_quarter_survives_any_song_window_and_jump() {
+        torture(Theme::Neon, 0.63, 14, 45, 15);
     }
 
     /// The thorough versions, for optimised builds:
@@ -290,5 +395,17 @@ mod tests {
     #[ignore = "takes a minute even in an optimised build"]
     fn torture_the_night() {
         torture(Theme::Night, seed(), 10, 6000, 40);
+    }
+
+    #[test]
+    #[ignore = "takes a minute even in an optimised build"]
+    fn torture_the_stars() {
+        torture(Theme::Stars, seed(), 20, 9000, 40);
+    }
+
+    #[test]
+    #[ignore = "takes a minute even in an optimised build"]
+    fn torture_the_neon_quarter() {
+        torture(Theme::Neon, seed(), 16, 9000, 30);
     }
 }

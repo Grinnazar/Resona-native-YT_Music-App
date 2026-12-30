@@ -454,7 +454,7 @@ pub async fn build_explore_feed(
                 surfaced_ids.push(t.video_id.clone());
             }
             sections.push(ExploreSection {
-                title: format!("{} · Fresh Tracks", cat.title),
+                title: format!("{}: fresh tracks", cat.title),
                 subtitle: Some("Shuffled directly from curated playlists".to_owned()),
                 kind: ExploreSectionKind::TrackGrid,
                 items: picks.into_iter().map(HomeItem::Track).collect(),
@@ -682,7 +682,7 @@ pub async fn build_explore_feed(
             let title = if sec.title.eq_ignore_ascii_case(&cat_title) {
                 cat_title.clone()
             } else {
-                format!("{cat_title} · {}", sec.title)
+                format!("{cat_title}: {}", sec.title)
             };
             sections.push(ExploreSection {
                 title,

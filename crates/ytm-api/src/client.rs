@@ -284,6 +284,8 @@ pub struct InnerClient {
     pub verified_web_clients: RwLock<HashSet<String>>,
     pub preferred_auth_client: RwLock<Option<String>>,
     pub preferred_guest_client: RwLock<Option<String>>,
+    /// When LRCLIB may be asked again. Locked during a request, so there is only one at a time.
+    pub lrclib_free_at: AsyncMutex<Option<tokio::time::Instant>>,
 }
 
 impl InnerClient {
@@ -314,6 +316,7 @@ impl InnerClient {
             verified_web_clients: RwLock::new(HashSet::new()),
             preferred_auth_client: RwLock::new(None),
             preferred_guest_client: RwLock::new(None),
+            lrclib_free_at: AsyncMutex::new(None),
         }))
     }
 

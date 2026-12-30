@@ -1,170 +1,164 @@
 ---
-name: "Resona — Obsidian Studio"
-description: "Tactile dark minimalism and soft skeuomorphism for the Resona native music studio, featuring a seamless full-viewport reactive obsidian canvas, floating 3D chrome panels, dynamic album-art tinting, machined keycaps, and recessed hardware grooves."
+name: "Resona — Record Shop"
+description: "A gig poster on the wall of a record shop. The walls take the colour of the record that plays, covers are sleeves with a record inside, and everything with a thick edge can be pressed."
 ---
 
-# Resona — Design System ("Obsidian Studio")
+# Resona — Design System ("Record Shop")
 
-## 1. Visual Style & Aesthetic
+This file says what the app looks like and why. The code for it is in `crates/ui-app/src/kit.rs` (materials, keys, records, stickers), `media.rs` (what a song, an album, a playlist and an artist look like), `theme.rs` (colours, power presets) and `views/mod.rs` (posters, cards, rows, shelves).
 
-- **Theme**: Obsidian Studio — Tactile Dark Minimalism / Soft Skeuomorphism with Adaptive Album-Art Color Tinting and Dark Glassmorphism overlays (inspired by Apple Pro Apps, Linear, and studio audio hardware).
-- **Depth Philosophy**: Layered Z-planes floating over one continuous full-viewport ambient background — never flat, no hard panel separator seams.
-- **Full-Viewport Recessed Canvas (lowest)**: Deep obsidian `#0D0E12` (AMOLED Pitch Black: `#000000`) painted across the entire window with a continuous top-down album-color radial ambient wash (modulated by real-time audio bass/RMS energy when music-reactive animations are enabled).
-- **Floating 3D Chrome Panels (mid)**: Left sidebar (`224px`), bottom player dock (`86px`), Up Next Queue drawer (`250–340px`), and Karaoke side panel (`260–356px`) float cleanly over the seamless canvas (`r=16px`, vertical `#1A1D25` → `#13151B` gradient, feathered shadow, 2px dark underside slab lip `#07080A`, 1px `#363D4E` border, fading 1px top specular catchlight).
-- **Floating 3D Cards & Machined Keycaps (high)**: Vertical `#232734` → `#1A1D25` studio gradient, multi-pass feathered drop shadow, 2px dark underside lip, crisp `#363D4E` border, and 1px fading white top specular catchlight. Cards lift `-4.5px` on hover and depress `+1.4px` on press; disabled keycaps flatten to subtle translucent surface without drop shadow.
-- **Recessed Control Wells**: Dark inner-shaded hardware grooves (`#07080A` / `#0D0E12` blend with inner top shadow and faint bottom catchlight) for segmented switches, search inputs, toggle tracks, scrub bars, and volume faders.
-- **Rotary Play/Pause Dial**: Circular brushed light-metallic dial (`#F4F5F7` → `#A2AAB9`) recessed inside a dark hardware well with subtle dynamic accent halo and dark obsidian icon (`#0E0F12`).
-- **Anti-Aliased Fader Caps**: Hardware-feathered brushed-silver pill thumbs (`#DCE1EC` → `#F4F5F7`) with subtle top specular highlight and soft hover-only accent halo (no hard dark strokes).
+## 1. The idea
 
-## 2. Color Palette (Default: Obsidian Crimson + Dynamic Album Art)
+You walk into a small record shop. Posters hang on painted walls, sleeves stand on shelves, and there is a counter with a player on it.
 
-- **Canvas**: `#0D0E12` (Pitch Black AMOLED preset: `#000000`)
-- **Sidebar / Player Dock / Right Drawers**: `#13151B` (top highlight blended toward `#1A1D25`)
-- **Card / Surface**: `#1A1D25`
-- **Elevated / Hover Surface**: `#232734`
-- **Border Subtle / Strong**: `#262B37` / `#363D4E`
-- **Etched Underside Lip / Recessed Groove**: `#07080A`
-- **Action Bright (Rotary Dial, Play All Pill)**: `#F4F5F7`
-- **Primary Accent**: `#FF3B5C` (Hover: `#FF5C78`, Soft Tint: `#3B1620`) — dynamically adapts to active album art across 10 presets configured in Settings (Auto Album, Pitch Black AMOLED, Graphite Mono, Obsidian Crimson, Midnight Cobalt, Emerald Night, Warm Amber, Violet Synth, Rose Quartz, Teal Wave).
-- **Text**: Primary `#F4F5F7`, Secondary `#A2AAB9`, Muted `#6B7487`, Dark Ink on Bright Accent `#0E0F12`.
-- **Semantic**: Warning `#FBBF24`, Danger `#F87171`.
+Four rules follow from that. When something new does not fit them, change the new thing, not the rules.
 
-```yaml
-colors:
-  canvas: "#0D0E12"
-  on-canvas: "#F4F5F7"
-  canvas-amoled: "#000000"
-  chrome: "#13151B"
-  on-chrome: "#F4F5F7"
-  surface: "#1A1D25"
-  on-surface: "#F4F5F7"
-  surface-elevated: "#232734"
-  on-surface-elevated: "#F4F5F7"
-  border-subtle: "#262B37"
-  border-strong: "#363D4E"
-  etched-dark: "#07080A"
-  primary: "#FF3B5C"
-  on-primary: "#FFFFFF"
-  primary-hover: "#FF5C78"
-  on-primary-hover: "#FFFFFF"
-  primary-soft: "#3B1620"
-  on-primary-soft: "#F4F5F7"
-  action-bright: "#F4F5F7"
-  on-action-bright: "#0E0F12"
-  text-primary: "#F4F5F7"
-  text-secondary: "#A2AAB9"
-  text-muted: "#6B7487"
-  ink-dark: "#0E0F12"
-  warning: "#FBBF24"
-  on-warning: "#0E0F12"
-  danger: "#F87171"
-  on-danger: "#0E0F12"
-```
+1. **A thick edge means you can press it.** Keys have a darker edge underneath and sink when pressed. A key that is switched on stays down. Information has no edge and lies flat.
+2. **Yellow means play.** Play keys, the song that plays, the line that is being sung. Nothing else is yellow, except word stickers. On grey rooms (Blackout, Graphite) yellow turns to cream.
+3. **The colour of the record means "this one".** Progress, volume, the open tab, a switch that is on.
+4. **Every place has one sticker colour**, and it never changes with the room. That is how people find their way without reading.
 
-## 3. Typography
+Boldness is spent in one place: the poster at the top of a page. Rows, settings and menus stay quiet.
 
-- **UI Sans-Serif**: System proportional sans (`Inter` / Segoe UI / SF Pro equivalent with automatic system Unicode fallbacks).
-- **Monospace**: `JetBrains Mono` / system monospace for playback timestamps (`1:02 / 4:03`), volume percentages (`82%`), keyboard shortcut hints (`Ctrl+F`, `L`, `Ctrl+,`), queue counts, and version badges.
-- **Scale**:
-  - Hero Title: `28–30px` Bold (`#F4F5F7`)
-  - Page Title: `25px` Bold (`#F4F5F7`)
-  - Section Header: `18–20px` Bold + muted item count (`12px`)
-  - Card / Track Title: `13.5px` SemiBold
-  - Body / Subtitle / Artist: `12–13px` Regular (`#A2AAB9`)
-  - Section Caption / Badge: `10.5–11px` Bold uppercase (`#6B7487`)
+## 2. Materials
+
+| Material | Where | How it is made |
+| --- | --- | --- |
+| Painted wall | Behind every page | One colour, paper grain, halftone dots that fade out from the top right corner |
+| Poster | Top of a page | Cut like a sleeve (`4px`), print in the colour of the cover, halftone from the bottom right |
+| Sleeve | Every cover | Corner radius `4px`, one shadow, light on its edges |
+| Record | Behind songs, on empty pages, in the colour picker | Grooves, two bands of light, a label in the colour of the cover |
+| Printed box | Liked songs and Playlists in the sidebar | Sticker colour, halftone, a picture of what is inside, thick edge |
+| Counter | Player at the bottom | Lighter than the wall, a light front edge |
+| Sheet | Groups in Settings | A little lighter than the wall, grain, flat |
+| Raised paper | Menus, drawers, dialogs | One soft shadow, grain, no outline |
+| Tray | Text fields, sliders | Darker than its surroundings |
+
+There are no glows, no glass, no metal and no outlines around boxes. The only outline is the focus ring for the keyboard.
+
+Grain and halftone are drawn once and kept, so they cost nothing per frame.
+
+### What a thing is, you see before you read
+
+Every kind of music comes on its own carrier. The shape says what a click will open, the words below only say its name.
+
+| Kind | Carrier | When the pointer comes |
+| --- | --- | --- |
+| Song | Sleeve with a black record behind it | The record comes out |
+| Album, single or EP as a list | CD case with a dark spine and a rainbow disc | The disc comes out |
+| Playlist | Cover with a cassette leaning on it, in the colours of the cover | The reels turn |
+| Artist | Cream backstage pass with photo and name, on a coral strap and a pin | The pass swings like a pendulum |
+| Liked songs | Pink sleeve with a heart, and a pink cassette | The reels turn |
+
+The poster at the top of a page shows the same carrier as the card that led there. A new kind of thing needs a new carrier with its own outline: if two kinds look the same in black and white, one of them is wrong.
+
+## 3. Colour
+
+The room is computed from the cover (`AlbumPalette`). Every hue gets the **same brightness** for the same role, so a yellow room is as calm as a blue one and the text has the same contrast in all of them. The tests in `theme.rs` check this for the whole colour circle: main text at least 7:1, secondary text 5.5:1, muted text 4.5:1.
 
 ```yaml
-typography:
-  hero-title:
-    fontFamily: "Inter"
-    fontSize: 30px
-    fontWeight: 700
-    lineHeight: 36px
-    letterSpacing: -0.5px
-  page-title:
-    fontFamily: "Inter"
-    fontSize: 25px
-    fontWeight: 700
-    lineHeight: 32px
-    letterSpacing: -0.4px
-  section-header:
-    fontFamily: "Inter"
-    fontSize: 19px
-    fontWeight: 700
-    lineHeight: 24px
-    letterSpacing: -0.2px
-  card-title:
-    fontFamily: "Inter"
-    fontSize: 14px
-    fontWeight: 600
-    lineHeight: 20px
-  body-md:
-    fontFamily: "Inter"
-    fontSize: 13px
-    fontWeight: 400
-    lineHeight: 18px
-  body-sm:
-    fontFamily: "Inter"
-    fontSize: 12px
-    fontWeight: 400
-    lineHeight: 16px
-  label-sm:
-    fontFamily: "Inter"
-    fontSize: 11px
-    fontWeight: 700
-    lineHeight: 14px
-    letterSpacing: 0.8px
-  mono-xs:
-    fontFamily: "JetBrains Mono"
-    fontSize: 11px
-    fontWeight: 500
-    lineHeight: 14px
+print:
+  cream: "#FFF8EC"        # all text; secondary is 76 % of it, muted 59 %
+  ink: "#1C1410"          # print on stickers and light keys
+stickers:                 # fixed, one per place
+  home: "#FF9A4D"         # tangerine
+  explore: "#C3A9FF"      # lilac
+  search: "#6CCBFF"       # sky
+  liked: "#FF7CA3"        # pink, also every thumbs up that is on
+  playlists: "#6FDDA4"    # mint
+  artist: "#FF6B57"       # coral, the strap of the backstage pass
+  lyrics: "#F4E26B"       # lemon
+  queue: "#FFF1DC"        # cream
+  settings: "#C9D3DC"     # slate
+semantic:
+  warning: "#FFC24A"
+  danger: "#FF8A80"
 ```
 
-## 4. Layout & Screens (Default Desktop: 1280×760)
+Rooms to choose from: **Match the cover**, Blackout (real black for OLED), Graphite, Cherry, Blueberry, Mint, Honey, Grape, Bubblegum, Lagoon.
 
-- **Floating Left Sidebar (`224px`, collapsible with 220ms slide/fade)**:
-  - Top: Clickable Resona Obsidian Studio logo (`28×28`, `r=7`, navigates to Discover → Home) + `Resona / STUDIO` + Hide Menu machined keycap (`Tab`).
-  - Nav Groups: `LIBRARY` (Discover, Liked Songs, Playlists, Search `Ctrl+F`), `NOW PLAYING` (Karaoke Lyrics `L`, Up Next Queue `Q`), `SYSTEM` (Settings `Ctrl+,`).
-  - Bottom Pinned: 3D Account card, optional Install App button, and version/update strip (`Resona v1.0.0`). Theme Style lives exclusively in Settings.
-- **Floating Bottom Player Dock (`86px` + scrub bar)**:
-  - Top-edge recessed glowing scrub bar with smooth anti-aliased metallic fader cap and hover timestamp tooltip.
-  - 3-Column Row: Left (`50×50` clickable album art, title + animated EQ bars, clickable artist links, machined Like/Dislike keycaps), Center (Shuffle, Prev, `40px` rotary Play/Pause dial in recessed well, Next, Repeat + monospace `pos / dur`), Right (Karaoke, Queue, Audio Output device picker, Mute, recessed glowing Volume fader).
-- **Floating Right Drawers (220ms slide/fade from right edge)**:
-  - Up Next Queue (`250–340px`) and Karaoke Side Panel (`260–356px`), floating on the same seamless canvas with machined header keycaps.
-- **Main Content Views (`28px` horizontal / `20px` vertical margin)**:
-  - **Discover (Home & Explore)**: Machined Back/Forward keycaps, Home/Explore recessed segmented switch, Refresh/Shuffle control, horizontal floating `168×228` media card shelves; Explore adds Mood/Genre chips, Spotlight hero card, and 2-column Quick-Pick tiles.
-  - **Liked Songs**: Brushed-silver metallic Heart hero card + `Play All`, `Shuffle Play`, `Fetch All` (configurable 2K default limit), machined Refresh keycap, and `54px` track table.
-  - **Playlists & Artist**: Dynamic album-gradient Hero cards, floating `168×232` cards, and track tables.
-  - **Search**: Recessed 3D search input well, category filter rail, and result cards/rows.
-  - **Karaoke Lyrics (Full Stage)**: Split layout with Now Playing focus card + synchronized lyrics sweep stage and `-0.25s / 0.0s / +0.25s` sync controls.
-  - **Full-Screen Artwork Overlay**: Ambient dual-glow vignette, 3D metallic-bezel framed high-res square cover, reactive spectrum/dots, metadata, and Floating Obsidian Glass Control Deck (`r=18`) with scrub bar, machined transport row, and volume row.
-  - **Metal Stage** (rock & metal tracks only): painted lava landscape behind the same overlay layout. Ink-outlined cut-out characters, embers `#FF8C1A`→`#FFDB66` on bruised purple `#3A3245`; the scene stays dim in quiet parts so the metadata and control deck keep their contrast.
-  - **Settings**: 3D studio cards for Appearance (10 theme presets, UI scale, animations, music-reactive intensity), Window & System, Playback & Audio, Account & Storage, collapsible **Advanced Settings** (hidden by default; Liked Songs fetch limit & update checks), Shortcuts, and About.
+## 4. Type
+
+- **Dela Gothic One** for names of pages, songs on a poster and the line being sung. Never for running text, never smaller than `18px`.
+- **Onest** for everything else, in two real weights (regular and bold).
+
+Both are shipped in `assets/fonts` under the SIL Open Font License. Letters they do not have (Japanese, Korean and so on) come from the system.
 
 ```yaml
-spacing:
-  gutter-xs: 4px
-  gutter-sm: 8px
-  gutter-md: 16px
-  gutter-lg: 24px
-  gutter-xl: 32px
-  margin-x: 28px
-  margin-y: 20px
-  sidebar-w: 224px
-  player-h: 86px
-  row-h: 54px
-rounded:
-  artwork-sm: 6px
-  artwork: 8px
-  badge: 11px
-  card: 12px
-  hero: 16px
-  deck: 18px
-  pill: 9999px
-motion:
-  card-lift: "180ms cubic-bezier(0.2, 0, 0, 1)"
-  card-press: "90ms ease-out"
-  drawer-slide: "220ms cubic-bezier(0.2, 0, 0, 1)"
-  scrub-expand: "120ms ease-out"
+type:
+  poster-name: { font: Dela Gothic One, size: 46px, middle: 36px, small: 22-29px }
+  page-name:   { font: Dela Gothic One, size: 28px }
+  lyric-now:   { font: Dela Gothic One, size: 31px, drawer: 21px }
+  section:     { font: Onest Bold, size: 19px }
+  card-title:  { font: Onest Bold, size: 14.5px }
+  body:        { font: Onest, size: 14-15px }
+  detail:      { font: Onest, size: 13-13.5px }
 ```
+
+Lines stay under 80 letters. A name that needs two rows breaks before its bracket (`kit::layout_title`), so no single word is left over.
+
+## 5. Words
+
+- Sentence case everywhere. No all caps, no labels above headings.
+- Say what happens: "Keep playing when the window closes", not "Close to tray".
+- Facts are joined with commas (`views::plain_facts`), not with dots or dashes.
+- An empty page says what to do next. An error says what broke and shows the key that fixes it.
+- One name for one thing: the drawer, the key and the shortcut are all called "Up next".
+
+## 6. Pages
+
+- **Sidebar** (`236px`, Tab hides it): four groups, and each has its own shape, so they never read as one list. Search is a field. Home and Explore are rows with a sticker. **Your music** is two printed boxes: Liked songs and Playlists. **This song** is two flat keys: Lyrics and Up next, with a count. Below them: account, Settings, the paint roller for the room colour, updates. Playlists are never listed here, they have their own page.
+- **Player**: song on the left, keys in the middle, lyrics, queue, output and volume on the right. The plain slider is the default; the animated bar gets its own row on top when it is switched on. The rest of the page ends above that row: flames, waves and stars never cover a list, a drawer or a message.
+- **Home**: the first shelf is a poster with the other songs beside it, the rest are shelves with two keys to walk along them.
+- **Explore**: moods as keys with a stripe of their own colour, one featured cover on a poster, then what the shuffle found.
+- **Liked songs, playlist, artist**: a poster with the keys that matter, then the songs. Only rows on the screen are laid out, so a list of thousands costs the same as a short one.
+- **Search**: field, filter, best match on a poster, results.
+- **Lyrics**: the record beside words you can read from the other side of the room.
+- **Full screen**: the sleeve with its record on the plain wall, up to half the height of the window. The Metal Stage and the stories (neon, pixel, goth, stars) bring their own room; there the cover stays at `340px` and the record stays inside.
+- **Full screen without controls** (`H` or "Hide controls"): the scene gets the whole window. Cover, title and keys go away, one slim bar comes up from the bottom when the pointer moves, for a moment when a new song starts, and stays while the music is paused. It leaves after `2.6s`, and the pointer with it. On the plain wall the cover grows instead. The choice is remembered.
+- **Settings**: six tabs, two sides on a wide window. **Look** starts with one big knob for everything that costs power.
+
+### The power knob
+
+| Mark | What it does |
+| --- | --- |
+| Saver (default) | Nothing moves, the plain slider, no scenes |
+| Balanced | Records turn, full-screen covers get their shows, the rest is quiet |
+| Beautiful | Everything on: animated bar, music-reactive walls, sharp covers |
+
+The dots around the knob are a gauge: one of 17 is lit for Saver, half for Balanced, all for Beautiful.
+
+Changing a single switch below turns it into "Your own mix".
+
+## 7. Motion
+
+Things move because someone touched them, or because music plays. Nothing slides in for show.
+
+- Pointer on a card: its carrier answers (see the table in Materials). A pass is pushed by the speed of the pointer and hangs still again after a few swings.
+- While a song plays its record turns (`kit::record_turn`), at about 42 pictures per second, and only in the focused window.
+- Keys sink in `50ms`, drawers slide in `220ms`, the wall changes colour in `400ms`.
+
+**In the background nothing is drawn.** Every animation asks `anim::should_animate_playing_visual` or `anim::animations_enabled` first. New ones must do the same.
+
+### The star story
+
+It is a print, not a painting: few flat inks per scene, everything drawn with thin lines, one warm light (`#FFE094`) that belongs to the star. Lines get thinner towards the ends, light only adds. New scenes come through the old one like ink through paper. Subjects stand left and right of the middle `516px`, because the cover and the keys are there when the controls are shown.
+
+### The neon quarter
+
+The place is the hero. Animals and people belong to it and mind their own business: nobody looks into the camera, nobody has a face one could get wrong. Whatever is alive has a simple shape and a real surface (fur, wet silk, wires of light).
+
+- **Light comes from things.** Every lamp one sees lights what is near it, and nothing is lit by a lamp that is not there. Pink, cyan and violet belong to the signs, orange to lanterns and kitchens. Black stays black, and the ground is wet.
+- **The music plays the lamps first**, then things that hang, swim or stand in water, then the camera, and that one only a little.
+- **Every place needs four things**: a way in, something that listens to the music all the time, a big moment that lands on the loudest second, and something new to see after it. If the picture could be a photo for longer than five seconds, something is missing.
+- **A change of place is a scene of its own.** Both places are alive while it happens. Never the same one twice in a row.
+
+## 8. Checking a change
+
+`resona --screenshot out.png --demo-view <page>` renders any page with sample data, without an account. Useful with it: `--demo-cover black|silver|amber`, `--demo-scale 1.5`, `--demo-size 960x620`, `--demo-progress lava`, `--demo-reactive`. Look at the page with the plain slider first, because that is what most people see.
+
+Screenshots show the full-screen page on the plain wall, never with its scene. For the Metal Stage and the stories record a few seconds and look at the last picture: `resona --demo-record out-%03d.png --demo-audio song.wav --demo-from 10 --demo-to 13 --demo-fps 10 --demo-progress pixel --demo-view watch-idle`. The first second is the picture dissolving into view.
+
+## 9. The icon
+
+A tangerine key with a thick edge, a black record on it and a yellow play label: the rules 1 and 2 in one picture. The drawing is `assets/icons/resona.svg`; the PNG files and `resona.ico` are made from it.

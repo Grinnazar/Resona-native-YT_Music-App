@@ -449,6 +449,8 @@ pub(crate) struct EngineActor {
     snapshot: PlaybackSnapshot,
     generation: u64,
     start_paused: bool,
+    /// Where the song that is loading starts, when somebody moved the slider before it played.
+    start_at_ms: u64,
     load_task: Option<TokioJoinHandle<()>>,
     load_cancel: Option<Arc<AtomicBool>>,
     prefetch_task: Option<TokioJoinHandle<()>>,
@@ -490,6 +492,7 @@ impl EngineActor {
             snapshot: PlaybackSnapshot::default(),
             generation: 0,
             start_paused: false,
+            start_at_ms: 0,
             load_task: None,
             load_cancel: None,
             prefetch_task: None,
@@ -548,6 +551,7 @@ impl EngineActor {
                 let selected = self.queue.play_track(track, queue, index);
                 self.start_loading_track(selected, false);
             }
+            AudioCommand::Cue { queue, index } => self.cue(queue, index),
             AudioCommand::PlayQueueIndex(idx) => {
                 if let Some(track) = self.queue.play_queue_index(idx) {
                     self.start_loading_track(track, false);
@@ -900,6 +904,11 @@ impl EngineActor {
                     "audio playback ready"
                 );
 
+                let start_at = std::mem::take(&mut self.start_at_ms);
+                if start_at > 0 {
+                    self.seek_to(start_at);
+                }
+
                 let status = self.snapshot.status.clone();
                 self.publish_snapshot(true);
                 let _ = self.event_tx.send(AudioEvent::StatusChanged(status));
@@ -965,11 +974,32 @@ impl EngineActor {
         }
     }
 
+    fn cue(&mut self, queue: Vec<Track>, index: usize) {
+        if self.snapshot.current_track.is_some() || !self.queue.queue.is_empty() {
+            return;
+        }
+        let Some(track) = queue.get(index).cloned() else {
+            return;
+        };
+        let track = self.queue.play_track(track, queue, index);
+        self.snapshot.duration_ms = track.duration_secs.map_or(0, |s| s.saturating_mul(1000));
+        self.snapshot.position_ms = 0;
+        self.snapshot.current_track = Some(track.clone());
+        self.snapshot.status = PlaybackStatus::Paused;
+        self.sync_queue_into_snapshot();
+        self.publish_snapshot(true);
+        let _ = self.event_tx.send(AudioEvent::TrackChanged(Some(track)));
+        let _ = self
+            .event_tx
+            .send(AudioEvent::StatusChanged(PlaybackStatus::Paused));
+    }
+
     fn start_loading_track(&mut self, track: Track, start_paused: bool) {
         let started_at = Instant::now();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.start_paused = start_paused;
+        self.start_at_ms = 0;
         self.cancel_active_pipeline(true);
 
         // Check if we already preloaded this exact track's HTTP stream + decoder + initial PCM!
@@ -1208,7 +1238,13 @@ impl EngineActor {
             .cloned()
             .or_else(|| self.snapshot.current_track.clone())
         {
+            // A song that was only put on so far starts where the slider stands.
+            let start_at = match self.snapshot.status {
+                PlaybackStatus::Paused => self.snapshot.position_ms,
+                _ => 0,
+            };
             self.start_loading_track(track, false);
+            self.start_at_ms = start_at;
         } else if let Some(track) = self.queue.play_queue_index(0) {
             self.start_loading_track(track, false);
         }
@@ -1295,6 +1331,13 @@ impl EngineActor {
         };
         if let Some(ref session) = self.active_session {
             session.seek(clamped);
+            self.snapshot.position_ms = clamped;
+            self.publish_snapshot(true);
+        } else if matches!(self.snapshot.status, PlaybackStatus::Paused | PlaybackStatus::Buffering) {
+            // Not loaded yet: remember it for the start.
+            if self.load_task.is_some() {
+                self.start_at_ms = clamped;
+            }
             self.snapshot.position_ms = clamped;
             self.publish_snapshot(true);
         }
@@ -1994,5 +2037,55 @@ mod tests {
         .expect("timed out waiting for SetVolume(0.45) unmute");
 
         handle.send(AudioCommand::Shutdown);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn engine_actor_cues_a_song_without_loading_it() {
+        let resolver = Arc::new(CountingResolver::default());
+        let (handle, mut snap_rx, _event_rx) =
+            crate::AudioEngineHandle::spawn(Handle::current(), resolver.clone(), None).expect("spawn engine");
+        let mut wait_for = async |what: &str, ok: fn(&PlaybackSnapshot) -> bool| {
+            tokio::time::timeout(Duration::from_secs(2), snap_rx.wait_for(ok))
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .expect("watch open")
+                .clone()
+        };
+
+        // An empty list has nothing to put on.
+        handle.send(AudioCommand::Cue { queue: Vec::new(), index: 0 });
+        handle.send(AudioCommand::Cue { queue: vec![make_track("a"), make_track("b")], index: 0 });
+        let snap = wait_for("the cued song", |s| s.current_track.is_some()).await;
+        assert_eq!(snap.current_track.unwrap().video_id, "a");
+        assert_eq!((snap.status, snap.position_ms, snap.duration_ms), (PlaybackStatus::Paused, 0, 180_000));
+        assert_eq!((snap.queue.len(), snap.queue_index), (2, Some(0)));
+
+        // The slider works before the first play, and a second list never replaces the song.
+        handle.send(AudioCommand::Cue { queue: vec![make_track("late")], index: 0 });
+        handle.send(AudioCommand::SeekMs(42_000));
+        let snap = wait_for("the slider", |s| s.position_ms == 42_000).await;
+        assert_eq!(snap.current_track.unwrap().video_id, "a");
+        assert_eq!(resolver.asked.load(Ordering::SeqCst), 0, "nothing may be streamed before Play");
+
+        handle.send(AudioCommand::TogglePlayPause);
+        wait_for("Play to load it", |s| matches!(s.status, PlaybackStatus::Error(_))).await;
+        assert_eq!(resolver.asked.load(Ordering::SeqCst), 1);
+        handle.send(AudioCommand::Shutdown);
+    }
+
+    #[derive(Default)]
+    struct CountingResolver {
+        asked: AtomicUsize,
+    }
+
+    impl StreamResolver for CountingResolver {
+        fn resolve_stream<'a>(
+            &'a self,
+            _video_id: &'a str,
+            _force_refresh: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<AudioStreamInfo, YtmError>> + Send + 'a>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(YtmError::StreamUnavailable("test".into())) })
+        }
     }
 }

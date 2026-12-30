@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 license = "MIT"
 
@@ -53,6 +53,8 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 # GUI
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 egui = "0.33"
+# Places and creatures of the neon story are packed
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 

@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ pub const PLAYING_REPAINT_INTERVAL: Duration = Duration::from_millis(24);
 pub const TRANSITION_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Deterministic mid-motion timestamp (seconds) used in `--screenshot` mode so the playing
-/// equalizer bars and breathing accent border always render at a clean, photogenic pose.
+/// equalizer bars and records always render at a clean, photogenic pose.
 pub const SCREENSHOT_ANIM_TIME: f64 = 1.08;
 
 /// Fast, crisp view content transition duration (130ms).
@@ -37,9 +37,6 @@ pub const PRESS_SECS: f32 = 0.075;
 pub const PRESS_SCALE_DOWN: f32 = 0.94;
 /// Equalizer smooth settle time when pausing or losing window focus (220ms).
 pub const EQ_SETTLE_SECS: f32 = 0.22;
-/// Gentle breathing accent period while playing (4.2 seconds).
-pub const BREATH_PERIOD_SECS: f64 = 4.2;
-
 const FRAME_STATE_KEY: &str = "resona_anim_frame_state";
 const REACTIVE_FRAME_KEY: &str = "resona_anim_reactive_frame";
 const LIKE_PULSES_KEY: &str = "resona_anim_like_pulses";
@@ -91,13 +88,6 @@ pub fn ease_out_quart(t: f32) -> f32 {
     let inv = 1.0 - t;
     let inv2 = inv * inv;
     1.0 - inv2 * inv2
-}
-
-/// Smooth sinusoidal ease-in-out for calm breathing accents.
-#[inline]
-pub fn ease_in_out_sine(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    0.5 - 0.5 * (t * PI).cos()
 }
 
 // ============================================================================
@@ -176,7 +166,7 @@ pub fn should_animate_playing(
     )
 }
 
-/// Returns `true` when playback visuals (equalizer bars, subtle album border breath) should render
+/// Returns `true` when playback visuals (equalizer bars, turning records) should render
 /// in their active state. In `--screenshot` mode, deterministically shows the mid-motion state
 /// whenever `is_playing && animations_enabled` regardless of headless window focus.
 #[inline]
@@ -737,33 +727,6 @@ pub fn paint_eq_bars_with_heights(
     }
 }
 
-/// Calm ~4.2s sinusoidal breathing curve in `[0.0, 1.0]`.
-#[inline]
-pub fn breath_wave(time_secs: f64) -> f32 {
-    let phase = ((time_secs / BREATH_PERIOD_SECS).fract() + 1.0).fract() as f32;
-    let tri = if phase < 0.5 {
-        phase * 2.0
-    } else {
-        (1.0 - phase) * 2.0
-    };
-    ease_in_out_sine(tri)
-}
-
-/// Focus-gated restrained breathing factor in `[0.0, 1.0]` for subtle playing artwork accent border.
-/// Uses real bass/rms + drop pulse when music-reactive animations are active; otherwise gentle 4.2s wave.
-pub fn playing_breath(ctx: &egui::Context, id: Id, is_playing: bool) -> f32 {
-    let rf = reactive_frame(ctx);
-    if rf.active && is_playing {
-        return ((rf.bass * 0.65 + rf.rms * 0.35 + rf.drop_flash * 0.45) * rf.intensity)
-            .clamp(0.0, 1.25);
-    }
-    let activity = eq_activity(ctx, id, is_playing);
-    if activity <= 0.001 {
-        return 0.0;
-    }
-    breath_wave(anim_time(ctx)) * activity
-}
-
 // ============================================================================
 // One-Shot Tactile Like Pulse
 // ============================================================================
@@ -1047,9 +1010,6 @@ mod tests {
         assert_eq!(ease_out_quart(1.0), 1.0);
         assert!(ease_out_quart(0.5) > ease_out_cubic(0.5));
 
-        assert!((ease_in_out_sine(0.0) - 0.0).abs() < 1e-6);
-        assert!((ease_in_out_sine(0.5) - 0.5).abs() < 1e-6);
-        assert!((ease_in_out_sine(1.0) - 1.0).abs() < 1e-6);
 
         let mut prev_c = 0.0;
         let mut prev_q = 0.0;

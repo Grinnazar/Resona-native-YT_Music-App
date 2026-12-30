@@ -7,6 +7,8 @@ use ytm_core::{
     RepeatMode, SearchResults, Track,
 };
 
+use crate::views::settings::SettingsTab;
+
 /// Explicit CLI-only demo screen selector for deterministic verifier screenshots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DemoView {
@@ -14,13 +16,27 @@ pub enum DemoView {
     Explore,
     Liked,
     Playlists,
+    /// One playlist, opened.
+    Playlist,
+    /// Liked songs as someone who is not signed in sees it, with nothing playing.
+    Guest,
     Search,
     Karaoke,
     Artwork,
+    /// Full screen without controls, with the slim bar up.
+    Watch,
+    /// The same, a moment later: only the scene.
+    WatchIdle,
     Artist,
     Auth,
     Style,
     Settings,
+    /// `settings-sound` and so on.
+    SettingsTab(SettingsTab),
+    /// Home with the up next drawer open.
+    Queue,
+    /// Home with the lyrics drawer open.
+    LyricsPanel,
     /// Every look of the custom progress bar at once; only useful with `--demo-record`.
     Bars,
 }
@@ -31,15 +47,26 @@ impl DemoView {
             "home" | "discover" => Some(Self::Home),
             "explore" => Some(Self::Explore),
             "liked" | "liked-songs" => Some(Self::Liked),
-            "playlists" | "playlist" => Some(Self::Playlists),
+            "playlists" => Some(Self::Playlists),
+            "playlist" => Some(Self::Playlist),
+            "guest" => Some(Self::Guest),
             "search" => Some(Self::Search),
             "karaoke" | "lyrics" => Some(Self::Karaoke),
             "artwork" | "cover" => Some(Self::Artwork),
+            "watch" => Some(Self::Watch),
+            "watch-idle" => Some(Self::WatchIdle),
             "artist" => Some(Self::Artist),
             "bars" | "progress" => Some(Self::Bars),
             "auth" | "login" | "signin" => Some(Self::Auth),
             "style" | "theme" | "styles" => Some(Self::Style),
             "settings" | "prefs" | "preferences" => Some(Self::Settings),
+            "settings-sound" => Some(Self::SettingsTab(SettingsTab::Sound)),
+            "settings-app" => Some(Self::SettingsTab(SettingsTab::App)),
+            "settings-account" => Some(Self::SettingsTab(SettingsTab::Account)),
+            "settings-keys" => Some(Self::SettingsTab(SettingsTab::Keys)),
+            "settings-about" => Some(Self::SettingsTab(SettingsTab::About)),
+            "queue" => Some(Self::Queue),
+            "lyrics-panel" => Some(Self::LyricsPanel),
             _ => None,
         }
     }
@@ -608,7 +635,7 @@ pub fn build_demo_seed() -> DemoSeed {
                 ],
             },
             ExploreSection {
-                title: "Synthwave · Neon Horizons".to_owned(),
+                title: "Synthwave: Neon Horizons".to_owned(),
                 subtitle: None,
                 kind: ExploreSectionKind::Shelf,
                 items: vec![

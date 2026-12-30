@@ -1,538 +1,147 @@
-use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, Ui, Vec2, pos2, vec2,
-};
+use egui::{Align, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 use ytm_core::{ArtistDetail, PlaylistSummary};
 
-use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
+use crate::kit::{self, Tone};
+use crate::media;
 use crate::theme::{self, AlbumPalette};
-use crate::views;
+use crate::views::{self, place};
 
-/// Full Artist page:
-/// - Immersive Artist Hero Banner (banner art + lush dynamic gradient scrim + circular avatar +
-///   verified artist badge + subscriber count + expandable bio + Play Top Songs & Shuffle)
-/// - Top Songs numbered interactive table + "See all songs" button
-/// - Albums horizontal interactive shelf
-/// - Singles & EPs horizontal interactive shelf
-/// - Fans Might Also Like (Related Artists) circular avatar shelf
+/// One artist: a tour poster, the best songs, the records and who to try next.
 pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
+    Frame::new().inner_margin(views::PAGE_MARGIN).show(ui, |ui| {
+        views::page_header(app, ui, actions, place::ARTIST, "Artist", |_, _| {});
 
-    Frame::new()
-        .inner_margin(Margin::symmetric(28, 20))
-        .show(ui, |ui| {
-            // Top bar with Back / Forward navigation buttons & contextual breadcrumb
-            ui.horizontal(|ui| {
-                views::render_nav_history_buttons(app, ui, actions);
-                ui.add_space(10.0);
-                let title_crumb = app
-                    .artist_page
-                    .detail
-                    .as_ref()
-                    .map(|d| d.name.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(app.artist_page.requested_name.as_str());
-                if !title_crumb.is_empty() {
-                    ui.label(
-                        RichText::new(format!("Artist · {title_crumb}"))
-                            .size(13.0)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                }
-            });
-
+        if let Some(err) = app.artist_page.error.clone() {
+            views::render_error_banner(ui, &palette, &format!("This artist could not load. {err}"), || actions.push(UiAction::RetryArtist));
             ui.add_space(14.0);
-
-            if let Some(err) = app.artist_page.error.clone() {
-                views::render_error_banner(
-                    ui,
-                    &palette,
-                    &format!("Couldn't load artist page: {err}"),
-                    || actions.push(UiAction::RetryArtist),
-                );
-                ui.add_space(14.0);
+        }
+        let Some(artist) = app.artist_page.detail.clone() else {
+            if app.artist_page.loading {
+                let name = &app.artist_page.requested_name;
+                kit::loading(ui, &palette, &if name.is_empty() { "Getting the artist".to_owned() } else { format!("Getting the records of {name}") });
+            } else if app.artist_page.error.is_none() {
+                kit::notice(ui, &palette, place::ARTIST, "No artist picked", "Click the name of an artist under any song to see their records.");
             }
+            return;
+        };
 
-            if app.artist_page.loading && app.artist_page.detail.is_none() {
-                render_loading_state(app, ui, &palette);
-                return;
-            }
+        let hero_pal = [&artist.banner_url, &artist.thumbnail_url]
+            .into_iter()
+            .find_map(|url| url.as_deref().and_then(|u| app.art_cache.palette(u)))
+            .unwrap_or(palette);
 
-            let Some(artist) = app.artist_page.detail.clone() else {
-                ui.add_space(48.0);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(r.center(), 26.0, palette.bg_surface);
-                    icons::paint_icon(
-                        ui.painter(),
-                        Rect::from_center_size(r.center(), Vec2::splat(24.0)),
-                        Icon::Artist,
-                        theme::TEXT_MUTED,
-                    );
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new("Select any artist to explore their catalog")
-                            .size(16.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                });
-                return;
-            };
+        ScrollArea::vertical().id_salt(("artist_page_scroll", &artist.browse_id, &artist.name)).auto_shrink([false, false]).show(ui, |ui| {
+            render_poster(app, ui, &artist, &hero_pal, actions);
+            ui.add_space(26.0);
 
-            // Hero palette: prefer this artist's own banner/avatar dominant color if decoded!
-            let hero_pal = artist
-                .banner_url
-                .as_deref()
-                .and_then(|u| app.art_cache.palette(u))
-                .or_else(|| {
-                    artist
-                        .thumbnail_url
-                        .as_deref()
-                        .and_then(|u| app.art_cache.palette(u))
-                })
-                .unwrap_or(palette);
-
-            ScrollArea::vertical()
-                .id_salt(("artist_page_scroll", &artist.browse_id, &artist.name))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // 1. Immersive Artist Hero Banner
-                    render_artist_hero(app, ui, &artist, &hero_pal, actions);
-                    ui.add_space(20.0);
-
-                    // 2. Top Songs Section
-                    if !artist.top_songs.is_empty() {
-                        ui.horizontal(|ui| {
-                            let count = format!("{} songs", artist.top_songs.len());
-                            theme::section_header(ui, "Top Songs", Some(&count));
-
-                            if let Some(top_browse_id) = &artist.top_songs_browse_id {
-                                let bid = top_browse_id.clone();
-                                let artist_name = artist.name.clone();
-                                let thumb = artist.thumbnail_url.clone();
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if theme::pill_button(ui, &hero_pal, "See all songs", false)
-                                        .clicked()
-                                    {
-                                        actions.push(UiAction::OpenPlaylist {
-                                            summary: PlaylistSummary {
-                                                browse_id: bid.clone(),
-                                                playlist_id: bid.trim_start_matches("VL").to_owned(),
-                                                title: format!("{artist_name} — All Songs"),
-                                                subtitle: "Top tracks".to_owned(),
-                                                track_count: None,
-                                                thumbnail_url: thumb,
-                                                artist_refs: vec![ytm_core::ArtistRef {
-                                                    name: artist_name,
-                                                    browse_id: Some(artist.browse_id.clone()),
-                                                }],
-                                            },
-                                            return_to: NavTab::Artist,
-                                        });
-                                    }
-                                });
-                            }
-                        });
-                        ui.add_space(10.0);
-
-                        views::liked::render_table_header(ui, &palette, true);
+            if !artist.top_songs.is_empty() {
+                ui.horizontal(|ui| {
+                    kit::section(ui, "Most played songs");
+                    let Some(browse_id) = artist.top_songs_browse_id.clone() else { return };
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(6.0);
-
-                        for (idx, track) in artist.top_songs.iter().enumerate() {
-                            let queue_clone = artist.top_songs.clone();
-                            let track_clone = track.clone();
-                            views::render_track_row(
-                                app,
-                                ui,
-                                idx,
-                                track,
-                                true,
-                                move || UiAction::PlayTrack {
-                                    track: track_clone,
-                                    queue: queue_clone,
-                                    index: idx,
-                                },
-                                actions,
-                            );
+                        if kit::small_key(ui, &palette, Some(Icon::Playlist), "All songs", Tone::Plain).clicked() {
+                            actions.push(UiAction::OpenPlaylist { summary: all_songs(&artist, browse_id), return_to: NavTab::Artist });
                         }
-                        ui.add_space(28.0);
-                    }
-
-                    // 3. Albums Shelf
-                    if !artist.albums.is_empty() {
-                        let count = format!("{} albums", artist.albums.len());
-                        theme::section_header(ui, "Albums", Some(&count));
-                        ui.add_space(10.0);
-
-                        ScrollArea::horizontal()
-                            .id_salt(("artist_albums_shelf", &artist.browse_id))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add_space(7.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.spacing_mut().item_spacing.x = 16.0;
-                                        for album in &artist.albums {
-                                            views::render_playlist_card(
-                                                app,
-                                                ui,
-                                                album,
-                                                NavTab::Artist,
-                                                actions,
-                                            );
-                                        }
-                                        ui.add_space(10.0);
-                                    });
-                                    ui.add_space(16.0);
-                                });
-                            });
-                        ui.add_space(14.0);
-                    }
-
-                    // 4. Singles & EPs Shelf
-                    if !artist.singles.is_empty() {
-                        let count = format!("{} releases", artist.singles.len());
-                        theme::section_header(ui, "Singles & EPs", Some(&count));
-                        ui.add_space(10.0);
-
-                        ScrollArea::horizontal()
-                            .id_salt(("artist_singles_shelf", &artist.browse_id))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add_space(7.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.spacing_mut().item_spacing.x = 16.0;
-                                        for single in &artist.singles {
-                                            views::render_playlist_card(
-                                                app,
-                                                ui,
-                                                single,
-                                                NavTab::Artist,
-                                                actions,
-                                            );
-                                        }
-                                        ui.add_space(10.0);
-                                    });
-                                    ui.add_space(16.0);
-                                });
-                            });
-                        ui.add_space(14.0);
-                    }
-
-                    // 5. Fans Might Also Like (Related Artists)
-                    if !artist.related_artists.is_empty() {
-                        let count = format!("{} artists", artist.related_artists.len());
-                        theme::section_header(ui, "Fans Might Also Like", Some(&count));
-                        ui.add_space(10.0);
-
-                        ScrollArea::horizontal()
-                            .id_salt(("artist_related_shelf", &artist.browse_id))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add_space(7.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.spacing_mut().item_spacing.x = 16.0;
-                                        for rel in &artist.related_artists {
-                                            views::render_artist_card(app, ui, rel, actions);
-                                        }
-                                        ui.add_space(10.0);
-                                    });
-                                    ui.add_space(16.0);
-                                });
-                            });
-                        ui.add_space(14.0);
+                    });
+                });
+                ui.add_space(4.0);
+                ui.scope(|ui| views::track_list(app, ui, &artist.top_songs, true, |i| views::play_from(&artist.top_songs, i), actions));
+                ui.add_space(26.0);
+            }
+            for (id, title, lists) in [("artist_albums", "Albums", &artist.albums), ("artist_singles", "Singles and EPs", &artist.singles)] {
+                if !lists.is_empty() {
+                    views::shelf(ui, &palette, id, title, |ui| {
+                        for list in lists {
+                            views::render_playlist_card(app, ui, list, NavTab::Artist, actions);
+                        }
+                    });
+                }
+            }
+            if !artist.related_artists.is_empty() {
+                views::shelf(ui, &palette, "artist_related", "Fans also like", |ui| {
+                    for other in &artist.related_artists {
+                        views::render_artist_card(app, ui, other, actions);
                     }
                 });
-        });
-}
-
-fn render_loading_state(app: &YtMusicApp, ui: &mut Ui, palette: &AlbumPalette) {
-    let name = if app.artist_page.requested_name.is_empty() {
-        "Artist"
-    } else {
-        app.artist_page.requested_name.as_str()
-    };
-
-    let avail_w = ui.available_width();
-    let (hero_rect, _) = ui.allocate_exact_size(vec2(avail_w, 180.0), Sense::hover());
-    theme::paint_hero_card_backdrop(ui.painter(), hero_rect, 16.0, palette);
-
-    let inner = hero_rect.shrink(24.0);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    let (avatar_r, _) = child.allocate_exact_size(Vec2::splat(112.0), Sense::hover());
-    icons::paint_artist_placeholder(child.painter(), avatar_r, palette, name);
-    child.add_space(20.0);
-    child.vertical(|ui| {
-        ui.add_space(18.0);
-        ui.label(
-            RichText::new(name)
-                .size(28.0)
-                .strong()
-                .color(theme::TEXT_PRIMARY),
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Loading artist profile, top songs & discography…")
-                    .size(13.5)
-                    .color(theme::TEXT_SECONDARY),
-            );
+            }
         });
     });
 }
 
-fn render_artist_hero(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    artist: &ArtistDetail,
-    hero_pal: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let avail_w = ui.available_width();
-    let desc_raw = artist.description.as_deref().unwrap_or("").trim();
-    let has_long_bio = desc_raw.chars().count() > 165;
-    let bio_expanded = app.artist_page.bio_expanded;
-
-    let hero_h_id = ui.id().with(("artist_hero_h", &artist.browse_id, bio_expanded));
-    let prev_h = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<f32>(hero_h_id))
-        .unwrap_or(if bio_expanded { 256.0 } else { 214.0 });
-    let bg_rect = Rect::from_min_size(ui.cursor().min, vec2(avail_w, prev_h));
-
-    // Paint banner art + lush dynamic color scrim behind hero content!
-    theme::paint_soft_shadow(ui.painter(), bg_rect, 16.0, 9.5, 1.1);
-    let painted_banner = app.art_cache.paint_banner(
-        ui,
-        bg_rect,
-        artist.banner_url.as_deref(),
-        CornerRadius::same(16),
-    );
-    if painted_banner {
-        theme::paint_rounded_gradient_rect(
-            ui.painter(),
-            bg_rect,
-            16.0,
-            theme::with_alpha(hero_pal.bg_canvas, 172),
-            theme::with_alpha(hero_pal.bg_canvas, 118),
-            theme::with_alpha(hero_pal.bg_canvas, 236),
-            Stroke::new(
-                1.0_f32,
-                theme::blend_rgb(hero_pal.border_subtle, hero_pal.primary, 0.40),
-            ),
-        );
-        theme::paint_radial_glow(
-            ui.painter(),
-            bg_rect,
-            pos2(bg_rect.min.x + 120.0, bg_rect.center().y),
-            240.0,
-            160.0,
-            hero_pal.primary_alpha(58),
-            Color32::TRANSPARENT,
-        );
-        theme::paint_top_specular_rim(
-            ui.painter(),
-            bg_rect,
-            16.0,
-            Color32::from_white_alpha(44),
-        );
-    } else {
-        theme::paint_hero_card_backdrop(ui.painter(), bg_rect, 16.0, hero_pal);
+fn all_songs(artist: &ArtistDetail, browse_id: String) -> PlaylistSummary {
+    PlaylistSummary {
+        playlist_id: browse_id.trim_start_matches("VL").to_owned(),
+        browse_id,
+        title: format!("All songs by {}", artist.name),
+        subtitle: String::new(),
+        track_count: None,
+        thumbnail_url: artist.thumbnail_url.clone(),
+        artist_refs: vec![ytm_core::ArtistRef { name: artist.name.clone(), browse_id: Some(artist.browse_id.clone()) }],
     }
+}
 
-    // Reserve card container dynamically via egui Frame over painted hero artwork backdrop
-    let frame_resp = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::symmetric(24, 18))
-        .show(ui, |ui| {
-            ui.set_width((avail_w - 48.0).max(200.0));
-
-            ui.horizontal_top(|ui| {
-                // Circular artist avatar with elevation shadow & glowing accent ring
-                let avatar_size = 122.0;
-                let (avatar_rect, _) =
-                    ui.allocate_exact_size(Vec2::splat(avatar_size), Sense::hover());
-                ui.painter().circle_filled(
-                    avatar_rect.center() + vec2(0.0, 5.0),
-                    avatar_size * 0.5 + 5.0,
-                    Color32::from_black_alpha(78),
-                );
-                ui.painter().circle_filled(
-                    avatar_rect.center(),
-                    avatar_size * 0.5 + 5.0,
-                    hero_pal.primary_alpha(48),
-                );
-                if let Some(thumb) = artist.thumbnail_url.as_deref() {
-                    app.art_cache.paint_thumbnail(
-                        ui,
-                        avatar_rect,
-                        Some(thumb),
-                        CornerRadius::same((avatar_size * 0.5) as u8),
-                        &artist.browse_id,
-                    );
-                } else {
-                    icons::paint_artist_placeholder(
-                        ui.painter(),
-                        avatar_rect,
-                        hero_pal,
-                        &artist.name,
-                    );
+fn render_poster(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistDetail, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width() - 8.0;
+    let side = if width > 620.0 { 176.0 } else { 120.0 };
+    let photo = artist.banner_url.as_deref().and_then(|u| app.art_cache.get_or_request_banner(u, ui.ctx()));
+    kit::poster_frame(ui, palette, Margin::same(24), photo, |ui| {
+        ui.set_width(width - 48.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (space, response) = ui.allocate_exact_size(vec2(side * 0.86, side), Sense::hover());
+            let width = side * 0.86;
+            let pass = Rect::from_min_size(space.min + vec2(0.0, side - media::pass_height(width, false) + 8.0), vec2(width, side));
+            let angle = media::swing(ui.ctx(), response.id.with("swing"), response.hovered());
+            media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, None, palette, 0.0, angle);
+            ui.add_space(30.0);
+            views::beside_cover(ui, side, |ui| {
+                let room = ui.available_width();
+                let size = if room > 900.0 { 50.0 } else if room > 560.0 { 42.0 } else if room > 330.0 { 32.0 } else { 23.0 };
+                let galley = kit::layout_title(ui, &artist.name, kit::display(size), room, 2);
+                let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                ui.painter().galley(at.min, galley, theme::TEXT_PRIMARY);
+                if let Some(fans) = artist.subscribers.as_deref().filter(|s| !s.is_empty()) {
+                    ui.label(RichText::new(views::plain_facts(fans)).size(15.0).color(theme::TEXT_PRIMARY));
                 }
-                ui.painter().circle_stroke(
-                    avatar_rect.center(),
-                    avatar_size * 0.5 + 1.0,
-                    Stroke::new(2.0_f32, hero_pal.primary),
-                );
-
-                ui.add_space(22.0);
-
-                ui.vertical(|ui| {
-                    // Verified Artist pill badge
-                    ui.horizontal(|ui| {
-                        Frame::new()
-                            .fill(hero_pal.primary_soft)
-                            .stroke(Stroke::new(1.0_f32, hero_pal.primary))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::symmetric(9, 3))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (ir, _) =
-                                        ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                    icons::paint_icon(
-                                        ui.painter(),
-                                        ir,
-                                        Icon::Verified,
-                                        hero_pal.primary_hover,
-                                    );
-                                    ui.label(
-                                        RichText::new("VERIFIED ARTIST")
-                                            .size(10.8)
-                                            .strong()
-                                            .color(hero_pal.primary_hover),
-                                    );
-                                });
-                            });
-
-                        if let Some(subs) = &artist.subscribers {
-                            if !subs.is_empty() {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(subs)
-                                        .size(12.5)
-                                        .color(theme::TEXT_SECONDARY),
-                                );
-                            }
+                render_bio(app, ui, artist.description.as_deref().unwrap_or_default().trim(), room, palette, actions);
+                ui.add_space(9.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!artist.top_songs.is_empty(), |ui| {
+                        if kit::key(ui, palette, Some(Icon::Play), "Play top songs", Tone::Pop).clicked() {
+                            actions.push(views::play_from(&artist.top_songs, 0));
                         }
-                    });
-
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(&artist.name)
-                            .size(32.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-
-                    // Expandable Artist bio description
-                    if !desc_raw.is_empty() {
-                        ui.add_space(4.0);
-                        let shown_bio = if has_long_bio && !bio_expanded {
-                            let truncated: String = desc_raw.chars().take(162).collect();
-                            format!("{}…", truncated.trim_end())
-                        } else {
-                            desc_raw.to_owned()
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(shown_bio)
-                                    .size(12.8)
-                                    .color(theme::TEXT_SECONDARY),
-                            )
-                            .wrap(),
-                        );
-
-                        if has_long_bio {
-                            let toggle_label = if bio_expanded {
-                                "Show less"
-                            } else {
-                                "Show more"
-                            };
-                            let (tr, tresp) = ui.allocate_exact_size(vec2(96.0, 20.0), Sense::click());
-                            let tresp = tresp.on_hover_cursor(CursorIcon::PointingHand);
-                            let bio_h =
-                                anim::hover_t(ui.ctx(), tresp.id.with("bio_h"), tresp.hovered());
-                            let base_col =
-                                theme::blend_rgb(hero_pal.primary_hover, Color32::WHITE, 0.28);
-                            let col = theme::lerp_rgba(base_col, theme::TEXT_PRIMARY, bio_h);
-                            ui.painter().text(
-                                pos2(tr.min.x, tr.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                toggle_label,
-                                egui::FontId::proportional(12.0),
-                                col,
-                            );
-                            let chevron_rect = Rect::from_center_size(
-                                pos2(tr.min.x + 74.0, tr.center().y + 0.5),
-                                Vec2::splat(10.5),
-                            );
-                            icons::paint_icon(
-                                ui.painter(),
-                                chevron_rect,
-                                if bio_expanded {
-                                    Icon::ChevronUp
-                                } else {
-                                    Icon::ChevronDown
-                                },
-                                col,
-                            );
-                            if tresp.clicked() {
-                                actions.push(UiAction::ToggleArtistBio);
-                            }
+                        if kit::key(ui, palette, Some(Icon::Shuffle), "Shuffle", Tone::Plain).clicked() {
+                            actions.push(UiAction::ShufflePlayTracks(artist.top_songs.clone()));
                         }
-                    }
-
-                    ui.add_space(12.0);
-
-                    // Action buttons: Play Top Songs & Shuffle
-                    ui.horizontal(|ui| {
-                        let has_songs = !artist.top_songs.is_empty();
-                        ui.add_enabled_ui(has_songs, |ui| {
-                            if theme::accent_pill_button(ui, hero_pal, "Play Top Songs").clicked() {
-                                actions.push(UiAction::PlayTrack {
-                                    track: artist.top_songs[0].clone(),
-                                    queue: artist.top_songs.clone(),
-                                    index: 0,
-                                });
-                            }
-                            if theme::pill_button(ui, hero_pal, "Shuffle", false).clicked() {
-                                actions.push(UiAction::ShufflePlayTracks(artist.top_songs.clone()));
-                            }
-                        });
                     });
                 });
             });
         });
+    });
+}
 
-    let actual_h = frame_resp.response.rect.height();
-    ui.ctx().data_mut(|d| d.insert_temp(hero_h_id, actual_h));
-    if (actual_h - prev_h).abs() > 0.5 {
-        ui.ctx().request_repaint();
+fn render_bio(app: &YtMusicApp, ui: &mut Ui, bio: &str, room: f32, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    if bio.is_empty() {
+        return;
+    }
+    let font = egui::FontId::proportional(14.0);
+    let open = app.artist_page.bio_expanded;
+    // Under 80 letters on a line.
+    let width = room.min(600.0);
+    let short = kit::layout_rows(ui, bio, font.clone(), theme::TEXT_SECONDARY, width, 2);
+    let cut = short.elided;
+    let galley = if open { ui.painter().layout(bio.to_owned(), font, theme::TEXT_SECONDARY, width) } else { short };
+    let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, theme::TEXT_SECONDARY);
+    if cut {
+        let (icon, label) = if open { (Icon::ChevronUp, "Read less") } else { (Icon::ChevronDown, "Read more") };
+        ui.add_space(3.0);
+        if kit::small_key(ui, palette, Some(icon), label, Tone::Plain).clicked() {
+            actions.push(UiAction::ToggleArtistBio);
+        }
     }
 }

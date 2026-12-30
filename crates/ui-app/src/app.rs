@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audio_engine::{AudioEngineHandle, AudioSpectrum, AudioTelemetryHandle, AudioTelemetrySnapshot, DETAIL_BANDS};
-use egui::{Align2, Frame, Margin, PointerButton, RichText, Vec2};
+use egui::{Align2, Frame, Margin, PointerButton, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -21,17 +21,19 @@ use crate::anim::{self, ReactiveTracker, SmoothProgress};
 use crate::art_cache::ArtCache;
 use crate::demo::{DemoCover, DemoView, build_demo_seed};
 use crate::icons::{self, Icon};
+use crate::kit;
 use crate::install::{self, DesktopIntegrationStatus};
 use crate::progress_bar::{ProgressBarController, ProgressBarStyle, ProgressGenre};
 use crate::recorder::{RecordOptions, Recorder};
 use crate::single_instance::SingleInstanceGuard;
 use crate::stage::{MetalStage, StageInput};
 use crate::tale::{Tale, TaleInput, Theme};
-use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, ReactiveLevel, ThemeStyle};
+use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, Power, ReactiveLevel, ThemeStyle};
 use crate::tray::{self, CloseDecision, TrayController, WindowWakeTarget};
 use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress};
 use crate::views;
 use crate::views::bar_gallery::BarGallery;
+use crate::views::settings::SettingsTab;
 
 const MAX_NAV_HISTORY: usize = 50;
 const MAX_ARTIST_CACHE: usize = 16;
@@ -46,6 +48,7 @@ pub struct CliOptions {
     pub demo_cover: Option<DemoCover>,
     #[allow(dead_code)]
     pub demo_scrub_hover: bool,
+    pub demo_reactive: bool,
     pub demo_scale: Option<f32>,
     pub demo_progress: Option<ProgressGenre>,
     pub demo_size: Option<[f32; 2]>,
@@ -159,20 +162,22 @@ pub enum UiAction {
     OpenFullKaraoke,
     OpenArtworkOverlay,
     CloseArtworkOverlay,
+    ToggleOverlayControls,
     ToggleOutputPicker,
     CloseOutputPicker,
     RefreshOutputDevices,
     SelectOutputDevice(Option<String>),
     ToggleQueueDrawer,
     AdjustLyricsOffset(i64),
+    FindLyricsAgain,
     ResetLyricsOffset,
     SetThemeStyle(ThemeStyle),
     SetUiScale(f32),
-    #[allow(dead_code)]
     ToggleStylePicker,
     CloseStylePicker,
     ToggleSidebar,
     SetCloseToTray(bool),
+    SetPower(Power),
     SetAnimationsEnabled(bool),
     SetAlwaysHighResImages(bool),
     SetCustomProgressBarEnabled(bool),
@@ -262,10 +267,46 @@ enum AsyncResult {
     DesktopAppUninstalled(Result<String, String>),
 }
 
+/// What `/next` knows about a song and the lyrics lookup needs.
+#[derive(Default)]
+struct SongFacts {
+    lyrics_browse_id: Option<String>,
+    duration_secs: Option<u64>,
+    album: Option<String>,
+}
+
+impl SongFacts {
+    fn from_next(video_id: &str, next: Option<&ytm_core::NextQueue>) -> Self {
+        let Some(next) = next else {
+            return Self::default();
+        };
+        let track = next.tracks.iter().find(|t| t.video_id == video_id);
+        Self {
+            lyrics_browse_id: next.lyrics_browse_id.clone(),
+            duration_secs: track.and_then(|t| t.duration_secs),
+            album: track.and_then(|t| t.album.clone()),
+        }
+    }
+
+    async fn of(client: &YtmClient, track: &Track) -> Self {
+        Self::from_next(&track.video_id, client.get_next_queue(&track.video_id, None).await.ok().as_ref())
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            lyrics_browse_id: self.lyrics_browse_id.or(other.lyrics_browse_id),
+            duration_secs: self.duration_secs.or(other.duration_secs),
+            album: self.album.or(other.album),
+        }
+    }
+}
+
 /// Interactive state for the Karaoke Lyrics view & side panel.
 pub struct LyricsUiState {
     pub video_id: Option<String>,
     pub loading: bool,
+    /// A source could not be reached, so there may be words after all.
+    pub failed: bool,
     pub lyrics: Lyrics,
     pub offset_ms: i64,
     pub last_active_idx: Option<usize>,
@@ -278,12 +319,45 @@ impl Default for LyricsUiState {
         Self {
             video_id: None,
             loading: false,
+            failed: false,
             lyrics: Lyrics::Unavailable,
             offset_ms: 0,
             last_active_idx: None,
             manual_scroll_until: None,
             force_resync: false,
         }
+    }
+}
+
+impl LyricsUiState {
+    fn looking_for(video_id: &str) -> Self {
+        Self {
+            video_id: Some(video_id.to_owned()),
+            loading: true,
+            force_resync: true,
+            ..Self::default()
+        }
+    }
+
+    /// Takes in what a lookup found. A later lookup that found less never takes words away.
+    fn take(&mut self, result: Result<Lyrics, String>) {
+        self.loading = false;
+        self.failed = result.is_err();
+        let found = result.unwrap_or(Lyrics::Unavailable);
+        if lyrics_worth(&found) > lyrics_worth(&self.lyrics) {
+            self.lyrics = found;
+            self.last_active_idx = None;
+            self.force_resync = true;
+        }
+    }
+}
+
+fn lyrics_worth(lyrics: &Lyrics) -> u8 {
+    match lyrics {
+        Lyrics::Unavailable => 0,
+        Lyrics::Instrumental => 1,
+        Lyrics::Plain { .. } => 2,
+        Lyrics::Synced { .. } => 3,
     }
 }
 
@@ -397,6 +471,10 @@ pub struct YtMusicApp {
     pub output_devices: Vec<AudioOutputDevice>,
     pub output_devices_loading: bool,
     pub show_artwork_overlay: bool,
+    /// `--demo-view watch-idle`: the slim bar has already left.
+    pub demo_overlay_idle: bool,
+    /// Full screen without controls: until when the slim bar stays, and for which song it came up.
+    pub overlay_awake: Option<(Instant, String)>,
     pub snapshot: PlaybackSnapshot,
     telemetry: AudioTelemetryHandle,
     reactive_tracker: ReactiveTracker,
@@ -461,7 +539,7 @@ pub struct YtMusicApp {
     pub liked_loading_more: bool,
     pub liked_fetching_all: bool,
     pub liked_error: Option<String>,
-    pub settings_show_advanced: bool,
+    pub settings_tab: SettingsTab,
 
     // Playlists & Playlist Detail
     pub playlists: Vec<PlaylistSummary>,
@@ -487,6 +565,12 @@ pub struct YtMusicApp {
     // Karaoke lyrics
     pub lyrics_state: LyricsUiState,
     last_enriched_track_id: Option<String>,
+    /// A song that was just clicked. Until the engine has it, the old one is not looked up again.
+    awaited_track: Option<(String, Instant)>,
+    /// The running search for lyrics. Stopped when another song comes on.
+    lyrics_lookup: Option<tokio::task::AbortHandle>,
+    /// The first liked song was put on once at the start.
+    first_song_cued: bool,
     pending_radio_for: Option<String>,
     last_autoplayed_track_id: Option<String>,
 
@@ -551,7 +635,10 @@ impl YtMusicApp {
         let demo_mode = cli.demo_view.is_some();
         let demo_scrub_hover = cli.demo_scrub_hover;
         let mut saved_settings = if demo_mode {
-            AppSettings::default()
+            // Previews and recordings are there to show the scenes, which are off by default.
+            let mut shown = AppSettings::default();
+            Power::Balanced.apply(&mut shown);
+            shown
         } else {
             theme::load_settings()
         };
@@ -642,6 +729,8 @@ impl YtMusicApp {
             output_devices: Vec::new(),
             output_devices_loading: false,
             show_artwork_overlay: false,
+            demo_overlay_idle: false,
+            overlay_awake: None,
             snapshot: initial_snapshot,
             telemetry,
             reactive_tracker: ReactiveTracker::default(),
@@ -688,7 +777,7 @@ impl YtMusicApp {
             liked_loading_more: false,
             liked_fetching_all: false,
             liked_error: None,
-            settings_show_advanced: false,
+            settings_tab: SettingsTab::default(),
             playlists: Vec::new(),
             playlists_loading: false,
             playlists_error: None,
@@ -706,6 +795,9 @@ impl YtMusicApp {
             last_submitted_query: String::new(),
             lyrics_state: LyricsUiState::default(),
             last_enriched_track_id: None,
+            awaited_track: None,
+            lyrics_lookup: None,
+            first_song_cued: false,
             pending_radio_for: None,
             last_autoplayed_track_id: None,
             scrub_dragging_ms: None,
@@ -724,6 +816,10 @@ impl YtMusicApp {
 
         if let Some(demo_view) = cli.demo_view {
             app.apply_demo_seed(ctx, demo_view, cli.demo_cover);
+            if cli.demo_reactive {
+                app.settings.music_reactive_enabled = true;
+                app.settings.music_reactive_level = ReactiveLevel::Vivid;
+            }
             if cli.demo_progress.is_some() {
                 // Place demo progress near ~56% so every Stitch concept showcases both played & unplayed sides!
                 let dur = app.snapshot.duration_ms.max(220_000);
@@ -795,12 +891,12 @@ impl YtMusicApp {
             && self.settings.animations_enabled
             && self.snapshot.current_track.is_some();
         let genre = if self.settings.custom_progress_bar_enabled { self.active_progress_genre() } else { self.progress_bar.track_genre() };
-        Theme::of(genre).filter(|_| wanted)
+        Theme::of(genre).filter(|t| wanted && self.tale.can_tell(*t))
     }
 
     fn update_tale(&mut self, ctx: &egui::Context, visible: bool, live: bool, snap: AudioTelemetrySnapshot) {
         let Some(theme) = self.tale_theme() else {
-            self.tale.retire();
+            self.tale.retire(ctx);
             return;
         };
         let Some(track) = self.snapshot.current_track.as_ref().filter(|_| visible) else { return };
@@ -1095,25 +1191,57 @@ impl YtMusicApp {
                 self.active_tab = NavTab::Playlists;
                 set_active_demo_track(2, 108_000); // Solaris Drift -> Warm Amber Gold
             }
+            DemoView::Playlist => {
+                self.active_tab = NavTab::Playlists;
+                set_active_demo_track(3, 71_000);
+                if let Some(list) = self.playlists.first().cloned() {
+                    self.playlist_detail = PlaylistDetailState {
+                        browse_id: Some(list.browse_id.clone()),
+                        detail: Some(PlaylistDetail {
+                            browse_id: list.browse_id.clone(),
+                            title: list.title.clone(),
+                            subtitle: list.track_count.clone().unwrap_or_default(),
+                            description: Some(list.subtitle.clone()),
+                            thumbnail_url: list.thumbnail_url.clone(),
+                            tracks: self.snapshot.queue.to_vec(),
+                            continuation: None,
+                        }),
+                        summary_fallback: Some(list),
+                        ..Default::default()
+                    };
+                }
+            }
+            DemoView::Guest => {
+                self.active_tab = NavTab::LikedSongs;
+                self.account = None;
+                self.liked_songs = None;
+                self.playlists.clear();
+                self.snapshot = Default::default();
+            }
             DemoView::Search => {
                 self.active_tab = NavTab::Search;
                 self.search_query = "Nora Vance".to_owned();
                 self.last_submitted_query = "Nora Vance".to_owned();
                 set_active_demo_track(1, 54_000); // Neon Pulse -> Neon Magenta
             }
+            DemoView::Queue | DemoView::LyricsPanel => {
+                self.active_tab = NavTab::Discover;
+                self.discover_mode = DiscoverMode::Home;
+                self.show_queue_drawer = view == DemoView::Queue;
+                self.show_karaoke_panel = view == DemoView::LyricsPanel;
+                set_active_demo_track(2, 49_050);
+            }
             DemoView::Karaoke => {
                 self.active_tab = NavTab::Karaoke;
-                self.settings.music_reactive_enabled = true;
-                self.settings.music_reactive_level = ReactiveLevel::Dynamic;
                 // Mid-line inside active lyric line (46_500..51_800) for Midnight Horizon
                 set_active_demo_track(0, 49_050);
             }
-            DemoView::Artwork => {
+            DemoView::Artwork | DemoView::Watch | DemoView::WatchIdle => {
                 self.active_tab = NavTab::Discover;
                 self.discover_mode = DiscoverMode::Home;
                 self.show_artwork_overlay = true;
-                self.settings.music_reactive_enabled = true;
-                self.settings.music_reactive_level = ReactiveLevel::Vivid;
+                self.settings.overlay_controls_hidden = view != DemoView::Artwork;
+                self.demo_overlay_idle = view == DemoView::WatchIdle;
                 set_active_demo_track(0, 49_050);
             }
             DemoView::Artist => {
@@ -1145,8 +1273,7 @@ impl YtMusicApp {
                 self.auth_modal.open = true;
                 self.auth_modal.detected_browsers = ytm_api::detect_installed_browsers();
                 self.auth_modal.show_manual = self.auth_modal.detected_browsers.is_empty();
-                self.snapshot.current_track = None;
-                self.snapshot.status = PlaybackStatus::Stopped;
+                self.snapshot = Default::default();
             }
             DemoView::Style => {
                 self.active_tab = NavTab::Discover;
@@ -1154,8 +1281,11 @@ impl YtMusicApp {
                 self.show_style_picker = true;
                 set_active_demo_track(0, 62_000);
             }
-            DemoView::Settings => {
+            DemoView::Settings | DemoView::SettingsTab(_) => {
                 self.active_tab = NavTab::Settings;
+                if let DemoView::SettingsTab(tab) = view {
+                    self.settings_tab = tab;
+                }
                 set_active_demo_track(0, 62_000);
                 // Seed representative artwork entries so cache stats show realistic metrics.
                 let seed_urls: Vec<String> = self
@@ -1231,6 +1361,7 @@ impl YtMusicApp {
                 .as_ref()
                 .map(|t| t.video_id.clone()),
             loading: false,
+            failed: false,
             lyrics: seed.lyrics,
             offset_ms: 0,
             last_active_idx: None,
@@ -1696,7 +1827,14 @@ impl YtMusicApp {
         if !self.demo_mode {
             let current_track = self.snapshot.current_track.clone();
             if let Some(track) = current_track {
-                if self.last_enriched_track_id.as_deref() != Some(track.video_id.as_str()) {
+                if self.awaited_track.as_ref().is_some_and(|(id, since)| {
+                    *id == track.video_id || since.elapsed() > Duration::from_secs(3)
+                }) {
+                    self.awaited_track = None;
+                }
+                if self.awaited_track.is_none()
+                    && self.last_enriched_track_id.as_deref() != Some(track.video_id.as_str())
+                {
                     let enqueue_radio = should_enqueue_radio_tracks(
                         self.settings.autoplay_radio,
                         self.pending_radio_for.as_deref(),
@@ -1711,15 +1849,7 @@ impl YtMusicApp {
                         self.last_autoplayed_track_id = Some(track.video_id.clone());
                     }
                     self.last_enriched_track_id = Some(track.video_id.clone());
-                    self.lyrics_state = LyricsUiState {
-                        video_id: Some(track.video_id.clone()),
-                        loading: true,
-                        lyrics: Lyrics::Unavailable,
-                        offset_ms: 0,
-                        last_active_idx: None,
-                        manual_scroll_until: None,
-                        force_resync: true,
-                    };
+                    self.lyrics_state = LyricsUiState::looking_for(&track.video_id);
                     let existing_queue = self.snapshot.queue.clone();
                     self.spawn_track_enrichment(ctx, track, enqueue_radio, existing_queue);
                 }
@@ -1889,6 +2019,7 @@ impl YtMusicApp {
                                 }
                             } else {
                                 self.liked_fetching_all = false;
+                                self.cue_first_song(&detail.tracks);
                                 self.liked_songs = Some(detail);
                             }
 
@@ -2066,10 +2197,7 @@ impl YtMusicApp {
                     if self.lyrics_state.video_id.as_deref() != Some(video_id.as_str()) {
                         continue;
                     }
-                    self.lyrics_state.loading = false;
-                    self.lyrics_state.lyrics = result.unwrap_or(Lyrics::Unavailable);
-                    self.lyrics_state.last_active_idx = None;
-                    self.lyrics_state.force_resync = true;
+                    self.lyrics_state.take(result);
                 }
                 AsyncResult::TrackRated {
                     video_id,
@@ -2503,6 +2631,64 @@ impl YtMusicApp {
         });
     }
 
+    /// Puts the first liked song on, ready to play. The engine leaves a song alone that is on already.
+    fn cue_first_song(&mut self, liked: &[Track]) {
+        if self.demo_mode || self.first_song_cued || liked.is_empty() {
+            return;
+        }
+        self.first_song_cued = true;
+        self.engine.send(AudioCommand::Cue {
+            queue: liked.to_vec(),
+            index: 0,
+        });
+    }
+
+    /// Looks for the words of `track`: on this computer, then everywhere else. `about` brings what
+    /// YouTube says about the song. When a source is out of reach, it is asked again a little later.
+    fn spawn_lyrics_lookup(
+        &mut self,
+        ctx: &egui::Context,
+        mut track: Track,
+        about: Option<tokio::sync::oneshot::Receiver<SongFacts>>,
+    ) {
+        if let Some(old) = self.lyrics_lookup.take() {
+            old.abort();
+        }
+        let client = self.client.clone();
+        let tx = self.async_tx.clone();
+        let ctx = ctx.clone();
+        let task = self.rt_handle.spawn(async move {
+            let video_id = track.video_id.clone();
+            let report = |result: Result<Lyrics, String>| {
+                let _ = tx.send(AsyncResult::LyricsLoaded {
+                    video_id: video_id.clone(),
+                    result,
+                });
+                ctx.request_repaint();
+            };
+            if let Some(saved) = client.saved_lyrics(&video_id).await {
+                report(Ok(saved));
+                return;
+            }
+            let facts = match about {
+                Some(about) => about.await.unwrap_or_default(),
+                None => SongFacts::of(&client, &track).await,
+            };
+            track.duration_secs = track.duration_secs.or(facts.duration_secs);
+            track.album = track.album.take().or(facts.album);
+            for wait in [0, 15, 60] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let found = client.get_lyrics(&track, facts.lyrics_browse_id.as_deref()).await;
+                let settled = found.is_ok();
+                report(found.map_err(|e| e.to_string()));
+                if settled {
+                    return;
+                }
+            }
+        });
+        self.lyrics_lookup = Some(task.abort_handle());
+    }
+
     fn spawn_track_enrichment(
         &mut self,
         ctx: &egui::Context,
@@ -2517,14 +2703,23 @@ impl YtMusicApp {
         let video_id = track.video_id.clone();
         let playlist_id = track.playlist_id.clone();
 
+        let (facts_tx, facts_rx) = tokio::sync::oneshot::channel();
+        self.spawn_lyrics_lookup(&ctx, track, Some(facts_rx));
+
         self.rt_handle.spawn(async move {
-            let next_res = client
+            let mut next_res = client
                 .get_next_queue(&video_id, playlist_id.as_deref())
                 .await;
-            let lyrics_browse_id = next_res
-                .as_ref()
-                .ok()
-                .and_then(|n| n.lyrics_browse_id.clone());
+            // Inside a playlist YouTube sometimes leaves the lyrics out.
+            let mut facts = SongFacts::from_next(&video_id, next_res.as_ref().ok());
+            if facts.lyrics_browse_id.is_none() && playlist_id.is_some() {
+                let alone = client.get_next_queue(&video_id, None).await;
+                facts = SongFacts::from_next(&video_id, alone.as_ref().ok()).or(facts);
+                if next_res.is_err() {
+                    next_res = alone;
+                }
+            }
+            let _ = facts_tx.send(facts);
 
             // Enqueue radio tracks directly into AudioEngineHandle on the Tokio runtime so
             // queue continuation never stalls if the user hides Resona to the tray before
@@ -2545,16 +2740,6 @@ impl YtMusicApp {
                 video_id: video_id.clone(),
                 already_enqueued_radio: enqueued_on_tokio,
                 result: next_res.map_err(|e| e.to_string()),
-            });
-            ctx.request_repaint();
-
-            let lyrics_res = client
-                .get_lyrics(&track, lyrics_browse_id.as_deref())
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncResult::LyricsLoaded {
-                video_id,
-                result: lyrics_res,
             });
             ctx.request_repaint();
         });
@@ -2912,15 +3097,8 @@ impl YtMusicApp {
                         self.snapshot.status = PlaybackStatus::Playing;
                     } else {
                         self.last_enriched_track_id = Some(track.video_id.clone());
-                        self.lyrics_state = LyricsUiState {
-                            video_id: Some(track.video_id.clone()),
-                            loading: true,
-                            lyrics: Lyrics::Unavailable,
-                            offset_ms: 0,
-                            last_active_idx: None,
-                            manual_scroll_until: None,
-                            force_resync: true,
-                        };
+                        self.awaited_track = Some((track.video_id.clone(), Instant::now()));
+                        self.lyrics_state = LyricsUiState::looking_for(&track.video_id);
                         let seed_queue = vec![track.clone()];
                         self.engine.send(AudioCommand::PlayTrack {
                             track: track.clone(),
@@ -3257,6 +3435,12 @@ impl YtMusicApp {
                 }
                 UiAction::CloseArtworkOverlay => {
                     self.show_artwork_overlay = false;
+                    self.overlay_awake = None;
+                }
+                UiAction::ToggleOverlayControls => {
+                    self.settings.overlay_controls_hidden = !self.settings.overlay_controls_hidden;
+                    self.overlay_awake = None;
+                    self.persist_settings();
                 }
                 UiAction::ToggleOutputPicker => {
                     self.show_output_picker = !self.show_output_picker;
@@ -3289,6 +3473,12 @@ impl YtMusicApp {
                 UiAction::AdjustLyricsOffset(delta_ms) => {
                     self.lyrics_state.offset_ms =
                         (self.lyrics_state.offset_ms + delta_ms).clamp(-10_000, 10_000);
+                }
+                UiAction::FindLyricsAgain => {
+                    if let Some(track) = self.snapshot.current_track.clone().filter(|_| !self.demo_mode) {
+                        self.lyrics_state = LyricsUiState::looking_for(&track.video_id);
+                        self.spawn_lyrics_lookup(ctx, track, None);
+                    }
                 }
                 UiAction::ResetLyricsOffset => {
                     self.lyrics_state.offset_ms = 0;
@@ -3331,6 +3521,18 @@ impl YtMusicApp {
                     self.settings.close_to_tray = enabled;
                     self.persist_settings();
                 }
+                UiAction::SetPower(power) => {
+                    power.apply(&mut self.settings);
+                    self.art_cache.set_always_high_res(self.settings.always_high_res_images);
+                    if !self.settings.animations_enabled {
+                        self.view_transition_started = None;
+                    }
+                    if !self.settings.custom_progress_bar_enabled && !self.settings.music_reactive_enabled {
+                        self.telemetry.set_enabled(false);
+                    }
+                    self.persist_settings();
+                    ctx.request_repaint();
+                }
                 UiAction::SetAnimationsEnabled(enabled) => {
                     self.settings.animations_enabled = enabled;
                     if !enabled {
@@ -3354,11 +3556,15 @@ impl YtMusicApp {
                 }
                 UiAction::SetMetalStageEnabled(enabled) => {
                     self.settings.metal_stage_enabled = enabled;
+                    // The scene needs a moving interface, so the switch alone must be enough.
+                    self.settings.animations_enabled |= enabled;
                     self.persist_settings();
                     ctx.request_repaint();
                 }
                 UiAction::SetStoryScenesEnabled(enabled) => {
                     self.settings.story_scenes_enabled = enabled;
+                    // The scene needs a moving interface, so the switch alone must be enough.
+                    self.settings.animations_enabled |= enabled;
                     self.persist_settings();
                     ctx.request_repaint();
                 }
@@ -3781,6 +3987,9 @@ impl YtMusicApp {
             if no_mods && i.key_pressed(egui::Key::ArrowDown) {
                 actions.push(UiAction::SetVolume((vol - 0.05).clamp(0.0, 1.0)));
             }
+            if no_mods_strict && self.show_artwork_overlay && i.key_pressed(egui::Key::H) {
+                actions.push(UiAction::ToggleOverlayControls);
+            }
             if no_mods_strict && i.key_pressed(egui::Key::M) {
                 actions.push(UiAction::ToggleMute);
             }
@@ -3794,6 +4003,9 @@ impl YtMusicApp {
                 actions.push(UiAction::ToggleSidebar);
             }
         });
+        if actions.iter().any(|a| matches!(a, UiAction::ToggleSidebar)) {
+            kit::stop_focus_step(ctx);
+        }
     }
 
     fn render_toast(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
@@ -3807,11 +4019,7 @@ impl YtMusicApp {
         }
 
         let palette = self.palette();
-        let border = if toast.is_error {
-            theme::DANGER
-        } else {
-            palette.primary
-        };
+        let is_error = toast.is_error;
         let msg = toast.message.clone();
         let suggest_sign_in = toast.suggest_sign_in;
         let remaining = toast.expires_at.saturating_duration_since(now);
@@ -3827,63 +4035,31 @@ impl YtMusicApp {
         egui::Area::new(egui::Id::new("toast_overlay"))
             .anchor(
                 Align2::RIGHT_BOTTOM,
-                Vec2::new(-20.0, -(self.player_bar_height() + 16.0) + slide_y),
+                Vec2::new(-20.0, -(self.player_bar_height() + 14.0) + slide_y),
             )
             .order(egui::Order::Foreground)
             .fade_in(false)
             .show(ctx, |ui| {
                 ui.multiply_opacity(alpha);
-                let (toast_top, toast_bot) = theme::elevated_surface_tones(&palette, 0.85);
-                theme::elevated_card_frame(
-                    ui,
-                    12.0,
-                    Margin::symmetric(14, 10),
-                    toast_top,
-                    toast_bot,
-                    border,
-                    1.2,
-                    40,
-                    10.0,
-                    |ui| {
-                        ui.set_max_width(max_toast_width);
-                        ui.horizontal(|ui| {
-                            let reserve = if suggest_sign_in { 112.0 } else { 32.0 };
-                            let text_max = (max_toast_width - reserve).max(160.0);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(text_max);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(msg)
-                                            .size(13.0)
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                            if suggest_sign_in {
-                                ui.add_space(6.0);
-                                if theme::accent_pill_button(ui, &palette, "Sign in").clicked() {
-                                    actions.push(UiAction::OpenAuthModal);
-                                    actions.push(UiAction::DismissToast);
-                                }
-                            }
-                            if icons::icon_button(
-                                ui,
-                                Icon::Close,
-                                22.0,
-                                10.5,
-                                theme::TEXT_MUTED,
-                                theme::TEXT_PRIMARY,
-                                None,
-                                "Dismiss",
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::DismissToast);
-                            }
-                        });
-                    },
-                );
+                kit::raised_frame(ui, &palette, 11.0, Margin::symmetric(14, 10), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (sticker, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+                        let (color, icon) = if is_error { (theme::DANGER, Icon::Info) } else { (palette.pop, Icon::Check) };
+                        kit::paint_icon_sticker(ui.painter(), sticker, color, icon, -0.09);
+                        let room = (max_toast_width - if suggest_sign_in { 190.0 } else { 90.0 }).max(160.0);
+                        let galley = ui.painter().layout(msg, egui::FontId::proportional(14.0), theme::TEXT_PRIMARY, room);
+                        let (at, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                        ui.painter().galley(at.min, galley, theme::TEXT_PRIMARY);
+                        if suggest_sign_in && kit::small_key(ui, &palette, Some(Icon::SignIn), "Sign in", kit::Tone::Accent).clicked() {
+                            actions.push(UiAction::OpenAuthModal);
+                            actions.push(UiAction::DismissToast);
+                        }
+                        if icons::icon_button(ui, Icon::Close, 26.0, 11.0, theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, None, "Dismiss").clicked() {
+                            actions.push(UiAction::DismissToast);
+                        }
+                    });
+                });
             });
     }
 
@@ -4216,29 +4392,16 @@ impl eframe::App for YtMusicApp {
         let mut actions = Vec::new();
         self.handle_keyboard_shortcuts(ctx, &mut actions);
 
-        // 0. Seamless full-viewport obsidian canvas + reactive album-art ambient wash behind ALL panels
+        // 0. The wall behind everything
         let palette = self.palette();
         let screen_rect = ctx.content_rect().expand(1.0);
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
-        bg_painter.rect_filled(screen_rect, egui::CornerRadius::ZERO, palette.bg_canvas);
-        let (wash_boost, wash_heat) = if reactive_frame.active {
-            (
-                (reactive_frame.bass * 0.55
-                    + reactive_frame.rms * 0.30
-                    + reactive_frame.drop_flash * 0.35)
-                    * reactive_frame.intensity,
-                reactive_frame.heat * reactive_frame.intensity,
-            )
+        let beat = if reactive_frame.active {
+            (reactive_frame.bass * 0.55 + reactive_frame.rms * 0.30 + reactive_frame.drop_flash * 0.35) * reactive_frame.intensity
         } else {
-            (0.0, 0.0)
+            0.0
         };
-        theme::paint_canvas_ambient_wash_reactive(
-            &bg_painter,
-            screen_rect,
-            &palette,
-            wash_boost,
-            wash_heat,
-        );
+        kit::paint_wall(&bg_painter, screen_rect, &palette, beat);
 
         // 1. Fixed bottom player bar
         views::player_bar::render(self, ctx, &mut actions);
@@ -4362,6 +4525,7 @@ impl eframe::App for YtMusicApp {
                 gallery.destroy_gl(gl);
             }
             self.metal_stage.destroy_gl(gl);
+            self.tale.destroy_gl(gl);
         }
         self.flush_debounced_volume_save(true);
         self.cancel_browser_sign_in();
@@ -4524,6 +4688,39 @@ mod tests {
             title: format!("Track {id}"),
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn a_later_lookup_never_takes_words_away() {
+        use ytm_core::{LyricLine, LyricsSource};
+        let timed = Lyrics::Synced { lines: vec![LyricLine::default()], source: LyricsSource::LrcLib };
+        let plain = Lyrics::Plain { text: "la".into(), source: LyricsSource::LrcLib };
+        let mut state = LyricsUiState::looking_for("a");
+        assert!(state.loading && !state.failed);
+
+        state.take(Err("offline".into()));
+        assert!(!state.loading && state.failed);
+        state.take(Ok(plain.clone()));
+        assert!(!state.failed && state.lyrics == plain);
+        state.take(Ok(timed.clone()));
+        for worse in [Ok(plain), Ok(Lyrics::Unavailable), Err("offline".into())] {
+            state.take(worse);
+            assert_eq!(state.lyrics, timed);
+        }
+    }
+
+    #[test]
+    fn what_is_known_about_a_song_is_put_together() {
+        let next = ytm_core::NextQueue {
+            tracks: vec![Track { video_id: "x".into(), duration_secs: Some(9), ..Track::default() }, Track { video_id: "a".into(), duration_secs: Some(200), ..Track::default() }],
+            lyrics_browse_id: None,
+            like_status: None,
+        };
+        let inside = SongFacts::from_next("a", Some(&next));
+        assert_eq!((inside.duration_secs, inside.lyrics_browse_id.as_deref()), (Some(200), None));
+        let alone = SongFacts { lyrics_browse_id: Some("MPLYt".into()), ..SongFacts::default() };
+        let both = alone.or(inside);
+        assert_eq!((both.duration_secs, both.lyrics_browse_id.as_deref()), (Some(200), Some("MPLYt")));
     }
 
     #[test]

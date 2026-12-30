@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 use egui::load::SizedTexture;
 use egui::{
     Color32, ColorImage, CornerRadius, Image, Rect, TextureHandle, TextureId, TextureOptions, Ui,
-    pos2,
 };
 use image::imageops::FilterType;
 use tokio::runtime::Handle;
@@ -212,6 +211,11 @@ impl ArtCache {
             .map(|(id, _)| id)
     }
 
+    /// A thumbnail for something that paints it itself, and how far it is faded in.
+    pub fn photo(&mut self, ctx: &egui::Context, url: &str) -> Option<(TextureId, f32)> {
+        self.get_or_request_with_timestamp(url, ctx).map(|(id, since)| (id, anim::art_fade_alpha(ctx, since)))
+    }
+
     fn get_or_request_with_timestamp(
         &mut self,
         url: &str,
@@ -275,7 +279,6 @@ impl ArtCache {
     }
 
     /// Returns `(TextureId, [w, h])` for a wide banner image (preserving wide aspect ratio).
-    #[allow(dead_code)]
     pub fn get_or_request_banner(
         &mut self,
         url: &str,
@@ -481,48 +484,6 @@ impl ArtCache {
             }
         }
         self.paint_standard_thumbnail(ui, rect, url, corner_radius, fallback_seed);
-    }
-
-    /// Paints a wide hero banner with aspect-preserving cover-fit cropping (no distortion)
-    /// and smooth ~180ms load fade-in. Returns `true` if a texture was painted.
-    pub fn paint_banner(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        url: Option<&str>,
-        corner_radius: CornerRadius,
-    ) -> bool {
-        let Some((tex_id, [tw, th], loaded_at)) =
-            url.and_then(|u| self.get_or_request_banner_with_timestamp(u, ui.ctx()))
-        else {
-            return false;
-        };
-        if tw == 0 || th == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return false;
-        }
-
-        let tex_aspect = tw as f32 / th as f32;
-        let rect_aspect = rect.width() / rect.height();
-        let uv = if tex_aspect > rect_aspect {
-            let keep = rect_aspect / tex_aspect;
-            let pad = (1.0 - keep) * 0.5;
-            Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
-        } else {
-            let keep = tex_aspect / rect_aspect;
-            // Bias slightly toward upper-middle for artist portraits/banners
-            let pad_top = (1.0 - keep) * 0.35;
-            Rect::from_min_max(pos2(0.0, pad_top), pos2(1.0, (pad_top + keep).min(1.0)))
-        };
-
-        let alpha = anim::art_fade_alpha(ui.ctx(), loaded_at);
-        let mut img = Image::from_texture(SizedTexture::new(tex_id, rect.size()))
-            .uv(uv)
-            .corner_radius(corner_radius);
-        if alpha < 0.999 {
-            img = img.tint(Color32::from_white_alpha((alpha * 255.0).round() as u8));
-        }
-        img.paint_at(ui, rect);
-        true
     }
 
     pub fn has_in_flight(&self) -> bool {

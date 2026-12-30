@@ -1,520 +1,172 @@
-use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, TextEdit, Ui, Vec2, vec2,
-};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2};
 use ytm_core::{ArtistSummary, HomeItem, SearchFilter};
 
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::kit::{self, Tone};
+use crate::media;
 use crate::theme::{self, AlbumPalette};
-use crate::views;
+use crate::views::{self, HeroArt, place};
 
-/// Search page: nav history, rounded search input (Enter + Ctrl+F), filter pills,
-/// featured Top Artist / Top Result card, clickable Artists shelf, Songs, and Playlists & Albums.
 pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
+    Frame::new().inner_margin(views::PAGE_MARGIN).show(ui, |ui| {
+        views::page_header(app, ui, actions, place::SEARCH, "Search", |_, _| {});
+        if render_field(app, ui, &palette) {
+            actions.push(UiAction::SubmitSearch);
+        }
+        ui.add_space(11.0);
+        let filters = [
+            (SearchFilter::All, None, "Everything"),
+            (SearchFilter::Songs, None, "Songs"),
+            (SearchFilter::Artists, None, "Artists"),
+            (SearchFilter::Albums, None, "Albums"),
+            (SearchFilter::Playlists, None, "Playlists"),
+        ];
+        if let Some(filter) = kit::deck(ui, &palette, &filters, app.search_filter, 32.0) {
+            actions.push(UiAction::SetSearchFilter(filter));
+        }
+        ui.add_space(18.0);
 
-    Frame::new()
-        .inner_margin(Margin::symmetric(28, 20))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                views::render_nav_history_buttons(app, ui, actions);
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Search")
-                        .size(25.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-            });
-            ui.add_space(12.0);
+        if let Some(err) = app.search_error.clone() {
+            views::render_error_banner(ui, &palette, &format!("The search did not work. {err}"), || actions.push(UiAction::SubmitSearch));
+            ui.add_space(14.0);
+        }
+        if app.search_loading {
+            kit::loading(ui, &palette, "Flipping through the records");
+            return;
+        }
+        let Some(results) = app.search_results.clone() else {
+            kit::notice(ui, &palette, place::SEARCH, "What do you want to hear?", "Type a song, an artist or an album and press Enter. Ctrl+F brings you here from anywhere.");
+            return;
+        };
+        if results.top_result.is_none() && results.top_artist.is_none() && results.tracks.is_empty() && results.artists.is_empty() && results.playlists.is_empty() {
+            kit::notice(ui, &palette, place::SEARCH, "Nothing found", "Check the spelling, or pick \u{201c}Everything\u{201d} above to look in all shelves.");
+            return;
+        }
 
-            // Recessed Obsidian Studio search well
-            let mut trigger_search = false;
-            theme::recessed_well_frame(
-                ui,
-                12.0,
-                Margin::symmetric(14, 8),
-                palette.bg_sidebar,
-                palette.border_strong,
-                |ui| {
-                    ui.set_width(ui.available_width().min(700.0));
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                        icons::paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(ir.center(), Vec2::splat(16.0)),
-                            Icon::Search,
-                            theme::TEXT_MUTED,
+        ScrollArea::vertical().id_salt("search_results_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            let width = (ui.available_width() - 8.0).min(900.0);
+            if let Some(artist) = &results.top_artist {
+                render_top_artist(app, ui, artist, width, actions);
+                ui.add_space(24.0);
+            } else if let Some(top) = &results.top_result {
+                match top {
+                    HomeItem::Track(track) => views::render_song_poster(app, ui, track, width, "Best match", actions),
+                    HomeItem::Playlist(list) => {
+                        let list_pal = list.thumbnail_url.as_deref().and_then(|u| app.art_cache.palette(u)).unwrap_or(palette);
+                        views::hero(
+                            app,
+                            ui,
+                            &list_pal,
+                            width,
+                            HeroArt::of_list(list),
+                            &list.title,
+                            |_, ui, _| {
+                                ui.label(RichText::new(views::plain_facts(&list.subtitle)).size(15.0).color(theme::TEXT_SECONDARY));
+                            },
+                            |_, ui, actions| {
+                                if kit::key(ui, &list_pal, Some(Icon::Playlist), "Look inside", Tone::Accent).clicked() {
+                                    actions.push(UiAction::OpenPlaylist { summary: list.clone(), return_to: NavTab::Search });
+                                }
+                            },
+                            actions,
                         );
-                        ui.add_space(4.0);
-
-                        let edit_w = (ui.available_width() - 96.0).max(160.0);
-                        let resp = ui.add_sized(
-                            vec2(edit_w, 26.0),
-                            TextEdit::singleline(&mut app.search_query)
-                                .frame(false)
-                                .hint_text(
-                                    RichText::new("Search songs, artists, albums, or playlists…")
-                                        .color(theme::TEXT_MUTED),
-                                )
-                                .font(egui::FontId::proportional(14.5)),
-                        );
-
-                        if app.focus_search_input {
-                            resp.request_focus();
-                            app.focus_search_input = false;
-                        }
-
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            trigger_search = true;
-                        }
-
-                        if !app.search_query.is_empty()
-                            && icons::icon_button(
-                                ui,
-                                Icon::Close,
-                                24.0,
-                                12.0,
-                                theme::TEXT_MUTED,
-                                theme::TEXT_PRIMARY,
-                                None,
-                                "Clear",
-                            )
-                            .clicked()
-                        {
-                            app.search_query.clear();
-                        }
-
-                        if theme::accent_pill_button(ui, &palette, "Search").clicked() {
-                            trigger_search = true;
-                        }
-                    });
-                },
-            );
-
-            if trigger_search {
-                actions.push(UiAction::SubmitSearch);
-            }
-
-            ui.add_space(12.0);
-
-            // Filter pills
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                let filters = [
-                    (SearchFilter::All, "All"),
-                    (SearchFilter::Songs, "Songs"),
-                    (SearchFilter::Artists, "Artists"),
-                    (SearchFilter::Albums, "Albums"),
-                    (SearchFilter::Playlists, "Playlists"),
-                ];
-                for (filter, label) in filters {
-                    if theme::pill_button(ui, &palette, label, app.search_filter == filter)
-                        .clicked()
-                    {
-                        actions.push(UiAction::SetSearchFilter(filter));
                     }
                 }
-            });
-
-            ui.add_space(18.0);
-
-            if let Some(err) = app.search_error.clone() {
-                views::render_error_banner(
-                    ui,
-                    &palette,
-                    &format!("Search failed: {err}"),
-                    || actions.push(UiAction::SubmitSearch),
-                );
-                ui.add_space(12.0);
+                ui.add_space(24.0);
             }
 
-            if app.search_loading {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Searching YouTube Music…")
-                            .size(14.0)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                });
-                return;
+            if !results.tracks.is_empty() {
+                kit::section(ui, "Songs");
+                ui.add_space(4.0);
+                ui.scope(|ui| views::track_list(app, ui, &results.tracks, true, |i| UiAction::PlayTrackWithRadio(results.tracks[i].clone()), actions));
+                ui.add_space(24.0);
             }
-
-            let Some(results) = app.search_results.clone() else {
-                ui.add_space(36.0);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
-                    icons::paint_icon(ui.painter(), r, Icon::Search, theme::TEXT_MUTED);
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Find any track, album, artist, or playlist")
-                            .size(16.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Press Enter to search · Use Ctrl+F anytime to jump here")
-                            .size(13.0)
-                            .color(theme::TEXT_MUTED),
-                    );
+            if !results.artists.is_empty() {
+                views::shelf(ui, &palette, "search_artists", "Artists", |ui| {
+                    for artist in &results.artists {
+                        views::render_artist_card(app, ui, artist, actions);
+                    }
                 });
-                return;
-            };
-
-            if results.top_result.is_none()
-                && results.top_artist.is_none()
-                && results.tracks.is_empty()
-                && results.artists.is_empty()
-                && results.playlists.is_empty()
-            {
-                ui.label(
-                    RichText::new(
-                        "No matching results found. Try a broader query or switch filters.",
-                    )
-                    .size(14.0)
-                    .color(theme::TEXT_MUTED),
-                );
-                return;
             }
-
-            ScrollArea::vertical()
-                .id_salt("search_results_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // Featured Top Result (Artist OR Song/Collection)
-                    if let Some(top_artist) = &results.top_artist {
-                        theme::section_header(ui, "Top Result", None);
-                        ui.add_space(10.0);
-                        render_top_artist(app, ui, top_artist, &palette, actions);
-                        ui.add_space(22.0);
-                    } else if let Some(top) = &results.top_result {
-                        theme::section_header(ui, "Top Result", None);
-                        ui.add_space(10.0);
-                        render_top_result(app, ui, top, &palette, actions);
-                        ui.add_space(22.0);
-                    }
-
-                    // Clickable Artists section
-                    if !results.artists.is_empty() {
-                        let count = format!("{} artists", results.artists.len());
-                        theme::section_header(ui, "Artists", Some(&count));
-                        ui.add_space(10.0);
-
-                        ScrollArea::horizontal()
-                            .id_salt("search_artists_shelf")
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add_space(7.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(8.0);
-                                        ui.spacing_mut().item_spacing.x = 16.0;
-                                        for artist in &results.artists {
-                                            views::render_artist_card(app, ui, artist, actions);
-                                        }
-                                        ui.add_space(10.0);
-                                    });
-                                    ui.add_space(16.0);
-                                });
-                            });
-                        ui.add_space(14.0);
-                    }
-
-                    // Songs list (with clickable artists on every row!)
-                    if !results.tracks.is_empty() {
-                        let count = format!("{} tracks", results.tracks.len());
-                        theme::section_header(ui, "Songs", Some(&count));
-                        ui.add_space(10.0);
-
-                        for (idx, track) in results.tracks.iter().enumerate() {
-                            let track_clone = track.clone();
-                            views::render_track_row(
-                                app,
-                                ui,
-                                idx,
-                                track,
-                                true,
-                                move || UiAction::PlayTrackWithRadio(track_clone),
-                                actions,
-                            );
-                        }
-                        ui.add_space(22.0);
-                    }
-
-                    // Playlists & Albums
-                    if !results.playlists.is_empty() {
-                        let count = format!("{} collections", results.playlists.len());
-                        theme::section_header(ui, "Playlists & Albums", Some(&count));
-                        ui.add_space(10.0);
-
-                        let card_stride = 186.0;
-                        let cols = (((ui.available_width() - 16.0) / card_stride).floor() as usize).max(1);
-                        ui.add_space(4.0);
-                        for row in results.playlists.chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.add_space(8.0);
-                                ui.spacing_mut().item_spacing.x = 16.0;
-                                for pl in row {
-                                    views::render_playlist_card(
-                                        app,
-                                        ui,
-                                        pl,
-                                        NavTab::Search,
-                                        actions,
-                                    );
-                                }
-                            });
-                            ui.add_space(18.0);
-                        }
-                    }
-                });
+            if !results.playlists.is_empty() {
+                kit::section(ui, "Playlists and albums");
+                ui.add_space(6.0);
+                views::playlists::card_grid(app, ui, &results.playlists, NavTab::Search, actions);
+            }
         });
+    });
 }
 
-fn render_top_artist(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    artist: &ArtistSummary,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let card_pal = artist
-        .thumbnail_url
-        .as_deref()
-        .and_then(|u| app.art_cache.palette(u))
-        .unwrap_or(*palette);
+/// The search field. Returns `true` when the search should start.
+fn render_field(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette) -> bool {
+    let mut go = false;
+    let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 8.0).min(760.0), 52.0), Sense::hover());
+    kit::paint_tray(ui.painter(), rect, 13.0, palette);
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 7.0))).layout(Layout::left_to_right(Align::Center)));
+    let ui = &mut row;
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (icon, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+    icons::paint_icon(ui.painter(), Rect::from_center_size(icon.center(), Vec2::splat(20.0)), Icon::Search, theme::TEXT_SECONDARY);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if kit::key(ui, palette, None, "Search", Tone::Accent).clicked() {
+            go = true;
+        }
+        if !app.search_query.is_empty() && icons::icon_button(ui, Icon::Close, 30.0, 13.0, theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, None, "Clear").clicked() {
+            app.search_query.clear();
+            app.focus_search_input = true;
+        }
+        let edit = ui.add_sized(
+            vec2(ui.available_width(), 30.0),
+            TextEdit::singleline(&mut app.search_query)
+                .frame(false)
+                .vertical_align(Align::Center)
+                .hint_text(RichText::new("Songs, artists, albums, playlists").color(theme::TEXT_MUTED))
+                .font(egui::FontId::proportional(18.0)),
+        );
+        if app.focus_search_input {
+            edit.request_focus();
+            app.focus_search_input = false;
+        }
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            go = true;
+        }
+        if edit.has_focus() {
+            ui.painter().with_clip_rect(Rect::EVERYTHING).rect_stroke(rect, CornerRadius::same(13), egui::Stroke::new(2.0_f32, palette.primary), egui::StrokeKind::Outside);
+        }
+    });
+    go
+}
 
-    let card_w = ui.available_width().min(560.0);
-    let card_h_id = ui.id().with("top_artist_h");
-    let prev_h = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<f32>(card_h_id))
-        .unwrap_or(126.0);
-    let bg_rect = Rect::from_min_size(ui.cursor().min, vec2(card_w, prev_h));
-    theme::paint_hero_card_backdrop(ui.painter(), bg_rect, 14.0, &card_pal);
-
-    let resp = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width((card_w - 32.0).max(200.0));
-            ui.horizontal(|ui| {
-                let (avatar_rect, av_resp) =
-                    ui.allocate_exact_size(Vec2::splat(92.0), Sense::click());
-                let av_resp = av_resp.on_hover_cursor(CursorIcon::PointingHand);
-                ui.painter().circle_filled(
-                    avatar_rect.center() + vec2(0.0, 4.0),
-                    49.0,
-                    Color32::from_black_alpha(72),
-                );
-                ui.painter().circle_filled(
-                    avatar_rect.center(),
-                    48.0,
-                    card_pal.primary_alpha(44),
-                );
-                if let Some(url) = artist.thumbnail_url.as_deref() {
-                    app.art_cache.paint_thumbnail(
-                        ui,
-                        avatar_rect,
-                        Some(url),
-                        CornerRadius::same(46),
-                        &artist.browse_id,
-                    );
-                } else {
-                    icons::paint_artist_placeholder(
-                        ui.painter(),
-                        avatar_rect,
-                        &card_pal,
-                        &artist.name,
-                    );
+fn render_top_artist(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, width: f32, actions: &mut Vec<UiAction>) {
+    let room = app.palette();
+    let palette = artist.thumbnail_url.as_deref().and_then(|u| app.art_cache.palette(u)).unwrap_or(room);
+    let out = kit::poster_frame(ui, &palette, egui::Margin::same(20), None, |ui| {
+        ui.set_width(width - 40.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(134.0, 162.0), Sense::hover());
+            let pass = Rect::from_min_size(rect.min + vec2(2.0, 14.0), vec2(130.0, media::pass_height(130.0, false)));
+            media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, None, &palette, 0.0, 0.0);
+            ui.add_space(20.0);
+            ui.vertical(|ui| {
+                ui.add_space(12.0);
+                let galley = kit::layout_rows(ui, &artist.name, kit::display(34.0), theme::TEXT_PRIMARY, ui.available_width(), 1);
+                let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                ui.painter().galley(at.min, galley, theme::TEXT_PRIMARY);
+                if !artist.subtitle.is_empty() {
+                    ui.label(RichText::new(views::plain_facts(&artist.subtitle)).size(14.0).color(theme::TEXT_SECONDARY));
                 }
-                ui.painter().circle_stroke(
-                    avatar_rect.center(),
-                    46.5,
-                    Stroke::new(1.8_f32, card_pal.primary),
-                );
-
-                if av_resp.clicked() {
+                ui.add_space(8.0);
+                if kit::key(ui, &palette, Some(Icon::Artist), "Open artist", Tone::Accent).clicked() {
                     actions.push(UiAction::OpenArtist {
                         name: artist.name.clone(),
-                        browse_id: if artist.browse_id.is_empty() {
-                            None
-                        } else {
-                            Some(artist.browse_id.clone())
-                        },
+                        browse_id: (!artist.browse_id.is_empty()).then(|| artist.browse_id.clone()),
                     });
                 }
-
-                ui.add_space(16.0);
-                ui.vertical(|ui| {
-                    theme::badge(ui, &card_pal, "ARTIST", true);
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(&artist.name)
-                            .size(20.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    if !artist.subtitle.is_empty() {
-                        ui.label(
-                            RichText::new(&artist.subtitle)
-                                .size(12.8)
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    if theme::accent_pill_button(ui, &card_pal, "Open Artist Page").clicked() {
-                        actions.push(UiAction::OpenArtist {
-                            name: artist.name.clone(),
-                            browse_id: if artist.browse_id.is_empty() {
-                                None
-                            } else {
-                                Some(artist.browse_id.clone())
-                            },
-                        });
-                    }
-                });
             });
         });
-
-    let actual_h = resp.response.rect.height();
-    ui.ctx().data_mut(|d| d.insert_temp(card_h_id, actual_h));
-    if (actual_h - prev_h).abs() > 0.5 {
-        ui.ctx().request_repaint();
-    }
-}
-
-fn render_top_result(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    item: &HomeItem,
-    palette: &AlbumPalette,
-    actions: &mut Vec<UiAction>,
-) {
-    let card_pal = match item {
-        HomeItem::Track(t) => t
-            .thumbnail_url
-            .as_deref()
-            .and_then(|u| app.art_cache.palette(u))
-            .unwrap_or(*palette),
-        HomeItem::Playlist(pl) => pl
-            .thumbnail_url
-            .as_deref()
-            .and_then(|u| app.art_cache.palette(u))
-            .unwrap_or(*palette),
-    };
-
-    let (top_fill, bot_fill) = theme::elevated_surface_tones(&card_pal, 0.2);
-    theme::elevated_card_frame(
-        ui,
-        12.0,
-        Margin::same(16),
-        top_fill,
-        bot_fill,
-        card_pal.border_strong,
-        1.0,
-        36,
-        7.5,
-        |ui| {
-            ui.set_max_width(560.0);
-            ui.horizontal(|ui| match item {
-                HomeItem::Track(track) => {
-                    let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-                    theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 5.5, 1.0);
-                    app.art_cache.paint_thumbnail(
-                        ui,
-                        art_rect,
-                        track.thumbnail_url.as_deref(),
-                        CornerRadius::same(8),
-                        &track.video_id,
-                    );
-                    theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        theme::badge(ui, &card_pal, "SONG", true);
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&track.title)
-                                .size(18.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        ui.horizontal(|ui| {
-                            let links = track.artist_links();
-                            views::clickable_artists_line(
-                                ui,
-                                &card_pal,
-                                &links,
-                                13.0,
-                                theme::TEXT_SECONDARY,
-                                actions,
-                            );
-                            ui.label(
-                                RichText::new(format!("· {}", track.duration_display()))
-                                    .size(12.5)
-                                    .color(theme::TEXT_MUTED),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if theme::accent_pill_button(ui, &card_pal, "Play").clicked() {
-                                actions.push(UiAction::PlayTrackWithRadio(track.clone()));
-                            }
-                            if theme::pill_button(ui, &card_pal, "Play Next", false).clicked() {
-                                actions.push(UiAction::PlayNext(track.clone()));
-                            }
-                            if theme::pill_button(ui, &card_pal, "Add to Queue", false).clicked() {
-                                actions.push(UiAction::Enqueue(track.clone()));
-                            }
-                        });
-                    });
-                }
-                HomeItem::Playlist(pl) => {
-                    let (art_rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-                    theme::paint_soft_shadow(ui.painter(), art_rect, 8.0, 5.5, 1.0);
-                    app.art_cache.paint_thumbnail(
-                        ui,
-                        art_rect,
-                        pl.thumbnail_url.as_deref(),
-                        CornerRadius::same(8),
-                        &pl.browse_id,
-                    );
-                    theme::paint_artwork_sheen_border(ui.painter(), art_rect, 8.0);
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        theme::badge(ui, &card_pal, "COLLECTION", false);
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&pl.title)
-                                .size(18.0)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                        if !pl.subtitle.is_empty() {
-                            ui.label(
-                                RichText::new(&pl.subtitle)
-                                    .size(13.0)
-                                    .color(theme::TEXT_SECONDARY),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if theme::accent_pill_button(ui, &card_pal, "Open Playlist").clicked()
-                            {
-                                actions.push(UiAction::OpenPlaylist {
-                                    summary: pl.clone(),
-                                    return_to: NavTab::Search,
-                                });
-                            }
-                        });
-                    });
-                }
-            });
-        },
-    );
+    });
+    let half = ui.painter().layout_no_wrap("Best match".to_owned(), kit::bold(13.5), Color32::WHITE).size().x * 0.5;
+    kit::paint_word_sticker(ui.painter(), out.response.rect.right_top() + vec2(-(16.0 + half), 24.0), "Best match", palette.pop, 13.5, 0.07);
 }

@@ -1,12 +1,15 @@
-//! Stories in pixels for the full-screen artwork view: a voyage for chiptunes, a night in the
-//! graveyard for goth. Every play of a song gives another story: [`script`] cuts the song into
-//! chapters by its loudness, [`voyage`] and [`night`] choose a scene for each of them and act it
-//! out, and [`teller`] does the work on its own thread.
+//! Stories for the full-screen artwork view: a voyage for chiptunes and a night in the graveyard for
+//! goth, both in pixels, a journey with a fallen star for cinematic music, in ink, and a night in a
+//! neon quarter for synthwave, in 3D. Every play of a song gives another story: [`script`] cuts the
+//! song into chapters by its loudness, [`voyage`], [`night`], [`heavens`] and [`neon`] choose a scene
+//! for each of them and act it out, and [`teller`] does the work on its own thread.
 //!
 //! Nothing here runs, and no memory is held, unless that view is open.
 
 pub mod canvas;
 pub mod cloth;
+pub mod heavens;
+pub mod neon;
 pub mod night;
 pub mod script;
 pub mod teller;
@@ -16,12 +19,14 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot, SongLoudnessStatus};
-use egui::{Color32, ColorImage, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use egui::{Color32, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 
 use crate::progress_bar::ProgressGenre;
 use crate::progress_bar::audio::{BarAudio, Listener};
+use heavens::{gpu::Gpu, pen::Sheet};
+use neon::{film::Film, model::Library};
 use script::Chapter;
-use teller::{Beat, Order, Start, Teller};
+use teller::{Beat, Order, Page, Start, Teller};
 
 /// Length of one step of the story in seconds.
 pub const DT: f32 = 1.0 / 60.0;
@@ -34,6 +39,8 @@ const MAX_QUEUE: usize = 9;
 pub enum Theme {
     Voyage,
     Night,
+    Stars,
+    Neon,
 }
 
 impl Theme {
@@ -41,6 +48,8 @@ impl Theme {
         match genre {
             ProgressGenre::ChiptunePixel => Some(Theme::Voyage),
             ProgressGenre::GothDarkwave => Some(Theme::Night),
+            ProgressGenre::CinematicScore => Some(Theme::Stars),
+            ProgressGenre::SynthwaveRetro => Some(Theme::Neon),
             _ => None,
         }
     }
@@ -69,6 +78,13 @@ impl Frame {
         let cell = (size.y / TALL).min(size.x / NARROWEST).round().max((size.x * size.y / MOST_PIXELS).sqrt().ceil()).max(1.0);
         let gap = DECK.min(view.x - 64.0).max(0.0) * pixels_per_point / cell;
         (cell as i32, Self { w: (size.x / cell).ceil() as i32, h: (size.y / cell).ceil() as i32, gap })
+    }
+
+    /// The same for a story that is printed: always equally high, the graphics card does the rest.
+    pub fn print(view: Vec2) -> Self {
+        let high = heavens::pen::TALL;
+        let k = high / view.y.max(1.0);
+        Self { w: (view.x * k).round().clamp(200.0, 8000.0) as i32, h: high as i32, gap: DECK.min(view.x - 64.0).max(0.0) * k }
     }
 }
 
@@ -155,7 +171,15 @@ pub struct Tale {
     /// Eases to a freeze-frame when paused and back to full speed on play.
     speed: f32,
     last: Option<Instant>,
-    fresh: Option<Arc<ColorImage>>,
+    fresh: Option<Page>,
+    /// The page the graphics card prints, for stories in ink.
+    sheet: Option<Arc<Sheet>>,
+    press: Arc<Gpu>,
+    /// The film the graphics card shows, for the story in the neon quarter.
+    film: Option<(Arc<Film>, Arc<Library>)>,
+    projector: Arc<neon::gpu::Gpu>,
+    /// Cover of the song, for scenes in which it hangs on a wall.
+    pub cover: Option<egui::TextureId>,
     texture: Option<TextureHandle>,
     title: Option<Rect>,
     failed: bool,
@@ -178,7 +202,10 @@ impl Tale {
         if self.last.replace(input.now).is_none() {
             self.speed = f32::from(u8::from(input.playing));
         }
-        let (cell, frame) = Frame::fit(input.view, input.pixels_per_point);
+        let (cell, frame) = match theme {
+            Theme::Stars | Theme::Neon => (1, Frame::print(input.view)),
+            _ => Frame::fit(input.view, input.pixels_per_point),
+        };
         let mut start = self.keep_time(input);
         match self.now {
             Some((t, f)) if t == theme => {
@@ -290,13 +317,49 @@ impl Tale {
         }
     }
 
-    /// Shows the newest picture. `title` is the area that needs a calm background.
-    pub fn paint(&mut self, painter: &egui::Painter, rect: Rect, title: Rect) {
-        if let Some(image) = self.fresh.take() {
-            match &mut self.texture {
-                Some(t) => t.set(image, TextureOptions::NEAREST),
-                None => self.texture = Some(painter.ctx().load_texture("tale", image, TextureOptions::NEAREST)),
+    /// Shows the newest picture. `title` is the area that needs a calm background, if there is one.
+    pub fn paint(&mut self, painter: &egui::Painter, rect: Rect, title: Option<Rect>) {
+        if let Some(page) = &self.fresh {
+            // Another kind of story: the graphics card can forget the one before.
+            if !matches!(page, Page::Print(_)) && self.sheet.take().is_some() {
+                painter.add(self.press.retire(rect));
             }
+            if !matches!(page, Page::Film(..)) && self.film.take().is_some() {
+                painter.add(self.projector.retire(rect));
+            }
+        }
+        match self.fresh.take() {
+            Some(Page::Pixels(image)) => {
+                match &mut self.texture {
+                    Some(t) => t.set(image, TextureOptions::NEAREST),
+                    None => self.texture = Some(painter.ctx().load_texture("tale", image, TextureOptions::NEAREST)),
+                }
+            }
+            Some(Page::Print(sheet)) => {
+                self.sheet = Some(sheet);
+                self.texture = None;
+            }
+            Some(Page::Film(film, library)) => {
+                self.film = Some((film, library));
+                self.texture = None;
+            }
+            None => {}
+        }
+        if let Some((film, library)) = &self.film {
+            // As wide as the view, or cut off at the sides until the next picture fits.
+            let wide = rect.width().max(rect.height() * film.aspect);
+            let page = Rect::from_center_size(rect.center(), vec2(wide, wide / film.aspect.max(0.01)));
+            self.title = title.map(|r| Rect::from_min_max(((r.min - page.min) / page.size()).to_pos2(), ((r.max - page.min) / page.size()).to_pos2()));
+            painter.with_clip_rect(rect).add(self.projector.callback(page, Arc::clone(film), Arc::clone(library), self.cover));
+            return;
+        }
+        if let Some(sheet) = &self.sheet {
+            // The picture covers the view, whatever shape that has in the meantime.
+            let k = (rect.width() / sheet.w).max(rect.height() / heavens::pen::TALL);
+            let page = Rect::from_center_size(rect.center(), vec2(sheet.w, heavens::pen::TALL) * k);
+            self.title = title.map(|r| Rect::from_min_max(((r.min - page.min) / k).to_pos2(), ((r.max - page.min) / k).to_pos2()));
+            painter.with_clip_rect(rect).add(self.press.callback(page, Arc::clone(sheet)));
+            return;
         }
         let ppp = painter.ctx().pixels_per_point();
         let cell = self.cell.max(1) as f32 / ppp;
@@ -307,9 +370,19 @@ impl Tale {
         let size = size * grow;
         let snap = |v: f32| (v * ppp).floor() / ppp;
         let from = pos2(snap(rect.center().x - size.x * 0.5), snap(rect.center().y - size.y * 0.5));
-        self.title = Some(Rect::from_min_max(((title.min - from) / (cell * grow)).to_pos2(), ((title.max - from) / (cell * grow)).to_pos2()));
+        self.title = title.map(|r| Rect::from_min_max(((r.min - from) / (cell * grow)).to_pos2(), ((r.max - from) / (cell * grow)).to_pos2()));
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.with_clip_rect(rect).image(texture.id(), Rect::from_min_size(from, vec2(size.x, size.y)), whole, Color32::WHITE);
+    }
+
+    /// False when this machine cannot show such a story.
+    pub fn can_tell(&self, theme: Theme) -> bool {
+        !self.failed
+            && match theme {
+                Theme::Stars => !self.press.failed(),
+                Theme::Neon => !self.projector.failed(),
+                _ => true,
+            }
     }
 
     /// True while frames have to keep coming even though the music is paused.
@@ -317,12 +390,34 @@ impl Tale {
         !self.failed && self.now.is_some() && (self.speed > 0.0 || self.fresh.is_some() || self.teller.as_ref().is_some_and(Teller::busy))
     }
 
+    /// Frees what the story has on the graphics card.
+    pub fn destroy_gl(&self, gl: &eframe::glow::Context) {
+        self.press.destroy(gl);
+        self.projector.destroy(gl);
+    }
+
     /// Ends the story and frees everything it needed. Opened again, it goes on where the song is.
-    pub fn retire(&mut self) {
+    pub fn retire(&mut self, ctx: &egui::Context) {
         if self.now.take().is_none() {
             return;
         }
-        *self = Self { play: self.play.take(), fixed_seed: self.fixed_seed, failed: self.failed, ..Self::default() };
+        // A last callback nobody sees.
+        let corner = Rect::from_min_size(ctx.content_rect().min, vec2(1.0, 1.0));
+        let last = ctx.layer_painter(egui::LayerId::background());
+        if self.sheet.is_some() {
+            last.add(self.press.retire(corner));
+        }
+        if self.film.is_some() {
+            last.add(self.projector.retire(corner));
+        }
+        *self = Self {
+            play: self.play.take(),
+            fixed_seed: self.fixed_seed,
+            failed: self.failed,
+            press: Arc::clone(&self.press),
+            projector: Arc::clone(&self.projector),
+            ..Self::default()
+        };
     }
 }
 
@@ -369,9 +464,9 @@ mod tests {
         for i in 0..30 {
             step(&mut tale, i, "a", 50.0 + i as f32 * 0.017);
         }
-        assert!(tale.fresh.as_ref().is_some_and(|p| p.width() == 420 && p.pixels.iter().any(|c| c.r() > 40)));
+        assert!(matches!(&tale.fresh, Some(Page::Pixels(p)) if p.width() == 420 && p.pixels.iter().any(|c| c.r() > 40)));
         let seed = tale.play.as_ref().unwrap().seed;
-        tale.retire();
+        tale.retire(&egui::Context::default());
         assert!(tale.teller.is_none() && tale.now.is_none());
         step(&mut tale, 40, "a", 52.0);
         assert_eq!(tale.play.as_ref().unwrap().seed, seed);
@@ -385,7 +480,7 @@ mod tests {
     #[test]
     fn a_resized_window_gets_a_new_picture_and_a_jump_a_new_scene() {
         let spectrum = AudioSpectrum::default();
-        for theme in [Theme::Voyage, Theme::Night] {
+        for theme in [Theme::Voyage, Theme::Night, Theme::Stars, Theme::Neon] {
             let mut tale = Tale::default();
             let t0 = Instant::now();
             for i in 0..80u64 {
@@ -395,10 +490,15 @@ mod tests {
                 now.view = vec2(420.0 + 8.0 * (i as f32 - 10.0).clamp(0.0, 20.0), 280.0);
                 tale.update(theme, &now);
                 tale.finish();
-                let (_, frame) = Frame::fit(now.view, 1.0);
+                let frame = if matches!(theme, Theme::Stars | Theme::Neon) { Frame::print(now.view) } else { Frame::fit(now.view, 1.0).1 };
                 if i == 0 || i == 79 {
-                    let size = tale.fresh.as_ref().map(|p| p.size);
-                    assert_eq!(size, Some([frame.w as usize, frame.h as usize]), "{theme:?} {i}");
+                    let size = match &tale.fresh {
+                        Some(Page::Pixels(p)) => [p.size[0] as i32, p.size[1] as i32],
+                        Some(Page::Print(s)) => [s.w as i32, 1000],
+                        Some(Page::Film(f, _)) => [(f.aspect * 1000.0).round() as i32, 1000],
+                        None => [0, 0],
+                    };
+                    assert_eq!(size, [frame.w, frame.h], "{theme:?} {i}");
                 }
             }
         }

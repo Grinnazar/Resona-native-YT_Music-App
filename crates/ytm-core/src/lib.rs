@@ -423,6 +423,12 @@ pub enum AudioCommand {
         queue: Vec<Track>,
         index: usize,
     },
+    /// Puts a song on without playing it, so that Play has something to start. Does nothing when
+    /// there already is a song or a queue.
+    Cue {
+        queue: Vec<Track>,
+        index: usize,
+    },
     PlayQueueIndex(usize),
     Enqueue(Track),
     PlayNext(Track),

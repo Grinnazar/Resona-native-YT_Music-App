@@ -102,24 +102,6 @@ impl ProgressGenre {
         }
     }
 
-    pub const fn genre_badge(self) -> &'static str {
-        match self {
-            Self::CalmAmbient => "Calm / Ambient",
-            Self::ClassicalPiano => "Classical / Piano",
-            Self::MetalHardRock => "Metal / Hard Rock",
-            Self::ElectronicEdm => "Electronic / EDM",
-            Self::LofiChillhop => "Lo-Fi / Chillhop",
-            Self::JazzSoul => "Jazz / Soul",
-            Self::HipHopTrap => "Hip-Hop / Rap / Trap",
-            Self::SynthwaveRetro => "Synthwave / Retro",
-            Self::AcousticFolk => "Acoustic / Folk",
-            Self::CinematicScore => "Cinematic / Score",
-            Self::ChiptunePixel => "Chiptune / 8-Bit",
-            Self::GothDarkwave => "Goth / Darkwave",
-            Self::PopDance => "Pop",
-        }
-    }
-
     /// Colour of the light around the playhead.
     pub const fn playhead_glow(self) -> Color32 {
         match self {

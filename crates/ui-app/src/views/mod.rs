@@ -16,72 +16,68 @@ pub mod sidebar;
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use ytm_core::{ArtistRef, ArtistSummary, LikeStatus, PlaybackStatus, PlaylistSummary, Track};
 
 use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
+use crate::kit::{self, Label, Tone, Weight, ink};
+use crate::media;
 use crate::theme::{self, AlbumPalette};
 
-/// Hardware 3D machined Back (`<`) & Forward (`>`) history keycaps matching Stitch,
-/// preceded by a Show Menu keycap whenever the left sidebar is collapsed.
+/// Space between the edge of a page and its content.
+pub const PAGE_MARGIN: Margin = Margin { left: 30, right: 22, top: 20, bottom: 0 };
+
+/// Kept free on the right of a page for the scrollbar.
+pub const SCROLLBAR_ROOM: f32 = 8.0;
+
+/// Back and forward keys, with a "show menu" key in front while the sidebar is hidden.
 pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if app.settings.sidebar_collapsed {
-            if icons::keycap_icon_button(
-                ui,
-                &palette,
-                Icon::PanelOpen,
-                32.0,
-                15.0,
-                false,
-                "Show menu (Tab)",
-            )
-            .clicked()
-            {
-                actions.push(UiAction::ToggleSidebar);
-            }
-            ui.add_space(4.0);
+    ui.spacing_mut().item_spacing.x = 5.0;
+    if app.settings.sidebar_collapsed && kit::icon_key(ui, &palette, Icon::PanelOpen, 34.0, 16.0, false, "Show menu (Tab)").clicked() {
+        actions.push(UiAction::ToggleSidebar);
+    }
+    ui.add_enabled_ui(app.can_go_back(), |ui| {
+        if kit::icon_key(ui, &palette, Icon::Back, 34.0, 15.0, false, "Back (Alt+Left)").clicked() {
+            actions.push(UiAction::NavBack);
         }
+    });
+    ui.add_enabled_ui(app.can_go_forward(), |ui| {
+        if kit::icon_key(ui, &palette, Icon::Forward, 34.0, 15.0, false, "Forward (Alt+Right)").clicked() {
+            actions.push(UiAction::NavForward);
+        }
+    });
+}
 
-        let can_back = app.can_go_back();
-        ui.add_enabled_ui(can_back, |ui| {
-            if icons::keycap_icon_button(
-                ui,
-                &palette,
-                Icon::Back,
-                32.0,
-                15.0,
-                false,
-                "Back (Alt+Left)",
-            )
-            .clicked()
-            {
-                actions.push(UiAction::NavBack);
-            }
-        });
-
-        let can_fwd = app.can_go_forward();
-        ui.add_enabled_ui(can_fwd, |ui| {
-            if icons::keycap_icon_button(
-                ui,
-                &palette,
-                Icon::Forward,
-                32.0,
-                15.0,
-                false,
-                "Forward (Alt+Right)",
-            )
-            .clicked()
-            {
-                actions.push(UiAction::NavForward);
-            }
+/// Top of every page: where you came from, the sticker of this place, its name, and page actions.
+pub fn page_header(
+    app: &YtMusicApp,
+    ui: &mut Ui,
+    actions: &mut Vec<UiAction>,
+    (color, icon): (Color32, Icon),
+    title: &str,
+    trailing: impl FnOnce(&mut Ui, &mut Vec<UiAction>),
+) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 46.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(46.0);
+        render_nav_history_buttons(app, ui, actions);
+        ui.add_space(11.0);
+        let (sticker, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+        kit::paint_icon_sticker(ui.painter(), sticker, color, icon, -0.09);
+        ui.add_space(8.0);
+        let title_w = (ui.available_width() - 40.0).max(80.0);
+        let galley = kit::layout_rows(ui, title, kit::display(28.0), theme::TEXT_PRIMARY, title_w, 1);
+        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        ui.painter().galley(rect.min, galley, theme::TEXT_PRIMARY);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            trailing(ui, actions);
         });
     });
+    ui.add_space(14.0);
 }
 
 /// Renders a comma-separated line of clickable artist links with pointer cursor and accent underline on hover.
@@ -97,7 +93,7 @@ pub fn clickable_artists_line(
     if artists.is_empty() {
         ui.add(
             egui::Label::new(
-                RichText::new("Unknown Artist")
+                RichText::new("Unknown artist")
                     .size(font_size)
                     .color(base_color),
             )
@@ -221,7 +217,7 @@ pub fn render_track_context_menu(ui: &mut Ui, track: &Track, actions: &mut Vec<U
         actions.push(UiAction::PlayNext(track.clone()));
         ui.close();
     }
-    if ui.button("Add to Up Next queue").clicked() {
+    if ui.button("Add to queue").clicked() {
         actions.push(UiAction::Enqueue(track.clone()));
         ui.close();
     }
@@ -242,199 +238,88 @@ pub fn render_track_context_menu(ui: &mut Ui, track: &Track, actions: &mut Vec<U
     }
 }
 
-/// Shared square album/track media card with per-card album-color hover lift, play/eq badge,
-/// clickable artist link, and right-click context menu.
-pub fn render_track_card(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    track: &Track,
-    actions: &mut Vec<UiAction>,
-) {
-    let card_w = 168.0;
-    let art_size = 148.0;
-    let is_current = app
-        .snapshot
-        .current_track
-        .as_ref()
-        .is_some_and(|c| c.video_id == track.video_id);
-    let is_playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
-    let global_pal = app.palette();
+// ============================================================================
+// Covers on the wall
+// ============================================================================
 
-    let (rect, response) = ui.allocate_exact_size(vec2(card_w, 228.0), Sense::click());
+/// One place on a shelf: a cover plus room for the record behind it.
+pub const CARD_W: f32 = 178.0;
+pub const CARD_GAP: f32 = 12.0;
+pub const CARD_H: f32 = 214.0;
+const COVER: f32 = 158.0;
+
+fn card_text(ui: &mut Ui, rect: Rect, title: &str, title_color: Color32) -> Ui {
+    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::LEFT)));
+    text_ui.set_clip_rect(rect.expand(3.0).intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 2.0;
+    text_ui.add(egui::Label::new(RichText::new(title).size(14.5).bold().color(title_color)).truncate());
+    text_ui
+}
+
+/// A song: its sleeve with the record inside. The record looks out under the pointer, and it is out
+/// and turning while the song plays.
+pub fn render_track_card(app: &mut YtMusicApp, ui: &mut Ui, track: &Track, actions: &mut Vec<UiAction>) {
+    let is_current = app.snapshot.current_track.as_ref().is_some_and(|c| c.video_id == track.video_id);
+    let is_playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
+    let palette = app.palette();
+
+    let (rect, response) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &track.title));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let mut artist_clicked = false;
 
     if ui.is_rect_visible(rect) {
-        let hovered = ui.rect_contains_pointer(rect);
-        let pressed = response.is_pointer_button_down_on();
-        let hover_t =
-            anim::hover_t_with_duration(ui.ctx(), response.id.with("card_hover"), hovered, 0.16);
-        let lift_y = -4.5 * hover_t + if pressed { 1.4 } else { 0.0 };
-        let card_rect = rect.translate(vec2(0.0, lift_y));
+        let hovered = ui.rect_contains_pointer(rect) || response.has_focus();
+        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("card_h"), hovered, 0.18);
+        let out_t = anim::active_t_with_duration(ui.ctx(), response.id.with("card_out"), is_current, 0.35).max(hover_t);
+        let push = if response.is_pointer_button_down_on() { 2.0 } else { 0.0 };
+        let cover = Rect::from_min_size(rect.min + vec2(0.0, 6.0 - 3.0 * hover_t + push), Vec2::splat(COVER));
 
-        // Paint artwork first so its per-card palette is cached immediately
-        let art_rect = Rect::from_min_size(card_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
-        let card_pal = track
+        let label = track
             .thumbnail_url
             .as_deref()
-            .and_then(|u| app.art_cache.palette(u))
-            .unwrap_or(global_pal);
+            .and_then(|u| app.art_cache.get_or_request(u, ui.ctx()))
+            .map_or(Label::Ink(palette.primary), Label::Art);
+        let r = COVER * 0.475;
+        let disc = pos2(cover.max.x - r + 16.0 + 16.0 * out_t, cover.center().y);
+        let turn = if is_playing { kit::record_turn(ui.ctx(), true) } else { 0.6 + hover_t * 0.9 };
+        kit::paint_record(ui.painter(), disc, r, label, turn);
 
-        let top_col = theme::blend_rgb(global_pal.bg_hover, card_pal.bg_hover, 0.35 + hover_t * 0.45);
-        let bot_col = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_surface, hover_t * 0.6);
-        let border = if is_current {
-            card_pal.primary
-        } else if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_strong, card_pal.primary, hover_t * 0.85)
-        } else {
-            global_pal.border_strong
-        };
-        let border_w = if is_current { 1.4 } else { 1.0 + hover_t * 0.35 };
-        let spec_a = (62.0 + hover_t * 30.0).round() as u8;
+        paint_sleeve(app, ui, cover, track.thumbnail_url.as_deref(), &track.video_id, hover_t);
 
-        theme::paint_3d_card_surface(
-            ui.painter(),
-            card_rect,
-            theme::CARD_RADIUS as f32,
-            top_col,
-            bot_col,
-            border,
-            border_w,
-            hover_t,
-            spec_a,
-        );
-
-        // Subtle per-card top tint on hover
-        if hover_t > 0.02 || is_current {
-            let glow_a = ((if is_current { 22.0 } else { 0.0 }) + hover_t * 28.0).round() as u8;
-            theme::paint_radial_glow(
-                ui.painter(),
-                card_rect,
-                pos2(card_rect.center().x, card_rect.min.y + 42.0),
-                card_w * 0.72,
-                92.0,
-                card_pal.primary_alpha(glow_a),
-                Color32::TRANSPARENT,
-            );
-        }
-
-        app.art_cache.paint_thumbnail(
-            ui,
-            art_rect,
-            track.thumbnail_url.as_deref(),
-            CornerRadius::same(8),
-            &track.video_id,
-        );
-
-        // Smooth Play / focus-gated equalizer badge in bottom-right of cover art
-        let badge_t = if is_current { 1.0 } else { hover_t };
-        if badge_t > 0.02 {
-            let radius = 16.0 * (0.86 + 0.14 * badge_t);
-            let slide_y = (1.0 - badge_t) * 4.0;
-            let badge_center = pos2(art_rect.max.x - 22.0, art_rect.max.y - 22.0 + slide_y);
-            let alpha = (badge_t * 255.0).round() as u8;
-
-            // Soft drop shadow
-            ui.painter().circle_filled(
-                badge_center + vec2(0.0, 2.0),
-                radius + 2.0,
-                Color32::from_black_alpha((badge_t * 105.0).round() as u8),
-            );
-            let badge_fill = theme::with_alpha(
-                theme::blend_rgb(card_pal.primary, card_pal.primary_hover, hover_t),
-                alpha,
-            );
-            ui.painter().circle_filled(badge_center, radius, badge_fill);
-
-            if is_current {
-                let eq_alpha = ((1.0 - hover_t) * 255.0).round() as u8;
-                if eq_alpha > 4 {
-                    let eq_rect = Rect::from_center_size(badge_center, Vec2::splat(13.0));
-                    anim::paint_playing_eq(
-                        ui,
-                        eq_rect,
-                        theme::with_alpha(card_pal.on_primary, eq_alpha),
-                        is_playing,
-                        ("card_eq", &track.video_id),
-                    );
-                }
-                let icon_alpha = (hover_t * 255.0).round() as u8;
-                if icon_alpha > 4 {
-                    let icon = if is_playing { Icon::Pause } else { Icon::Play };
-                    let offset = if matches!(icon, Icon::Play) { 1.0 } else { 0.0 };
-                    let icon_rect = Rect::from_center_size(
-                        badge_center + vec2(offset, 0.0),
-                        Vec2::splat(13.0),
-                    );
-                    icons::paint_icon(
-                        ui.painter(),
-                        icon_rect,
-                        icon,
-                        theme::with_alpha(card_pal.on_primary, icon_alpha),
-                    );
-                }
+        let badge = pos2(cover.max.x - 25.0, cover.max.y - 27.0);
+        if is_current {
+            let icon = if is_playing && hover_t > 0.5 { Icon::Pause } else { Icon::Play };
+            if is_playing && hover_t <= 0.5 {
+                ui.painter().circle_filled(badge, 18.0, palette.pop);
+                anim::paint_playing_eq(ui, Rect::from_center_size(badge, Vec2::splat(15.0)), theme::INK_DARK, true, ("card_eq", &track.video_id));
             } else {
-                let icon_rect = Rect::from_center_size(
-                    badge_center + vec2(1.0, 0.0),
-                    Vec2::splat(13.0 * (0.88 + 0.12 * badge_t)),
-                );
-                icons::paint_icon(
-                    ui.painter(),
-                    icon_rect,
-                    Icon::Play,
-                    theme::with_alpha(card_pal.on_primary, alpha),
-                );
+                kit::paint_play_badge(ui.painter(), &palette, badge, 18.0, icon, 1.0);
             }
+        } else {
+            kit::paint_play_badge(ui.painter(), &palette, badge, 18.0, Icon::Play, hover_t);
         }
 
-        // Title & clickable artist links clipped inside card bounds
-        let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, art_rect.max.y + 10.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
-        );
-        let mut text_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(Layout::top_down(Align::LEFT)),
-        );
-        text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
-        text_ui.spacing_mut().item_spacing.y = 3.0;
-        text_ui.add(
-            egui::Label::new(
-                RichText::new(&track.title)
-                    .size(13.5)
-                    .strong()
-                    .color(if is_current {
-                        card_pal.primary_hover
-                    } else {
-                        theme::TEXT_PRIMARY
-                    }),
-            )
-            .truncate(),
-        );
-        let links = track.artist_links();
-        artist_clicked = clickable_artists_line(
-            &mut text_ui,
-            &card_pal,
-            &links,
-            12.0,
-            theme::TEXT_SECONDARY,
-            actions,
-        );
+        let text = Rect::from_min_max(pos2(rect.min.x, rect.min.y + COVER + 14.0), pos2(rect.min.x + COVER + 6.0, rect.max.y));
+        let mut text_ui = card_text(ui, text, &track.title, if is_current { palette.pop } else { theme::TEXT_PRIMARY });
+        artist_clicked = clickable_artists_line(&mut text_ui, &palette, &track.artist_links(), 13.0, theme::TEXT_SECONDARY, actions);
     }
 
     if response.clicked() && !artist_clicked {
-        if is_current {
-            actions.push(UiAction::TogglePlayPause);
-        } else {
-            actions.push(UiAction::PlayTrackWithRadio(track.clone()));
-        }
+        actions.push(if is_current { UiAction::TogglePlayPause } else { UiAction::PlayTrackWithRadio(track.clone()) });
     }
-
     response.context_menu(|ui| render_track_context_menu(ui, track, actions));
 }
 
-/// Shared square playlist/album card with per-card album-color hover lift and animated play badge.
+/// A cover as a printed sleeve: square cut, one shadow, light on its edges.
+pub fn paint_sleeve(app: &mut YtMusicApp, ui: &Ui, rect: Rect, url: Option<&str>, seed: &str, lift_t: f32) {
+    kit::sleeve_shadow(ui.painter(), rect, lift_t);
+    app.art_cache.paint_thumbnail(ui, rect, url, CornerRadius::same(kit::SLEEVE_RADIUS), seed);
+    kit::sleeve_edges(ui.painter(), rect);
+}
+
+/// A playlist is a mixtape and an album is a CD in its case. The reels turn and the disc comes out
+/// under the pointer.
 pub fn render_playlist_card(
     app: &mut YtMusicApp,
     ui: &mut Ui,
@@ -442,258 +327,384 @@ pub fn render_playlist_card(
     return_to: NavTab,
     actions: &mut Vec<UiAction>,
 ) {
-    let card_w = 168.0;
-    let art_size = 148.0;
-    let global_pal = app.palette();
-    let (rect, response) = ui.allocate_exact_size(vec2(card_w, 232.0), Sense::click());
+    let palette = app.palette();
+    let (rect, response) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+    let album = media::is_album(&playlist.browse_id, &playlist.subtitle);
+    let kind = if album { "Album" } else { "Playlist" };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{kind}: {}", playlist.title)));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hovered = ui.rect_contains_pointer(rect);
-        let pressed = response.is_pointer_button_down_on();
-        let hover_t =
-            anim::hover_t_with_duration(ui.ctx(), response.id.with("pl_hover"), hovered, 0.16);
-        let lift_y = -4.5 * hover_t + if pressed { 1.4 } else { 0.0 };
-        let card_rect = rect.translate(vec2(0.0, lift_y));
-
-        let card_pal = playlist
-            .thumbnail_url
-            .as_deref()
-            .and_then(|u| app.art_cache.palette(u))
-            .unwrap_or(global_pal);
-
-        let top_col = theme::blend_rgb(global_pal.bg_hover, card_pal.bg_hover, 0.35 + hover_t * 0.45);
-        let bot_col = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_surface, hover_t * 0.6);
-        let border = if hover_t > 0.01 {
-            theme::blend_rgb(global_pal.border_strong, card_pal.primary, hover_t * 0.85)
+        let hovered = ui.rect_contains_pointer(rect) || response.has_focus();
+        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("pl_h"), hovered, 0.18);
+        let push = if response.is_pointer_button_down_on() { 2.0 } else { 0.0 };
+        let at = Rect::from_min_size(rect.min + vec2(0.0, 6.0 - 2.0 * hover_t + push), Vec2::splat(COVER));
+        let (url, seed) = (playlist.thumbnail_url.as_deref(), playlist.browse_id.as_str());
+        if album {
+            media::paint_album(app, ui, at, url, seed, hover_t, hover_t);
         } else {
-            global_pal.border_strong
-        };
-        let spec_a = (62.0 + hover_t * 30.0).round() as u8;
-
-        theme::paint_3d_card_surface(
-            ui.painter(),
-            card_rect,
-            theme::CARD_RADIUS as f32,
-            top_col,
-            bot_col,
-            border,
-            1.0 + hover_t * 0.35,
-            hover_t,
-            spec_a,
-        );
-
-        if hover_t > 0.02 {
-            theme::paint_radial_glow(
-                ui.painter(),
-                card_rect,
-                pos2(card_rect.center().x, card_rect.min.y + 42.0),
-                card_w * 0.72,
-                92.0,
-                card_pal.primary_alpha((hover_t * 30.0).round() as u8),
-                Color32::TRANSPARENT,
-            );
+            let turn = media::reels(ui.ctx(), response.id.with("reels"), hovered);
+            media::paint_mixtape(app, ui, at, url, seed, &palette, hover_t, turn);
         }
 
-        let art_rect = Rect::from_min_size(card_rect.min + vec2(10.0, 10.0), Vec2::splat(art_size));
-        app.art_cache.paint_thumbnail(
-            ui,
-            art_rect,
-            playlist.thumbnail_url.as_deref(),
-            CornerRadius::same(8),
-            &playlist.browse_id,
-        );
-
-        if hover_t > 0.02 {
-            let radius = 16.0 * (0.86 + 0.14 * hover_t);
-            let slide_y = (1.0 - hover_t) * 4.0;
-            let badge_center = pos2(art_rect.max.x - 22.0, art_rect.max.y - 22.0 + slide_y);
-            let alpha = (hover_t * 255.0).round() as u8;
-            ui.painter().circle_filled(
-                badge_center + vec2(0.0, 2.0),
-                radius + 2.0,
-                Color32::from_black_alpha((hover_t * 105.0).round() as u8),
-            );
-            ui.painter().circle_filled(
-                badge_center,
-                radius,
-                theme::with_alpha(card_pal.primary, alpha),
-            );
-            let icon_rect = Rect::from_center_size(
-                badge_center + vec2(1.0, 0.0),
-                Vec2::splat(13.0 * (0.88 + 0.12 * hover_t)),
-            );
-            icons::paint_icon(
-                ui.painter(),
-                icon_rect,
-                Icon::Play,
-                theme::with_alpha(card_pal.on_primary, alpha),
-            );
-        }
-
-        let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, art_rect.max.y + 10.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
-        );
-        let mut text_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(Layout::top_down(Align::LEFT)),
-        );
-        text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
-        text_ui.spacing_mut().item_spacing.y = 3.0;
-        text_ui.add(
-            egui::Label::new(
-                RichText::new(&playlist.title)
-                    .size(13.5)
-                    .strong()
-                    .color(theme::TEXT_PRIMARY),
-            )
-            .truncate(),
-        );
-        let sub = if !playlist.subtitle.is_empty() {
-            playlist.subtitle.clone()
-        } else {
-            playlist.track_count.clone().unwrap_or_default()
-        };
-        text_ui.add(
-            egui::Label::new(
-                RichText::new(sub)
-                    .size(12.0)
-                    .color(theme::TEXT_SECONDARY),
-            )
-            .truncate(),
-        );
+        let text = Rect::from_min_max(pos2(rect.min.x, rect.min.y + COVER + 14.0), pos2(rect.min.x + COVER + 6.0, rect.max.y));
+        let mut text_ui = card_text(ui, text, &playlist.title, theme::TEXT_PRIMARY);
+        let sub = if playlist.subtitle.is_empty() { playlist.track_count.clone().unwrap_or_default() } else { plain_facts(&playlist.subtitle) };
+        text_ui.add(egui::Label::new(RichText::new(sub).size(13.0).color(theme::TEXT_SECONDARY)).truncate());
     }
 
     if response.clicked() {
-        actions.push(UiAction::OpenPlaylist {
-            summary: playlist.clone(),
-            return_to,
+        actions.push(UiAction::OpenPlaylist { summary: playlist.clone(), return_to });
+    }
+}
+
+/// YouTube glues facts together with bullets. Commas read better.
+pub fn plain_facts(text: &str) -> String {
+    text.replace(" • ", ", ").replace(" · ", ", ")
+}
+
+/// A shelf of covers: a name, two keys to walk along it, and the covers.
+pub fn shelf(ui: &mut Ui, palette: &AlbumPalette, id: impl std::hash::Hash + Copy + std::fmt::Debug, title: &str, add_covers: impl FnOnce(&mut Ui)) {
+    let mem = ui.id().with(("shelf", id));
+    // (offset, viewport, content) as measured in the last frame.
+    let (offset, view, content) = ui.data(|d| d.get_temp::<(f32, f32, f32)>(mem)).unwrap_or_default();
+    let mut walk = 0.0;
+    ui.horizontal(|ui| {
+        kit::section(ui, title);
+        if content > view + 4.0 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add_space(6.0);
+                ui.add_enabled_ui(offset < content - view - 2.0, |ui| {
+                    if kit::icon_key(ui, palette, Icon::Forward, 30.0, 13.0, false, "More to the right").clicked() {
+                        walk = -1.0;
+                    }
+                });
+                ui.add_enabled_ui(offset > 2.0, |ui| {
+                    if kit::icon_key(ui, palette, Icon::Back, 30.0, 13.0, false, "Back to the left").clicked() {
+                        walk = 1.0;
+                    }
+                });
+            });
+        }
+    });
+    ui.add_space(6.0);
+    let out = egui::ScrollArea::horizontal().id_salt(("shelf_scroll", id)).auto_shrink([false, true]).show(ui, |ui| {
+        if walk != 0.0 {
+            // Whole covers, so nothing is cut in half after a step.
+            let step = CARD_W + CARD_GAP;
+            ui.scroll_with_delta(vec2(walk * ((view * 0.85 / step).floor().max(1.0) * step), 0.0));
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_GAP;
+            add_covers(ui);
+        });
+        ui.add_space(8.0);
+    });
+    let now = (out.state.offset.x, out.inner_rect.width(), out.content_size.x);
+    ui.data_mut(|d| d.insert_temp(mem, now));
+    if (now.2 > now.1 + 4.0) != (content > view + 4.0) {
+        ui.ctx().request_repaint();
+    }
+    ui.add_space(20.0);
+}
+
+/// A song as a small tile: cover, title, artist.
+pub const TILE_H: f32 = 66.0;
+
+pub fn render_track_tile(app: &mut YtMusicApp, ui: &mut Ui, track: &Track, width: f32, actions: &mut Vec<UiAction>) {
+    let palette = app.palette();
+    let is_current = app.snapshot.current_track.as_ref().is_some_and(|c| c.video_id == track.video_id);
+    let is_playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TILE_H), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &track.title));
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let mut artist_clicked = false;
+    if ui.is_rect_visible(rect) {
+        let hovered = ui.rect_contains_pointer(rect) || response.has_focus();
+        let hover_t = anim::hover_t(ui.ctx(), response.id.with("tile_h"), hovered);
+        if hover_t > 0.01 {
+            ui.painter().rect_filled(rect, CornerRadius::same(9), theme::lerp_rgba(theme::with_alpha(palette.bg_hover, 0), palette.bg_hover, hover_t));
+        }
+        let cover = Rect::from_min_size(rect.min + vec2(7.0, 7.0), Vec2::splat(TILE_H - 14.0));
+        app.art_cache.paint_thumbnail(ui, cover, track.thumbnail_url.as_deref(), CornerRadius::same(3), &track.video_id);
+        if is_playing && hover_t < 0.5 {
+            ui.painter().circle_filled(cover.center(), 15.0, palette.pop);
+            anim::paint_playing_eq(ui, Rect::from_center_size(cover.center(), Vec2::splat(13.0)), theme::INK_DARK, true, ("tile_eq", &track.video_id));
+        } else {
+            let icon = if is_playing { Icon::Pause } else { Icon::Play };
+            kit::paint_play_badge(ui.painter(), &palette, cover.center(), 15.0, icon, hover_t);
+        }
+        let text = Rect::from_min_max(pos2(cover.max.x + 12.0, rect.min.y + 13.0), pos2(rect.max.x - 8.0, rect.max.y));
+        let mut text_ui = card_text(ui, text, &track.title, if is_current { palette.pop } else { theme::TEXT_PRIMARY });
+        artist_clicked = clickable_artists_line(&mut text_ui, &palette, &track.artist_links(), 13.0, theme::TEXT_SECONDARY, actions);
+    }
+    if response.clicked() && !artist_clicked {
+        actions.push(if is_current { UiAction::TogglePlayPause } else { UiAction::PlayTrackWithRadio(track.clone()) });
+    }
+    response.context_menu(|ui| render_track_context_menu(ui, track, actions));
+}
+
+/// Tiles in as many columns as fit.
+pub fn track_tiles(app: &mut YtMusicApp, ui: &mut Ui, tracks: &[&Track], actions: &mut Vec<UiAction>) {
+    let columns = ((ui.available_width() / 270.0).floor() as usize).clamp(1, 4);
+    let gap = 8.0;
+    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+    ui.spacing_mut().item_spacing = vec2(gap, 2.0);
+    for row in tracks.chunks(columns) {
+        ui.horizontal(|ui| {
+            for track in row {
+                render_track_tile(app, ui, track, width, actions);
+            }
         });
     }
 }
 
-/// Circular avatar Artist card with per-artist dominant-color hover ring (Search & Related Artists).
-pub fn render_artist_card(
+/// What stands on the left of a poster.
+pub enum HeroArt<'a> {
+    /// A song: the sleeve with its record half out, turning while it plays.
+    Record { url: Option<&'a str>, seed: &'a str, playing: bool },
+    Mixtape { url: Option<&'a str>, seed: &'a str, playing: bool },
+    Album { url: Option<&'a str>, seed: &'a str },
+    Liked { playing: bool },
+}
+
+impl<'a> HeroArt<'a> {
+    /// A playlist or an album, whichever it is.
+    pub fn of_list(list: &'a PlaylistSummary) -> Self {
+        let (url, seed) = (list.thumbnail_url.as_deref(), list.browse_id.as_str());
+        if media::is_album(seed, &list.subtitle) { Self::Album { url, seed } } else { Self::Mixtape { url, seed, playing: false } }
+    }
+}
+
+fn paint_hero_art(app: &mut YtMusicApp, ui: &Ui, rect: Rect, palette: &AlbumPalette, art: &HeroArt<'_>) {
+    let side = rect.height();
+    let cover = Rect::from_min_size(rect.min, Vec2::splat(side));
+    match *art {
+        HeroArt::Record { url, seed, playing } => {
+            let label = url.and_then(|u| app.art_cache.get_or_request(u, ui.ctx())).map_or(Label::Ink(palette.primary), Label::Art);
+            let disc = pos2(cover.max.x - side * 0.11, cover.center().y);
+            kit::paint_record(ui.painter(), disc, side * 0.475, label, kit::record_turn(ui.ctx(), playing));
+            paint_sleeve(app, ui, cover, url, seed, 0.4);
+        }
+        HeroArt::Mixtape { url, seed, playing } => media::paint_mixtape(app, ui, cover, url, seed, palette, 0.0, kit::record_turn(ui.ctx(), playing)),
+        HeroArt::Album { url, seed } => media::paint_album(app, ui, cover, url, seed, 0.4, 1.6),
+        HeroArt::Liked { playing } => media::paint_liked(ui.painter(), cover, 0.0, kit::record_turn(ui.ctx(), playing)),
+    }
+}
+
+/// Words beside a cover, centred on it. Their height is known from the pass before.
+pub fn beside_cover(ui: &mut Ui, cover_h: f32, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        let id = ui.id().with("words_h");
+        let known = ui.data(|d| d.get_temp::<f32>(id));
+        ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+        ui.add_space(known.map_or(0.0, |h| ((cover_h - h) * 0.5).max(0.0)));
+        let h = ui.scope(add).response.rect.height();
+        if known.is_none_or(|k| (k - h).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(id, h));
+            ui.ctx().request_discard("words beside a cover changed their height");
+        }
+    });
+}
+
+/// The poster on top of a page: cover, name, a few facts and the keys that matter.
+#[allow(clippy::too_many_arguments)]
+pub fn hero(
     app: &mut YtMusicApp,
     ui: &mut Ui,
-    artist: &ArtistSummary,
+    palette: &AlbumPalette,
+    width: f32,
+    art: HeroArt<'_>,
+    title: &str,
+    facts: impl FnOnce(&mut YtMusicApp, &mut Ui, &mut Vec<UiAction>),
+    keys: impl FnOnce(&mut YtMusicApp, &mut Ui, &mut Vec<UiAction>),
+    actions: &mut Vec<UiAction>,
+) -> Rect {
+    let side = if width > 560.0 { 168.0 } else { 116.0 };
+    let peek = side
+        * match art {
+            HeroArt::Record { .. } => 0.38,
+            HeroArt::Album { .. } => 0.28,
+            HeroArt::Mixtape { .. } | HeroArt::Liked { .. } => 0.10,
+        };
+    let out = kit::poster_frame(ui, palette, Margin::same(22), None, |ui| {
+        ui.set_width(width - 44.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(side + peek + 24.0, side), Sense::hover());
+            paint_hero_art(app, ui, rect, palette, &art);
+            beside_cover(ui, side, |ui| {
+                let room = ui.available_width();
+                let size = if room > 900.0 { 46.0 } else if room > 520.0 { 36.0 } else if room > 330.0 { 29.0 } else { 22.0 };
+                let galley = kit::layout_title(ui, title, kit::display(size), room, 2);
+                let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                ui.painter().galley(at.min, galley, theme::TEXT_PRIMARY);
+                facts(app, ui, actions);
+                ui.add_space(9.0);
+                ui.horizontal_wrapped(|ui| keys(app, ui, actions));
+            });
+        });
+    });
+    out.response.rect
+}
+
+/// One song on a poster, with an optional sticker on its cover.
+pub fn render_song_poster(app: &mut YtMusicApp, ui: &mut Ui, track: &Track, width: f32, sticker: &str, actions: &mut Vec<UiAction>) {
+    let room = app.palette();
+    let palette = track.thumbnail_url.as_deref().and_then(|u| app.art_cache.ensure_palette(ui.ctx(), u)).unwrap_or(room);
+    let is_current = app.snapshot.current_track.as_ref().is_some_and(|c| c.video_id == track.video_id);
+    let playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
+    let art = HeroArt::Record { url: track.thumbnail_url.as_deref(), seed: &track.video_id, playing };
+    let rect = hero(
+        app,
+        ui,
+        &palette,
+        width,
+        art,
+        &track.title,
+        |_, ui, actions| {
+            clickable_artists_line(ui, &palette, &track.artist_links(), 15.0, theme::TEXT_SECONDARY, actions);
+        },
+        |_, ui, actions| {
+            let (icon, name) = if playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
+            if kit::key(ui, &palette, Some(icon), name, Tone::Pop).clicked() {
+                actions.push(if is_current { UiAction::TogglePlayPause } else { UiAction::PlayTrackWithRadio(track.clone()) });
+            }
+            if kit::key(ui, &palette, Some(Icon::PlayNext), "Play next", Tone::Plain).clicked() {
+                actions.push(UiAction::PlayNext(track.clone()));
+            }
+        },
+        actions,
+    );
+    if !sticker.is_empty() {
+        let half = ui.painter().layout_no_wrap(sticker.to_owned(), kit::bold(13.5), Color32::WHITE).size().x * 0.5;
+        kit::paint_word_sticker(ui.painter(), rect.min + vec2(18.0 + half, 24.0), sticker, palette.pop, 13.5, -0.09);
+    }
+}
+
+/// A list of songs. Only the rows that are on screen are laid out, so a list of thousands costs the
+/// same as a short one.
+pub fn track_list(
+    app: &mut YtMusicApp,
+    ui: &mut Ui,
+    tracks: &[Track],
+    show_album: bool,
+    play: impl Fn(usize) -> UiAction,
     actions: &mut Vec<UiAction>,
 ) {
-    let card_w = 166.0;
-    let card_h = 220.0;
-    let avatar_size = 130.0;
-    let global_pal = app.palette();
+    let gap = 2.0;
+    let step = ROW_H + gap;
+    // The rows end where the poster above them ends.
+    ui.set_max_width(ui.available_width() - SCROLLBAR_ROOM);
+    let top = ui.cursor().min.y;
+    let view = ui.clip_rect();
+    let first = (((view.min.y - top) / step).floor().max(0.0) as usize).min(tracks.len());
+    let last = (((view.max.y - top) / step).ceil().max(0.0) as usize + 1).min(tracks.len());
+    ui.spacing_mut().item_spacing.y = gap;
+    if first > 0 {
+        ui.allocate_space(vec2(1.0, first as f32 * step - gap));
+    }
+    for (i, track) in tracks.iter().enumerate().take(last).skip(first) {
+        ui.push_id(i, |ui| render_track_row(app, ui, i, track, show_album, || play(i), actions));
+    }
+    if last < tracks.len() {
+        ui.allocate_space(vec2(1.0, (tracks.len() - last) as f32 * step - gap));
+    }
+}
 
-    let (rect, response) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+/// A drawer on the right side, above the counter. `t` slides it in.
+pub fn drawer(ctx: &egui::Context, id: &str, palette: &AlbumPalette, dock_h: f32, width: f32, t: f32, add: impl FnOnce(&mut Ui)) {
+    let t = t.clamp(0.0, 1.0);
+    let screen = ctx.content_rect();
+    let size = vec2(width, (screen.height() - dock_h - 20.0).max(200.0));
+    let at = pos2(screen.max.x - width - 10.0 + (1.0 - t) * (width + 24.0), screen.min.y + 10.0);
+    egui::Area::new(egui::Id::new(id))
+        .fixed_pos(at)
+        .order(egui::Order::Foreground)
+        .constrain(false)
+        .fade_in(false)
+        .interactable(t > 0.1)
+        .show(ctx, |ui| {
+            let rect = Rect::from_min_size(at, size);
+            // The shadow stops at the counter.
+            ui.set_clip_rect(Rect::from_min_max(screen.min, pos2(screen.max.x, screen.max.y - dock_h)));
+            ui.multiply_opacity(t);
+            ui.allocate_rect(rect, Sense::hover());
+            kit::paint_raised(ui.painter(), rect, 14.0, palette);
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(14.0)).layout(Layout::top_down(Align::LEFT)));
+            inner.set_clip_rect(rect.intersect(ui.clip_rect()));
+            add(&mut inner);
+        });
+}
+
+/// A small key with a stripe of its own colour, for moods and scenes.
+pub fn striped_key(ui: &mut Ui, palette: &AlbumPalette, label: &str, stripe: Option<Color32>, on: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), kit::bold(13.0), Color32::WHITE);
+    let lead = if stripe.is_some() { 10.0 } else { 0.0 };
+    let p = kit::pressable(ui, vec2(galley.size().x + 24.0 + lead, 31.0), label);
+    if ui.is_rect_visible(p.rect) {
+        let on_t = anim::active_t(ui.ctx(), p.response.id.with("on"), on);
+        let face = theme::blend_rgb(theme::blend_rgb(palette.key, palette.key_hover, p.hover_t), palette.primary, on_t);
+        let fg = theme::lerp_rgba(theme::TEXT_PRIMARY, palette.on_primary, on_t);
+        let top = kit::paint_key(ui.painter(), p.rect, 8.0, face, kit::KEY_DEPTH, p.press_t.max(on_t * 0.8));
+        if let Some(color) = stripe {
+            let bar = Rect::from_center_size(pos2(top.min.x + 13.0, top.center().y), vec2(5.0, 14.0));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), color);
+        }
+        ui.painter().galley_with_override_text_color(pos2(top.min.x + 12.0 + lead, top.center().y - galley.size().y * 0.5), galley, fg);
+        kit::focus_ring(ui, &p.response, p.rect, 8.0);
+    }
+    p.response
+}
+
+/// Plays a list from one of its songs.
+pub fn play_from(tracks: &[Track], index: usize) -> UiAction {
+    UiAction::PlayTrack { track: tracks[index].clone(), queue: tracks.to_vec(), index }
+}
+
+/// How far the corner of a pass leaves its card in the widest swing.
+const SWING_ROOM: f32 = 26.0;
+
+/// An artist: a backstage pass that swings when the pointer brushes it.
+pub fn render_artist_card(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, actions: &mut Vec<UiAction>) {
+    let palette = app.palette();
+    let width = 138.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Artist: {}", artist.name)));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hovered = response.hovered();
-        let hover_t =
-            anim::hover_t_with_duration(ui.ctx(), response.id.with("art_hover"), hovered, 0.14);
-
-        let card_pal = artist
-            .thumbnail_url
-            .as_deref()
-            .and_then(|u| app.art_cache.palette(u))
-            .unwrap_or(global_pal);
-
-        let fill = theme::blend_rgb(global_pal.bg_surface, card_pal.bg_hover, hover_t);
-        let border = theme::blend_rgb(global_pal.border_subtle, card_pal.primary, hover_t * 0.85);
-
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(theme::CARD_RADIUS + 2),
-            fill,
-            Stroke::new(1.0 + hover_t * 0.4, border),
-            StrokeKind::Inside,
-        );
-
-        if hover_t > 0.02 {
-            theme::paint_radial_glow(
-                ui.painter(),
-                rect,
-                pos2(rect.center().x, rect.min.y + 78.0),
-                avatar_size * 0.78,
-                avatar_size * 0.78,
-                card_pal.primary_alpha((hover_t * 42.0).round() as u8),
-                Color32::TRANSPARENT,
-            );
+        let hovered = response.hovered() || response.has_focus();
+        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_h"), hovered, 0.18);
+        let push = if response.is_pointer_button_down_on() { 2.0 } else { 0.0 };
+        let pass = Rect::from_min_size(rect.min + vec2(12.0, 6.0 + width * media::PASS_STRAP + push), vec2(width, media::pass_height(width, true)));
+        let touched = ui.rect_contains_pointer(pass);
+        let angle = media::swing(ui.ctx(), response.id.with("swing"), touched);
+        let about = if artist.subtitle.is_empty() { "Artist".to_owned() } else { plain_facts(&artist.subtitle) };
+        // A pass that hangs fully in view may swing out over the end of its shelf.
+        let clip = ui.clip_rect();
+        let mut room = clip;
+        if rect.min.x >= clip.min.x {
+            room.min.x -= SWING_ROOM;
         }
-
-        let avatar_rect = Rect::from_center_size(
-            pos2(rect.center().x, rect.min.y + 14.0 + avatar_size * 0.5),
-            Vec2::splat(avatar_size),
-        );
-
-        // Circular avatar with dominant-color hover ring
-        let ring_color = theme::blend_rgb(global_pal.border_strong, card_pal.primary, 0.35 + hover_t * 0.65);
-        ui.painter().circle_stroke(
-            avatar_rect.center(),
-            avatar_size * 0.5 + 1.5,
-            Stroke::new(1.5 + hover_t * 1.1, ring_color),
-        );
-
-        if let Some(url) = artist.thumbnail_url.as_deref() {
-            app.art_cache.paint_thumbnail(
-                ui,
-                avatar_rect,
-                Some(url),
-                CornerRadius::same((avatar_size * 0.5) as u8),
-                &artist.browse_id,
-            );
-        } else {
-            icons::paint_artist_placeholder(ui.painter(), avatar_rect, &card_pal, &artist.name);
+        if rect.max.x <= clip.max.x {
+            room.max.x += SWING_ROOM;
         }
-
-        // Centered Artist Name + Subtitle
-        let text_rect = Rect::from_min_max(
-            pos2(rect.min.x + 10.0, avatar_rect.max.y + 12.0),
-            pos2(rect.max.x - 10.0, rect.max.y - 8.0),
-        );
-        let mut text_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(Layout::top_down(Align::Center)),
-        );
-        text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
-        text_ui.spacing_mut().item_spacing.y = 2.0;
-        text_ui.add(
-            egui::Label::new(
-                RichText::new(&artist.name)
-                    .size(13.5)
-                    .strong()
-                    .color(theme::lerp_rgba(
-                        theme::TEXT_PRIMARY,
-                        card_pal.primary_hover,
-                        hover_t,
-                    )),
-            )
-            .truncate(),
-        );
-        let sub = if artist.subtitle.is_empty() {
-            "Artist"
-        } else {
-            artist.subtitle.as_str()
-        };
-        text_ui.add(
-            egui::Label::new(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED)).truncate(),
-        );
+        ui.set_clip_rect(room);
+        media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, Some((&artist.name, &about)), &palette, hover_t, angle);
+        ui.set_clip_rect(clip);
     }
 
     if response.clicked() {
         actions.push(UiAction::OpenArtist {
             name: artist.name.clone(),
-            browse_id: if artist.browse_id.is_empty() {
-                None
-            } else {
-                Some(artist.browse_id.clone())
-            },
+            browse_id: (!artist.browse_id.is_empty()).then(|| artist.browse_id.clone()),
         });
     }
 }
+
+pub const ROW_H: f32 = 58.0;
 
 /// Shared scrollable track list row with index / animated equalizer, mini artwork, title,
 /// clickable artists, optional album column, duration, hover quick-actions, and context menu.
@@ -714,42 +725,21 @@ pub fn render_track_row(
         .is_some_and(|c| c.video_id == track.video_id);
     let is_playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
     let palette = app.palette();
-    let row_height = 54.0;
+    let row_height = ROW_H;
     let avail_w = ui.available_width();
 
     let (row_rect, row_resp) = ui.allocate_exact_size(vec2(avail_w, row_height), Sense::click());
+    row_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &track.title));
     let hovered = ui.rect_contains_pointer(row_rect);
 
     let mut clicked_sub_button = false;
 
     if ui.is_rect_visible(row_rect) {
-        let hover_t = anim::hover_t(ui.ctx(), row_resp.id.with("row_hover"), hovered);
+        let hover_t = anim::hover_t(ui.ctx(), row_resp.id.with("row_hover"), hovered || row_resp.has_focus());
         let active_t = anim::active_t(ui.ctx(), row_resp.id.with("row_active"), is_current);
-
-        if hover_t > 0.01 && active_t < 0.99 {
-            ui.painter().rect_filled(
-                row_rect,
-                CornerRadius::same(8),
-                theme::with_alpha(
-                    palette.bg_surface,
-                    (hover_t * (1.0 - active_t) * 235.0).round() as u8,
-                ),
-            );
-        }
-        if active_t > 0.01 {
-            let active_bg = palette.primary_alpha(((24.0 + hover_t * 14.0) * active_t).round() as u8);
-            ui.painter()
-                .rect_filled(row_rect, CornerRadius::same(8), active_bg);
-            let bar_h = (row_height - 20.0) * active_t;
-            let bar = Rect::from_center_size(
-                pos2(row_rect.min.x + 1.5, row_rect.center().y),
-                vec2(3.0, bar_h.max(2.0)),
-            );
-            ui.painter().rect_filled(
-                bar,
-                CornerRadius::same(2),
-                theme::with_alpha(palette.primary, (active_t * 255.0).round() as u8),
-            );
+        let patch = theme::lerp_rgba(theme::with_alpha(palette.bg_hover, 0), palette.bg_hover, hover_t.max(active_t * 0.85));
+        if patch.a() > 0 {
+            ui.painter().rect_filled(row_rect, CornerRadius::same(9), patch);
         }
 
         // Left column: smooth crossfade between index / focus-gated equalizer and hover Play/Pause
@@ -764,7 +754,7 @@ pub fn render_track_row(
                 anim::paint_playing_eq(
                     ui,
                     eq_rect,
-                    theme::with_alpha(palette.primary, rest_alpha),
+                    theme::with_alpha(palette.pop, rest_alpha),
                     is_playing,
                     ("row_eq", index, &track.video_id),
                 );
@@ -773,8 +763,8 @@ pub fn render_track_row(
                     idx_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("{}", index + 1),
-                    egui::FontId::proportional(12.5),
-                    theme::with_alpha(theme::TEXT_MUTED, rest_alpha),
+                    kit::bold(14.0),
+                    theme::with_alpha(theme::TEXT_MUTED, (150.0 * (1.0 - hover_t)) as u8),
                 );
             }
         }
@@ -785,34 +775,14 @@ pub fn render_track_row(
                 idx_rect.center(),
                 Vec2::splat(13.0 * (0.90 + 0.10 * hover_t)),
             );
-            let base_fg = if is_current {
-                palette.primary_hover
-            } else {
-                theme::TEXT_PRIMARY
-            };
-            icons::paint_icon(
-                ui.painter(),
-                icon_rect,
-                icon,
-                theme::with_alpha(base_fg, hover_icon_alpha),
-            );
+            icons::paint_icon(ui.painter(), icon_rect, icon, theme::with_alpha(palette.pop, hover_icon_alpha));
         }
 
-        // 40x40 rounded mini artwork
-        let art_rect = Rect::from_min_size(
-            pos2(row_rect.min.x + 42.0, row_rect.min.y + 7.0),
-            Vec2::splat(40.0),
-        );
-        app.art_cache.paint_thumbnail(
-            ui,
-            art_rect,
-            track.thumbnail_url.as_deref(),
-            CornerRadius::same(6),
-            &track.video_id,
-        );
+        let art_rect = Rect::from_min_size(pos2(row_rect.min.x + 44.0, row_rect.min.y + 7.0), Vec2::splat(row_height - 14.0));
+        app.art_cache.paint_thumbnail(ui, art_rect, track.thumbnail_url.as_deref(), CornerRadius::same(3), &track.video_id);
 
         // Right-aligned action cluster + duration
-        let right_cluster_w = 186.0;
+        let right_cluster_w = 190.0;
         let album_w = if show_album && avail_w > 640.0 {
             (avail_w * 0.24).clamp(120.0, 220.0)
         } else {
@@ -823,8 +793,8 @@ pub fn render_track_row(
             (row_rect.max.x - right_cluster_w - album_w - 12.0).max(title_left + 80.0);
 
         let title_rect = Rect::from_min_max(
-            pos2(title_left, row_rect.min.y + 7.0),
-            pos2(title_right, row_rect.max.y - 7.0),
+            pos2(title_left, row_rect.min.y + 9.0),
+            pos2(title_right, row_rect.max.y - 6.0),
         );
         let mut title_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -836,13 +806,9 @@ pub fn render_track_row(
         title_ui.add(
             egui::Label::new(
                 RichText::new(&track.title)
-                    .size(13.5)
-                    .strong()
-                    .color(if is_current {
-                        palette.primary_hover
-                    } else {
-                        theme::TEXT_PRIMARY
-                    }),
+                    .size(14.5)
+                    .bold()
+                    .color(if is_current { palette.pop } else { theme::TEXT_PRIMARY }),
             )
             .truncate(),
         );
@@ -851,7 +817,7 @@ pub fn render_track_row(
             &mut title_ui,
             &palette,
             &links,
-            12.0,
+            13.0,
             theme::TEXT_SECONDARY,
             actions,
         ) {
@@ -873,8 +839,8 @@ pub fn render_track_row(
             album_ui.add(
                 egui::Label::new(
                     RichText::new(track.album.as_deref().unwrap_or(""))
-                        .size(12.5)
-                        .color(theme::TEXT_MUTED),
+                        .size(13.0)
+                        .color(theme::TEXT_SECONDARY),
                 )
                 .truncate(),
             );
@@ -899,20 +865,15 @@ pub fn render_track_row(
                 |ui| {
                     ui.label(
                         RichText::new(track.duration_display())
-                            .size(12.0)
-                            .monospace()
-                            .color(if is_current {
-                                palette.primary_hover
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
+                            .size(13.0)
+                            .color(theme::TEXT_SECONDARY),
                     );
                 },
             );
 
             let disliked = track.like_status == LikeStatus::Disliked;
             let dislike_color = if disliked {
-                palette.primary
+                theme::TEXT_PRIMARY
             } else {
                 theme::lerp_rgba(theme::TEXT_MUTED, theme::TEXT_SECONDARY, hover_t)
             };
@@ -923,8 +884,8 @@ pub fn render_track_row(
                 } else {
                     Icon::ThumbsDown
                 },
-                26.0,
-                14.0,
+                28.0,
+                16.0,
                 dislike_color,
                 theme::TEXT_PRIMARY,
                 None,
@@ -941,7 +902,7 @@ pub fn render_track_row(
 
             let liked = track.like_status == LikeStatus::Liked;
             let like_color = if liked {
-                palette.primary
+                ink::PINK
             } else {
                 theme::lerp_rgba(theme::TEXT_MUTED, theme::TEXT_SECONDARY, hover_t)
             };
@@ -952,10 +913,10 @@ pub fn render_track_row(
                 } else {
                     Icon::ThumbsUp
                 },
-                26.0,
-                14.0,
+                28.0,
+                16.0,
                 like_color,
-                palette.primary_hover,
+                ink::PINK,
                 None,
                 "Like",
                 &track.video_id,
@@ -981,7 +942,7 @@ pub fn render_track_row(
                         theme::TEXT_SECONDARY,
                         theme::TEXT_PRIMARY,
                         None,
-                        "Add to Up Next",
+                        "Add to queue",
                     )
                     .clicked()
                     {
@@ -1019,79 +980,55 @@ pub fn render_track_row(
     row_resp.context_menu(|ui| render_track_context_menu(ui, track, actions));
 }
 
-/// Tasteful guest sign-in prompt card used on Liked Songs and Playlists pages.
+/// Shown to guests on pages that need an account.
 pub fn render_sign_in_prompt(
     ui: &mut Ui,
     palette: &AlbumPalette,
-    icon: Icon,
+    sticker: (Color32, Icon),
     title: &str,
     description: &str,
     actions: &mut Vec<UiAction>,
 ) {
-    ui.add_space(48.0);
+    kit::notice(ui, palette, sticker, title, description);
+    ui.add_space(18.0);
     ui.vertical_centered(|ui| {
-        Frame::new()
-            .fill(palette.bg_surface)
-            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(36, 32))
-            .show(ui, |ui| {
-                ui.set_max_width(420.0);
-                ui.vertical_centered(|ui| {
-                    let (emblem_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(emblem_rect.center(), 28.0, palette.primary_soft);
-                    let icon_rect =
-                        Rect::from_center_size(emblem_rect.center(), Vec2::splat(26.0));
-                    icons::paint_icon(ui.painter(), icon_rect, icon, palette.primary);
-
-                    ui.add_space(16.0);
-                    ui.label(
-                        RichText::new(title)
-                            .size(19.0)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(description)
-                            .size(13.5)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                    ui.add_space(20.0);
-                    if theme::accent_pill_button(ui, palette, "Sign in with Google").clicked() {
-                        actions.push(UiAction::OpenAuthModal);
-                    }
-                });
-            });
+        if kit::key(ui, palette, Some(Icon::SignIn), "Sign in with Google", Tone::Accent).clicked() {
+            actions.push(UiAction::OpenAuthModal);
+        }
     });
 }
 
-/// Tasteful inline error card with a retry button.
-pub fn render_error_banner(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    message: &str,
-    on_retry: impl FnOnce(),
-) {
+/// What went wrong, and the key that fixes it.
+pub fn render_error_banner(ui: &mut Ui, palette: &AlbumPalette, message: &str, on_retry: impl FnOnce()) {
     Frame::new()
-        .fill(Color32::from_rgb(0x26, 0x16, 0x1A))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0x5C, 0x26, 0x30)))
+        .fill(theme::tone(4.0, 0.55, 0.075))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 12))
+        .inner_margin(Margin::symmetric(16, 11))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(message)
-                        .size(13.0)
-                        .color(theme::TEXT_PRIMARY),
-                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::pill_button(ui, palette, "Retry", false).clicked() {
+                    if kit::small_key(ui, palette, Some(Icon::Refresh), "Try again", Tone::Plain).clicked() {
                         on_retry();
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(message).size(14.0).color(theme::TEXT_PRIMARY)).wrap());
+                    });
                 });
             });
         });
+}
+
+/// The stickers of all places, shared by the sidebar and the page headers.
+pub mod place {
+    use super::{Color32, Icon, ink};
+
+    pub const HOME: (Color32, Icon) = (ink::TANGERINE, Icon::Home);
+    pub const EXPLORE: (Color32, Icon) = (ink::LILAC, Icon::Compass);
+    pub const SEARCH: (Color32, Icon) = (ink::SKY, Icon::Search);
+    pub const LIKED: (Color32, Icon) = (ink::PINK, Icon::HeartFilled);
+    pub const PLAYLISTS: (Color32, Icon) = (ink::MINT, Icon::Cassette);
+    pub const ARTIST: (Color32, Icon) = (ink::CORAL, Icon::Artist);
+    pub const LYRICS: (Color32, Icon) = (ink::LEMON, Icon::Microphone);
+    pub const QUEUE: (Color32, Icon) = (ink::CREAM, Icon::Queue);
+    pub const SETTINGS: (Color32, Icon) = (Color32::from_rgb(0xC9, 0xD3, 0xDC), Icon::Settings);
 }

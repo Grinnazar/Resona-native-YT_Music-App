@@ -6,6 +6,7 @@ pub mod cipher;
 pub mod client;
 pub mod explore;
 pub mod lyrics;
+mod lyrics_cache;
 pub mod player;
 pub mod search;
 
@@ -213,12 +214,21 @@ impl YtmClient {
         player::resolve_audio_stream(&self.inner, video_id, force_refresh).await
     }
 
+    /// Lyrics that were found earlier and are still on this computer.
+    pub async fn saved_lyrics(&self, video_id: &str) -> Option<Lyrics> {
+        lyrics_cache::load(video_id).await
+    }
+
+    /// Asks every source for the lyrics and keeps what it finds for [`Self::saved_lyrics`].
+    /// An error means that a source could not be reached, so it is worth trying again.
     pub async fn get_lyrics(
         &self,
         track: &Track,
         lyrics_browse_id: Option<&str>,
     ) -> Result<Lyrics, YtmError> {
-        lyrics::get_lyrics(&self.inner, track, lyrics_browse_id).await
+        let lyrics = lyrics::get_lyrics(&self.inner, track, lyrics_browse_id).await?;
+        lyrics_cache::save(&track.video_id, &lyrics).await;
+        Ok(lyrics)
     }
 
     /// Synchronously returns passively cached `/player` keywords/category/description for `video_id`.

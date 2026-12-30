@@ -1,640 +1,164 @@
-use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Rect, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
-use ytm_core::{
-    ExploreSection, ExploreSectionKind, HomeItem, LikeStatus, MoodCategory, PlaybackStatus, Track,
-};
+use egui::{Color32, RichText, ScrollArea, Ui, vec2};
+use ytm_core::{ExploreSection, ExploreSectionKind, HomeItem, MoodCategory, Track};
 
-use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
+use crate::kit::{self, Tone};
 use crate::theme::{self, AlbumPalette};
-use crate::views;
+use crate::views::{self, HeroArt, place};
 
-/// Redesigned Explore view: clickable Mood & Genre chips, featured Spotlight hero card,
-/// 2-column compact quick-pick song grid, and varied horizontal genre/release shelves.
+/// Moods and genres to pick from, one song or playlist on a poster, then what the shuffle found.
 pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
-
     if let Some(err) = app.explore_error.clone() {
-        views::render_error_banner(
-            ui,
-            &palette,
-            &format!("Couldn't load Explore: {err}"),
-            || actions.push(UiAction::RefreshDiscover),
-        );
-        ui.add_space(12.0);
+        views::render_error_banner(ui, &palette, &format!("Explore could not load. {err}"), || actions.push(UiAction::RefreshDiscover));
+        ui.add_space(14.0);
     }
 
     let moods = app.explore_feed.moods.clone();
-    let active_mood = app.explore_feed.active_mood.clone();
-    let rolled_genres = app.explore_feed.rolled_genres.clone();
-    let has_content =
-        app.explore_feed.spotlight.is_some() || !app.explore_feed.sections.is_empty();
-
+    let active = app.explore_feed.active_mood.clone();
     if !moods.is_empty() {
-        render_mood_chip_bar(
-            ui,
-            &palette,
-            &moods,
-            active_mood.as_deref(),
-            &mut app.explore_show_all_moods,
-            actions,
-        );
-        ui.add_space(12.0);
+        render_moods(ui, &palette, &moods, active.as_deref(), &mut app.explore_show_all_moods, actions);
+        ui.add_space(14.0);
     }
 
-    if app.explore_loading && !has_content {
-        ui.add_space(36.0);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("Rolling fresh genres, moods & tracks for you…")
-                    .size(14.0)
-                    .color(theme::TEXT_SECONDARY),
-            );
-        });
-        return;
-    }
-
+    let has_content = app.explore_feed.spotlight.is_some() || !app.explore_feed.sections.is_empty();
     if !has_content {
-        ui.add_space(32.0);
-        ui.label(
-            RichText::new("Nothing loaded yet. Click Shuffle to roll a fresh Explore mix.")
-                .size(14.0)
-                .color(theme::TEXT_MUTED),
-        );
+        if app.explore_loading {
+            kit::loading(ui, &palette, "Digging through the crates");
+        } else {
+            kit::notice(ui, &palette, place::EXPLORE, "Nothing dug up yet", "Press \u{201c}Shuffle this page\u{201d} or pick a mood above.");
+        }
         return;
     }
 
     let spotlight = app.explore_feed.spotlight.clone();
-    let spotlight_label = app.explore_feed.spotlight_label.clone();
+    let label = app.explore_feed.spotlight_label.clone().unwrap_or_default();
     let sections = app.explore_feed.sections.clone();
+    let genres = app.explore_feed.rolled_genres.clone();
 
-    ScrollArea::vertical()
-        .id_salt("discover_scroll_explore_v2")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // Subtle status line listing the currently rolled genres (or loading spinner on re-roll)
-            if !rolled_genres.is_empty() || app.explore_loading {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if app.explore_loading {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new("Rolling a fresh mix…")
-                                .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                    } else if !rolled_genres.is_empty() {
-                        ui.label(
-                            RichText::new(format!("Today's roll: {}", rolled_genres.join(" · ")))
-                                .size(12.0)
-                                .color(theme::TEXT_MUTED),
-                        );
-                    }
-                });
-                ui.add_space(10.0);
-            }
-
-            if let Some(ref item) = spotlight {
-                render_spotlight_card(app, ui, item, spotlight_label.as_deref(), actions);
-                ui.add_space(24.0);
-            }
-
-            for (sec_idx, section) in sections.iter().enumerate() {
-                if section.items.is_empty() {
-                    continue;
-                }
-                render_section(app, ui, &palette, sec_idx, section, actions);
-                ui.add_space(24.0);
-            }
-        });
+    ScrollArea::vertical().id_salt("explore_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        if app.explore_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Digging through the crates").size(14.0).color(theme::TEXT_SECONDARY));
+            });
+            ui.add_space(8.0);
+        } else if !genres.is_empty() {
+            ui.label(RichText::new(format!("In this mix: {}", in_words(&genres))).size(14.0).color(theme::TEXT_SECONDARY));
+            ui.add_space(6.0);
+        }
+        if let Some(item) = &spotlight {
+            render_spotlight(app, ui, item, &label, actions);
+            ui.add_space(26.0);
+        }
+        for (idx, section) in sections.iter().enumerate().filter(|(_, s)| !s.items.is_empty()) {
+            render_section(app, ui, &palette, idx, section, actions);
+        }
+    });
 }
 
-fn render_mood_chip_bar(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    moods: &[MoodCategory],
-    active_mood: Option<&str>,
-    show_all: &mut bool,
-    actions: &mut Vec<UiAction>,
-) {
+fn in_words(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn render_moods(ui: &mut Ui, palette: &AlbumPalette, moods: &[MoodCategory], active: Option<&str>, show_all: &mut bool, actions: &mut Vec<UiAction>) {
+    let mut chips = |ui: &mut Ui| {
+        if views::striped_key(ui, palette, "Fresh mix", None, active.is_none()).clicked() {
+            actions.push(UiAction::SelectExploreMood(None));
+        }
+        for mood in moods {
+            if views::striped_key(ui, palette, &mood.title, mood.accent_argb.map(argb), active == Some(mood.title.as_str())).clicked() {
+                actions.push(UiAction::SelectExploreMood(Some(mood.clone())));
+            }
+        }
+    };
     if *show_all {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(7.0, 7.0);
-            if mood_chip(ui, palette, "Fresh Mix", None, active_mood.is_none()).clicked() {
-                actions.push(UiAction::SelectExploreMood(None));
-            }
-            for cat in moods {
-                let selected = active_mood == Some(cat.title.as_str());
-                let dot = cat.accent_argb.map(argb_to_color32);
-                if mood_chip(ui, palette, &cat.title, dot, selected).clicked() {
-                    actions.push(UiAction::SelectExploreMood(Some(cat.clone())));
-                }
-            }
-            if theme::pill_button(ui, palette, "Less", false).clicked() {
+            ui.spacing_mut().item_spacing = vec2(6.0, 7.0);
+            chips(ui);
+            if kit::small_key(ui, palette, Some(Icon::ChevronUp), "Show fewer", Tone::Plain).clicked() {
                 *show_all = false;
             }
         });
-    } else {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let scroll_w = (ui.available_width() - 96.0).max(160.0);
-            ui.allocate_ui_with_layout(
-                vec2(scroll_w, 34.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ScrollArea::horizontal()
-                        .id_salt("explore_mood_chips_strip")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                if mood_chip(ui, palette, "Fresh Mix", None, active_mood.is_none())
-                                    .clicked()
-                                {
-                                    actions.push(UiAction::SelectExploreMood(None));
-                                }
-                                for cat in moods {
-                                    let selected = active_mood == Some(cat.title.as_str());
-                                    let dot = cat.accent_argb.map(argb_to_color32);
-                                    if mood_chip(ui, palette, &cat.title, dot, selected).clicked() {
-                                        actions.push(UiAction::SelectExploreMood(Some(cat.clone())));
-                                    }
-                                }
-                            });
-                        });
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = format!("All ({})", moods.len());
-                if theme::pill_button(ui, palette, &label, false)
-                    .on_hover_text("Expand all moods & genres")
-                    .clicked()
-                {
-                    *show_all = true;
-                }
+        return;
+    }
+    // The key to show all of them is only there when they do not fit on one line.
+    let mem = ui.id().with("moods_overflow");
+    let overflow = ui.data(|d| d.get_temp::<bool>(mem)).unwrap_or(false);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let room = ui.available_width();
+        let row = ScrollArea::horizontal()
+            .id_salt("explore_moods")
+            .max_width(if overflow { room - 104.0 } else { room })
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    chips(ui);
+                });
             });
-        });
-    }
-}
-
-fn mood_chip(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    label: &str,
-    accent_dot: Option<Color32>,
-    selected: bool,
-) -> egui::Response {
-    let font = FontId::proportional(12.2);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, theme::TEXT_PRIMARY);
-    let dot_space = if accent_dot.is_some() || selected { 13.0 } else { 0.0 };
-    let size = vec2(galley.size().x + 22.0 + dot_space, 28.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-
-    if ui.is_rect_visible(rect) {
-        let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("mc_h", label)), resp.hovered());
-        let sel_t = anim::active_t(ui.ctx(), resp.id.with(("mc_s", label)), selected);
-        let top_col = theme::blend_rgb(palette.bg_surface, palette.bg_hover, sel_t.max(hover_t * 0.7));
-        let bot_col = theme::blend_rgb(palette.bg_sidebar, palette.bg_surface, sel_t.max(hover_t * 0.5));
-        let border_col = if sel_t > 0.01 {
-            theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, sel_t * 0.9)
-        } else {
-            theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.4)
-        };
-        theme::paint_rounded_gradient_rect(
-            ui.painter(),
-            rect,
-            8.0,
-            top_col,
-            top_col,
-            bot_col,
-            Stroke::new(1.0 + sel_t * 0.3, border_col),
-        );
-        theme::paint_top_specular_line(ui.painter(), rect, 8.0, (42.0 + sel_t * 28.0).round() as u8);
-
-        let mut text_x = rect.min.x + 11.0;
-        let sq_color = accent_dot.or_else(|| selected.then_some(palette.primary));
-        if let Some(dot) = sq_color {
-            let sq = Rect::from_center_size(pos2(text_x + 3.5, rect.center().y), vec2(6.5, 6.5));
-            ui.painter().rect_filled(sq, CornerRadius::same(2), dot);
-            text_x += 13.0;
+        if overflow && kit::small_key(ui, palette, Some(Icon::ChevronDown), &format!("All {}", moods.len()), Tone::Plain).on_hover_text("Show every mood and genre").clicked() {
+            *show_all = true;
         }
-        let fg = theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, sel_t.max(hover_t));
-        ui.painter().galley_with_override_text_color(
-            pos2(text_x, rect.center().y - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
-    }
-
-    resp
+        if (row.content_size.x > room) != overflow {
+            ui.data_mut(|d| d.insert_temp(mem, !overflow));
+            ui.ctx().request_discard("the moods fit differently");
+        }
+    });
 }
 
-fn render_spotlight_card(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    item: &HomeItem,
-    label: Option<&str>,
-    actions: &mut Vec<UiAction>,
-) {
-    let global_pal = app.palette();
-    let thumb_url = match item {
-        HomeItem::Track(t) => t.thumbnail_url.as_deref(),
-        HomeItem::Playlist(p) => p.thumbnail_url.as_deref(),
-    };
-    let card_pal = thumb_url
-        .and_then(|u| app.art_cache.palette(u))
-        .unwrap_or(global_pal);
-
-    let avail_w = ui.available_width();
-    let compact = avail_w < 540.0;
-    let art_side: f32 = if compact { 96.0 } else { 132.0 };
-    let card_h = (art_side + 36.0).max(if compact { 156.0 } else { 172.0 });
-    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, card_h), Sense::hover());
-
-    theme::paint_hero_card_backdrop(ui.painter(), rect, 14.0, &card_pal);
-    theme::paint_radial_glow(
-        ui.painter(),
-        rect,
-        pos2(rect.min.x + art_side, rect.center().y),
-        avail_w * 0.45,
-        card_h * 0.9,
-        card_pal.primary_alpha(38),
-        Color32::TRANSPARENT,
-    );
-
-    let inner = rect.shrink2(vec2(16.0, 14.0));
-    let art_y = inner.center().y - art_side * 0.5;
-    let art_rect = Rect::from_min_size(pos2(inner.min.x, art_y), Vec2::splat(art_side));
-    let seed = match item {
-        HomeItem::Track(t) => t.video_id.as_str(),
-        HomeItem::Playlist(p) => p.browse_id.as_str(),
-    };
-    app.art_cache
-        .paint_thumbnail(ui, art_rect, thumb_url, CornerRadius::same(10), seed);
-    ui.painter().rect_stroke(
-        art_rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0_f32, card_pal.primary_alpha(95)),
-        StrokeKind::Inside,
-    );
-
-    let text_rect = Rect::from_min_max(
-        pos2(art_rect.max.x + 18.0, inner.min.y + 4.0),
-        pos2(inner.max.x - 4.0, inner.max.y),
-    );
-    let mut text_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(text_rect)
-            .layout(Layout::top_down(Align::LEFT)),
-    );
-    // Leave breathing room on the left/top/bottom inside the card so pill button shadows & hover
-    // glows keep their rounded shape instead of getting clipped into a square box.
-    let text_clip = Rect::from_min_max(
-        pos2((text_rect.min.x - 10.0).max(rect.min.x), (text_rect.min.y - 6.0).max(rect.min.y)),
-        pos2(text_rect.max.x + 4.0, (text_rect.max.y + 14.0).min(rect.max.y)),
-    )
-    .intersect(ui.clip_rect());
-    text_ui.set_clip_rect(text_clip);
-
-    if let Some(eyebrow) = label {
-        theme::badge(&mut text_ui, &card_pal, eyebrow, true);
-        text_ui.add_space(5.0);
-    }
-
+fn render_spotlight(app: &mut YtMusicApp, ui: &mut Ui, item: &HomeItem, label: &str, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width() - 8.0;
     match item {
-        HomeItem::Track(track) => {
-            text_ui.add(
-                egui::Label::new(
-                    RichText::new(&track.title)
-                        .size(if compact { 17.0 } else { 21.0 })
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .truncate(),
-            );
-            text_ui.add_space(2.0);
-            let links = track.artist_links();
-            views::clickable_artists_line(
-                &mut text_ui,
-                &card_pal,
-                &links,
-                13.0,
-                theme::TEXT_SECONDARY,
+        HomeItem::Track(track) => views::render_song_poster(app, ui, track, width, label, actions),
+        HomeItem::Playlist(list) => {
+            let room = app.palette();
+            let palette = list.thumbnail_url.as_deref().and_then(|u| app.art_cache.ensure_palette(ui.ctx(), u)).unwrap_or(room);
+            let rect = views::hero(
+                app,
+                ui,
+                &palette,
+                width,
+                HeroArt::of_list(list),
+                &list.title,
+                |_, ui, _| {
+                    if !list.subtitle.is_empty() {
+                        ui.label(RichText::new(views::plain_facts(&list.subtitle)).size(15.0).color(theme::TEXT_SECONDARY));
+                    }
+                },
+                |_, ui, actions| {
+                    if kit::key(ui, &palette, Some(Icon::Playlist), "Look inside", Tone::Accent).clicked() {
+                        actions.push(UiAction::OpenPlaylist { summary: list.clone(), return_to: NavTab::Discover });
+                    }
+                },
                 actions,
             );
-            text_ui.add_space(8.0);
-            text_ui.horizontal(|ui| {
-                if theme::accent_pill_button(ui, &card_pal, "Play now").clicked() {
-                    actions.push(UiAction::PlayTrackWithRadio(track.clone()));
-                }
-                if theme::pill_button(ui, &card_pal, "Play next", false).clicked() {
-                    actions.push(UiAction::PlayNext(track.clone()));
-                }
-            });
-        }
-        HomeItem::Playlist(pl) => {
-            text_ui.add(
-                egui::Label::new(
-                    RichText::new(&pl.title)
-                        .size(if compact { 17.0 } else { 21.0 })
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .truncate(),
-            );
-            if !pl.subtitle.is_empty() {
-                text_ui.add_space(2.0);
-                text_ui.add(
-                    egui::Label::new(
-                        RichText::new(&pl.subtitle)
-                            .size(13.0)
-                            .color(theme::TEXT_SECONDARY),
-                    )
-                    .truncate(),
-                );
+            if !label.is_empty() {
+                let half = ui.painter().layout_no_wrap(label.to_owned(), kit::bold(13.5), Color32::WHITE).size().x * 0.5;
+                kit::paint_word_sticker(ui.painter(), rect.min + vec2(18.0 + half, 24.0), label, palette.pop, 13.5, -0.09);
             }
-            text_ui.add_space(8.0);
-            text_ui.horizontal(|ui| {
-                if theme::accent_pill_button(ui, &card_pal, "Open collection").clicked() {
-                    actions.push(UiAction::OpenPlaylist {
-                        summary: pl.clone(),
-                        return_to: NavTab::Discover,
-                    });
-                }
-            });
         }
     }
 }
 
-fn render_section(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    sec_idx: usize,
-    section: &ExploreSection,
-    actions: &mut Vec<UiAction>,
-) {
-    let count_label = format!("{} items", section.items.len());
-    theme::section_header(ui, &section.title, Some(&count_label));
-    if let Some(ref sub) = section.subtitle {
-        ui.add_space(2.0);
-        ui.label(RichText::new(sub).size(12.0).color(theme::TEXT_MUTED));
-    }
-    ui.add_space(10.0);
-
-    match section.kind {
-        ExploreSectionKind::TrackGrid => {
-            let tracks: Vec<&Track> = section
-                .items
-                .iter()
-                .filter_map(|it| match it {
-                    HomeItem::Track(t) => Some(t),
-                    HomeItem::Playlist(_) => None,
-                })
-                .collect();
-            let avail_w = ui.available_width();
-            let cols = if avail_w >= 680.0 { 2 } else { 1 };
-            let gap = 10.0;
-            let col_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(220.0);
-
-            for (row_idx, chunk) in tracks.chunks(cols).enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (c_idx, track) in chunk.iter().enumerate() {
-                        render_quick_pick_tile(
-                            app,
-                            ui,
-                            palette,
-                            col_w,
-                            sec_idx * 100 + row_idx * cols + c_idx,
-                            track,
-                            actions,
-                        );
-                    }
-                });
-                ui.add_space(6.0);
-            }
-        }
-        ExploreSectionKind::Shelf => {
-            ScrollArea::horizontal()
-                .id_salt(("explore_shelf_v2", sec_idx))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        for item in &section.items {
-                            match item {
-                                HomeItem::Track(track) => {
-                                    views::render_track_card(app, ui, track, actions);
-                                }
-                                HomeItem::Playlist(pl) => {
-                                    views::render_playlist_card(
-                                        app,
-                                        ui,
-                                        pl,
-                                        NavTab::Discover,
-                                        actions,
-                                    );
-                                }
-                            }
-                        }
-                    });
-                });
-        }
+fn render_section(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, idx: usize, section: &ExploreSection, actions: &mut Vec<UiAction>) {
+    let tracks: Vec<&Track> = section.items.iter().filter_map(|i| if let HomeItem::Track(t) = i { Some(t) } else { None }).collect();
+    if section.kind == ExploreSectionKind::TrackGrid && !tracks.is_empty() {
+        kit::section(ui, &section.title);
+        ui.add_space(4.0);
+        ui.scope(|ui| views::track_tiles(app, ui, &tracks, actions));
+        ui.add_space(24.0);
+    } else {
+        views::shelf(ui, palette, ("explore", idx), &section.title, |ui| views::home::render_items(app, ui, &section.items, actions));
     }
 }
 
-fn render_quick_pick_tile(
-    app: &mut YtMusicApp,
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    width: f32,
-    salt: usize,
-    track: &Track,
-    actions: &mut Vec<UiAction>,
-) {
-    let is_current = app
-        .snapshot
-        .current_track
-        .as_ref()
-        .is_some_and(|c| c.video_id == track.video_id);
-    let is_playing = is_current && matches!(app.snapshot.status, PlaybackStatus::Playing);
-
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 58.0), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let mut sub_clicked = false;
-
-    if ui.is_rect_visible(rect) {
-        let hovered = ui.rect_contains_pointer(rect);
-        let pressed = resp.is_pointer_button_down_on();
-        let hover_t = anim::hover_t(ui.ctx(), resp.id.with(("qp_h", salt)), hovered);
-        let active_t = anim::active_t(ui.ctx(), resp.id.with(("qp_a", salt)), is_current);
-        let lift_y = -2.2 * hover_t + if pressed { 1.0 } else { 0.0 };
-        let tile_rect = rect.translate(vec2(0.0, lift_y));
-
-        let top_col = if active_t > 0.01 {
-            theme::blend_rgb(palette.bg_hover, palette.primary_soft, active_t)
-        } else {
-            theme::blend_rgb(palette.bg_surface, palette.bg_hover, 0.35 + hover_t * 0.55)
-        };
-        let bot_col = if active_t > 0.01 {
-            theme::blend_rgb(palette.bg_sidebar, palette.primary_soft, active_t * 0.7)
-        } else {
-            palette.bg_surface
-        };
-        let border = if active_t > 0.01 {
-            palette.primary
-        } else {
-            theme::blend_rgb(palette.border_strong, theme::TEXT_SECONDARY, hover_t * 0.3)
-        };
-        theme::paint_3d_card_surface(
-            ui.painter(),
-            tile_rect,
-            10.0,
-            top_col,
-            bot_col,
-            border,
-            1.0 + active_t * 0.25,
-            hover_t * 0.65,
-            (46.0 + hover_t * 28.0).round() as u8,
-        );
-
-        let art_rect = Rect::from_min_size(tile_rect.min + vec2(7.0, 7.0), Vec2::splat(44.0));
-        app.art_cache.paint_thumbnail(
-            ui,
-            art_rect,
-            track.thumbnail_url.as_deref(),
-            CornerRadius::same(7),
-            &track.video_id,
-        );
-        if hover_t > 0.02 || is_current {
-            let scrim_a = if hover_t > 0.02 {
-                (hover_t * 145.0).round() as u8
-            } else {
-                105
-            };
-            ui.painter().rect_filled(
-                art_rect,
-                CornerRadius::same(7),
-                Color32::from_black_alpha(scrim_a),
-            );
-            if is_current && hover_t < 0.35 {
-                let eq_r = Rect::from_center_size(art_rect.center(), Vec2::splat(14.0));
-                anim::paint_playing_eq(ui, eq_r, palette.primary_hover, is_playing, ("qp_eq", salt));
-            } else {
-                let icon = if is_playing { Icon::Pause } else { Icon::Play };
-                let off = if matches!(icon, Icon::Play) { 1.0 } else { 0.0 };
-                icons::paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(art_rect.center() + vec2(off, 0.0), Vec2::splat(14.0)),
-                    icon,
-                    Color32::WHITE,
-                );
-            }
-        }
-
-        let right_reserve = 38.0;
-        let text_rect = Rect::from_min_max(
-            pos2(art_rect.max.x + 10.0, rect.min.y + 8.0),
-            pos2(rect.max.x - right_reserve, rect.max.y - 8.0),
-        );
-        let mut text_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(text_rect)
-                .layout(Layout::top_down(Align::LEFT)),
-        );
-        // Leave breathing room on the left/top/bottom inside the card so pill button shadows & hover
-    // glows keep their rounded shape instead of getting clipped into a square box.
-    let text_clip = Rect::from_min_max(
-        pos2((text_rect.min.x - 10.0).max(rect.min.x), (text_rect.min.y - 6.0).max(rect.min.y)),
-        pos2(text_rect.max.x + 4.0, (text_rect.max.y + 14.0).min(rect.max.y)),
-    )
-    .intersect(ui.clip_rect());
-    text_ui.set_clip_rect(text_clip);
-        text_ui.spacing_mut().item_spacing.y = 2.0;
-        text_ui.add(
-            egui::Label::new(
-                RichText::new(&track.title)
-                    .size(13.0)
-                    .strong()
-                    .color(if is_current {
-                        palette.primary_hover
-                    } else {
-                        theme::TEXT_PRIMARY
-                    }),
-            )
-            .truncate(),
-        );
-        let links = track.artist_links();
-        if views::clickable_artists_line(
-            &mut text_ui,
-            palette,
-            &links,
-            11.5,
-            theme::TEXT_SECONDARY,
-            actions,
-        ) {
-            sub_clicked = true;
-        }
-
-        let liked = track.like_status == LikeStatus::Liked;
-        if liked || hover_t > 0.05 {
-            let btn_rect = Rect::from_center_size(
-                pos2(rect.max.x - 20.0, rect.center().y),
-                Vec2::splat(26.0),
-            );
-            let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
-            if icons::like_icon_button(
-                &mut btn_ui,
-                if liked {
-                    Icon::ThumbsUpFilled
-                } else {
-                    Icon::ThumbsUp
-                },
-                26.0,
-                14.0,
-                if liked {
-                    palette.primary
-                } else {
-                    theme::TEXT_SECONDARY
-                },
-                palette.primary_hover,
-                None,
-                if liked { "Remove Like" } else { "Like song" },
-                &track.video_id,
-            )
-            .clicked()
-            {
-                sub_clicked = true;
-                actions.push(UiAction::RateTrack {
-                    video_id: track.video_id.clone(),
-                    target: LikeStatus::Liked,
-                });
-            }
-        }
-    }
-
-    if resp.clicked() && !sub_clicked {
-        if is_current {
-            actions.push(UiAction::TogglePlayPause);
-        } else {
-            actions.push(UiAction::PlayTrackWithRadio(track.clone()));
-        }
-    }
-    resp.context_menu(|ui| views::render_track_context_menu(ui, track, actions));
-}
-
-fn argb_to_color32(argb: u32) -> Color32 {
-    let r = ((argb >> 16) & 0xFF) as u8;
-    let g = ((argb >> 8) & 0xFF) as u8;
-    let b = (argb & 0xFF) as u8;
-    Color32::from_rgb(r, g, b)
+fn argb(argb: u32) -> Color32 {
+    Color32::from_rgb((argb >> 16) as u8, (argb >> 8) as u8, argb as u8)
 }

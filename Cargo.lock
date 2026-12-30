@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "audio-engine"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "cpal",
  "libloading 0.9.1",
@@ -5043,12 +5043,13 @@ dependencies = [
 
 [[package]]
 name = "ui-app"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "audio-engine",
  "directories",
  "eframe",
  "egui",
+ "flate2",
  "image",
  "ksni",
  "rapier2d",
@@ -6122,7 +6123,7 @@ dependencies = [
 
 [[package]]
 name = "ytm-api"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "boa_engine",
  "directories",
@@ -6141,7 +6142,7 @@ dependencies = [
 
 [[package]]
 name = "ytm-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

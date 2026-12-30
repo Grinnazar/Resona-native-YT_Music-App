@@ -1,252 +1,128 @@
-use egui::{
-    Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense,
-    Stroke, Ui, pos2, vec2,
-};
-use ytm_core::HomeItem;
+use egui::{Frame, ScrollArea, Ui};
+use ytm_core::{HomeItem, HomeSection, Track};
 
-use crate::anim;
 use crate::app::{DiscoverMode, NavTab, UiAction, YtMusicApp};
-use crate::icons::{self, Icon};
-use crate::theme::{self, AlbumPalette};
-use crate::views;
+use crate::icons::Icon;
+use crate::kit::{self, Tone};
+use crate::views::{self, place};
 
-/// Discover view with browser-style nav buttons, Home / Explore switcher, Refresh, and interactive shelves.
+/// Home and Explore share this page frame; the sidebar opens either one directly.
 pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
+    let explore = app.discover_mode == DiscoverMode::Explore;
 
-    Frame::new()
-        .inner_margin(Margin::symmetric(28, 20))
-        .show(ui, |ui| {
-            // Top bar: Back/Forward + title + Home/Explore pill switcher + Refresh button
-            ui.horizontal(|ui| {
-                views::render_nav_history_buttons(app, ui, actions);
-                ui.add_space(10.0);
-
-                ui.label(
-                    RichText::new("Discover")
-                        .size(25.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-
-                ui.add_space(14.0);
-
-                // Recessed 3D segmented Home / Explore switcher with glowing active dot
-                render_discover_mode_switch(ui, &palette, app.discover_mode, actions);
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if app.discover_mode == DiscoverMode::Explore {
-                        if theme::clean_pill_button(ui, &palette, "Shuffle")
-                            .on_hover_text("Roll fresh genres, moods & songs")
-                            .clicked()
-                        {
-                            actions.push(UiAction::RefreshDiscover);
-                        }
-                    } else if icons::keycap_icon_button(
-                        ui,
-                        &palette,
-                        Icon::Refresh,
-                        32.0,
-                        15.5,
-                        false,
-                        "Refresh feed",
-                    )
+    Frame::new().inner_margin(views::PAGE_MARGIN).show(ui, |ui| {
+        let (sticker, title) = if explore { (place::EXPLORE, "Explore") } else { (place::HOME, "Home") };
+        views::page_header(app, ui, actions, sticker, title, |ui, actions| {
+            if explore {
+                if kit::key(ui, &palette, Some(Icon::Shuffle), "Shuffle this page", Tone::Plain)
+                    .on_hover_text("Get other genres, moods and songs")
                     .clicked()
-                    {
-                        actions.push(UiAction::RefreshDiscover);
+                {
+                    actions.push(UiAction::RefreshDiscover);
+                }
+            } else if kit::icon_key(ui, &palette, Icon::Refresh, 34.0, 16.0, false, "Refresh").clicked() {
+                actions.push(UiAction::RefreshDiscover);
+            }
+        });
+
+        if explore {
+            views::explore::render(app, ui, actions);
+            return;
+        }
+
+        let sections = app.home_feed.sections.clone();
+        if let Some(err) = app.home_error.clone() {
+            views::render_error_banner(ui, &palette, &format!("Home could not load. {err}"), || actions.push(UiAction::RefreshDiscover));
+            ui.add_space(14.0);
+        }
+        if sections.is_empty() {
+            if app.home_loading {
+                kit::loading(ui, &palette, "Looking for music you might like");
+            } else if app.home_error.is_none() {
+                kit::notice(ui, &palette, place::HOME, "Nothing here yet", "Press the refresh key at the top right, or search for a song you know.");
+            }
+            return;
+        }
+
+        ScrollArea::vertical().id_salt("home_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            for (idx, section) in sections.iter().filter(|s| !s.items.is_empty()).enumerate() {
+                if idx == 0 && ui.available_width() > 720.0 && render_front_shelf(app, ui, section, actions) {
+                    continue;
+                }
+                views::shelf(ui, &palette, ("home", idx), &section.title, |ui| render_items(app, ui, &section.items, actions));
+            }
+
+            if app.home_feed.continuation.is_some() {
+                ui.vertical_centered(|ui| {
+                    if app.home_loading_more {
+                        ui.spinner();
+                    } else if kit::key(ui, &palette, Some(Icon::ChevronDown), "Show more", Tone::Plain).clicked() {
+                        actions.push(UiAction::LoadMoreDiscover);
+                    }
+                });
+                ui.add_space(24.0);
+            }
+        });
+    });
+}
+
+pub fn render_items(app: &mut YtMusicApp, ui: &mut Ui, items: &[HomeItem], actions: &mut Vec<UiAction>) {
+    for item in items {
+        match item {
+            HomeItem::Track(track) => views::render_track_card(app, ui, track, actions),
+            HomeItem::Playlist(pl) => views::render_playlist_card(app, ui, pl, NavTab::Discover, actions),
+        }
+    }
+}
+
+/// The first section is the front of the shop: one song on a poster, the others within reach beside it.
+/// Returns `false` when the section has too few songs for that.
+fn render_front_shelf(app: &mut YtMusicApp, ui: &mut Ui, section: &HomeSection, actions: &mut Vec<UiAction>) -> bool {
+    let tracks: Vec<&Track> = section.items.iter().filter_map(|i| if let HomeItem::Track(t) = i { Some(t) } else { None }).collect();
+    if tracks.len() < 4 || tracks.len() < section.items.len() {
+        return false;
+    }
+    kit::section(ui, &section.title);
+    ui.add_space(6.0);
+    let room = ui.available_width() - 8.0;
+    let gap = 14.0;
+    let poster_w = (room * 0.52).clamp(430.0, 760.0);
+    let columns = if room - poster_w - gap > 520.0 { 2 } else { 1 };
+    let tile_w = (room - poster_w - gap - 6.0 * (columns - 1) as f32) / columns as f32;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        let on_now = app.snapshot.current_track.as_ref().is_some_and(|c| c.video_id == tracks[0].video_id);
+        views::render_song_poster(app, ui, tracks[0], poster_w, if on_now { "On now" } else { "Start here" }, actions);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 7.0);
+            for row in tracks[1..].chunks(columns).take(3) {
+                ui.horizontal(|ui| {
+                    for track in row {
+                        views::render_track_tile(app, ui, track, tile_w, actions);
+                    }
+                });
+            }
+        });
+    });
+    ui.add_space(26.0);
+    let left = tracks.get(1 + columns * 3..).unwrap_or_default();
+    if (1..=4).contains(&left.len()) {
+        // Too few for a shelf of their own.
+        ui.scope(|ui| views::track_tiles(app, ui, left, actions));
+        ui.add_space(24.0);
+    } else if !left.is_empty() {
+        ui.horizontal(|ui| {
+            egui::ScrollArea::horizontal().id_salt("home_front_rest").auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = views::CARD_GAP;
+                    for track in left {
+                        views::render_track_card(app, ui, track, actions);
                     }
                 });
             });
-
-            ui.add_space(16.0);
-
-            if app.discover_mode == DiscoverMode::Explore {
-                views::explore::render(app, ui, actions);
-                return;
-            }
-
-            let loading = app.home_loading;
-            let loading_more = app.home_loading_more;
-            let error = app.home_error.clone();
-            let sections = app.home_feed.sections.clone();
-            let has_more = app.home_feed.continuation.is_some();
-
-            if let Some(err) = error {
-                views::render_error_banner(
-                    ui,
-                    &palette,
-                    &format!("Couldn't load feed: {err}"),
-                    || actions.push(UiAction::RefreshDiscover),
-                );
-                ui.add_space(12.0);
-            }
-
-            if loading && sections.is_empty() {
-                ui.add_space(32.0);
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Loading recommendations from YouTube Music…")
-                            .size(14.0)
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                });
-                return;
-            }
-
-            if sections.is_empty() {
-                ui.add_space(32.0);
-                ui.label(
-                    RichText::new("No items available yet. Press Refresh to try again.")
-                        .size(14.0)
-                        .color(theme::TEXT_MUTED),
-                );
-                return;
-            }
-
-            ScrollArea::vertical()
-                .id_salt(("discover_scroll", app.discover_mode as u8))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (sec_idx, section) in sections.iter().enumerate() {
-                        if section.items.is_empty() {
-                            continue;
-                        }
-                        let count_label = format!("{} items", section.items.len());
-                        theme::section_header(ui, &section.title, Some(&count_label));
-                        ui.add_space(10.0);
-
-                        ScrollArea::horizontal()
-                            .id_salt(("discover_shelf", app.discover_mode as u8, sec_idx))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for item in &section.items {
-                                        match item {
-                                            HomeItem::Track(track) => {
-                                                views::render_track_card(app, ui, track, actions);
-                                            }
-                                            HomeItem::Playlist(pl) => {
-                                                views::render_playlist_card(
-                                                    app,
-                                                    ui,
-                                                    pl,
-                                                    NavTab::Discover,
-                                                    actions,
-                                                );
-                                            }
-                                        }
-                                    }
-                                });
-                            });
-
-                        ui.add_space(24.0);
-                    }
-
-                    if has_more {
-                        ui.vertical_centered(|ui| {
-                            if loading_more {
-                                ui.spinner();
-                            } else if theme::pill_button(
-                                ui,
-                                &palette,
-                                "Load more recommendations",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                actions.push(UiAction::LoadMoreDiscover);
-                            }
-                        });
-                        ui.add_space(20.0);
-                    }
-                });
         });
-}
-
-fn render_discover_mode_switch(
-    ui: &mut Ui,
-    palette: &AlbumPalette,
-    current: DiscoverMode,
-    actions: &mut Vec<UiAction>,
-) {
-    let seg_w = 78.0;
-    let seg_h = 26.0;
-    let pad = 3.0;
-    let gap = 3.0;
-    let total_w = pad * 2.0 + seg_w * 2.0 + gap;
-    let total_h = pad * 2.0 + seg_h;
-
-    let (rail_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
-    if ui.is_rect_visible(rail_rect) {
-        theme::paint_studio_well(ui.painter(), rail_rect, 10.0, palette);
+        ui.add_space(24.0);
     }
-
-    let modes = [(DiscoverMode::Home, "Home"), (DiscoverMode::Explore, "Explore")];
-    for (idx, (mode, label)) in modes.into_iter().enumerate() {
-        let x = rail_rect.min.x + pad + idx as f32 * (seg_w + gap);
-        let seg_rect = Rect::from_min_size(pos2(x, rail_rect.min.y + pad), vec2(seg_w, seg_h));
-        let resp = ui
-            .interact(seg_rect, ui.id().with(("disc_mode_seg", idx)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let active = current == mode;
-
-        if ui.is_rect_visible(seg_rect) {
-            let hover_t = anim::hover_t(ui.ctx(), resp.id.with("dm_h"), resp.hovered());
-
-            if active {
-                let top = palette.bg_hover;
-                let bot = palette.bg_surface;
-                let border = theme::with_alpha(
-                    theme::blend_rgb(palette.border_strong, theme::ACTION_BRIGHT, 0.55),
-                    215,
-                );
-                theme::paint_rounded_gradient_rect(
-                    ui.painter(),
-                    seg_rect,
-                    7.0,
-                    top,
-                    top,
-                    bot,
-                    Stroke::new(1.0_f32, border),
-                );
-                theme::paint_top_specular_line(ui.painter(), seg_rect, 7.0, 64);
-                // Glowing active indicator dot
-                let dot_pos = pos2(seg_rect.min.x + 14.0, seg_rect.center().y);
-                ui.painter()
-                    .circle_filled(dot_pos, 4.5, palette.primary_alpha(95));
-                ui.painter().circle_filled(dot_pos, 2.6, palette.primary);
-            } else if hover_t > 0.01 {
-                ui.painter().rect_filled(
-                    seg_rect,
-                    egui::CornerRadius::same(7),
-                    theme::with_alpha(palette.bg_hover, (hover_t * 140.0).round() as u8),
-                );
-            }
-
-            let fg = if active {
-                theme::TEXT_PRIMARY
-            } else {
-                theme::lerp_rgba(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover_t)
-            };
-            let text_x = if active {
-                seg_rect.center().x + 5.0
-            } else {
-                seg_rect.center().x
-            };
-            ui.painter().text(
-                pos2(text_x, seg_rect.center().y),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(12.2),
-                fg,
-            );
-        }
-
-        if resp.clicked() && !active {
-            actions.push(UiAction::SwitchDiscover(mode));
-        }
-    }
+    true
 }

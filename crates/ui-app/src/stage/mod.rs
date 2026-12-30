@@ -272,7 +272,7 @@ impl MetalStage {
     }
 
     /// Adds the scene to `painter`. `shade` is the title area that needs a calm background.
-    pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, shade: egui::Rect) {
+    pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, shade: Option<egui::Rect>) {
         let Some(show) = &self.show else { return };
         {
             let mut shared = lock(&self.shared);
@@ -294,7 +294,6 @@ impl MetalStage {
             let (a, b) = (to_ndc(v2(0.0, 0.0)), to_ndc(CANVAS));
             let view = [(b.x - a.x) / CANVAS.x, (b.y - a.y) / CANVAS.y, a.x, a.y];
             let to_canvas = |p: egui::Pos2| v2((p.x - rect.min.x) / scale.x + origin.x, (p.y - rect.min.y) / scale.y + origin.y);
-            let (s0, s1) = (to_canvas(shade.min), to_canvas(shade.max));
             let u = &mut shared.frame.uniforms;
             u.view = view;
             // Wrapped so mediump-ish drivers keep their precision on long sessions.
@@ -302,7 +301,10 @@ impl MetalStage {
             u.music = [c.energy, c.loud, c.kick, c.snare];
             u.erupt = [c.eruption_env, c.eruption.unwrap_or(0.0), show.flash, show.lightning];
             u.light = [c.bass, c.hit, show.moon_red, smoothstep(0.0, 1.0, self.appear)];
-            u.shade = [(s0.x + s1.x) * 0.5, (s0.y + s1.y) * 0.5, (s1.x - s0.x) * 0.5, (s1.y - s0.y) * 0.5];
+            u.shade = shade.map_or([-1.0e5, -1.0e5, 1.0, 1.0], |r| {
+                let (s0, s1) = (to_canvas(r.min), to_canvas(r.max));
+                [(s0.x + s1.x) * 0.5, (s0.y + s1.y) * 0.5, (s1.x - s0.x) * 0.5, (s1.y - s0.y) * 0.5]
+            });
             u.veins = [c.lava * LAVA_REACH, (0.22 * c.energy + 0.25 * c.loud * c.kick + c.far_burst).min(1.2), c.volume, c.omen];
             u.far = [show.far_flow, c.far_eruption.map_or(0.0, |_| c.far_burst), 0.0, 0.0];
             u.fog_density = 1.0;

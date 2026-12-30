@@ -1,77 +1,55 @@
-use std::f32::consts::{FRAC_PI_2, PI};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{
-    Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    IconData, Margin, Painter, Pos2, Rect, Response, RichText, Shape, Stroke, StrokeKind, Style,
-    TextStyle, Ui, Vec2, Visuals, pos2,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, IconData, Margin, Painter,
+    Rect, Shape, Stroke, Style, TextStyle, Vec2, Visuals,
 };
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
-// Obsidian Studio Dark Base Constants
+// Inks that do not depend on the room
 // ============================================================================
 
-/// Deep obsidian main canvas (`#0D0E12`).
-pub const BG_CANVAS: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x12);
-/// Sidebar & bottom player bar chrome (`#13151B`).
-pub const BG_CHROME: Color32 = Color32::from_rgb(0x13, 0x15, 0x1B);
-/// Cards, inputs, modals (`#1A1D25`).
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x1A, 0x1D, 0x25);
-/// Elevated / hovered cards (`#232734`).
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x23, 0x27, 0x34);
-/// Subtle hairlines & hover fills (`#262B37`).
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x26, 0x2B, 0x37);
-/// Emphasized borders (`#363D4E`).
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x36, 0x3D, 0x4E);
-/// Recessed etched groove / underside slab lip (`#07080A`).
-pub const ETCHED_DARK: Color32 = Color32::from_rgb(0x07, 0x08, 0x0A);
-/// Bright tactile surface (rotary dial, Play All pill) (`#F4F5F7`).
-pub const ACTION_BRIGHT: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF7);
-
-/// Default crimson-coral accent (`#FF3B5C`).
+/// Resona's own coral.
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x5C);
-/// Bright hover accent (`#FF5C78`).
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xFF, 0x5C, 0x78);
-/// Soft translucent-feel crimson pill fill.
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0x3B, 0x16, 0x20);
 
-/// Primary crisp ink (`#F4F5F7`).
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF7);
-/// Secondary legible ink (`#A2AAB9`).
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA2, 0xAA, 0xB9);
-/// Muted metadata ink (`#6B7487`).
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6B, 0x74, 0x87);
+/// Cream paper white for titles and anything that has to be read first.
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xEC);
+/// Cream at 76 %: see-through, so it takes on the colour of the wall it is printed on.
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgba_premultiplied(194, 188, 179, 194);
+/// Cream at 59 %. Still 4.5:1 on every wall.
+pub const TEXT_MUTED: Color32 = Color32::from_rgba_premultiplied(150, 146, 139, 150);
 
-/// Dark high-contrast foreground for bright accent buttons (`#0E0F12`).
-pub const INK_DARK: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x12);
+/// Warm black for print on bright stickers and keys.
+pub const INK_DARK: Color32 = Color32::from_rgb(0x1C, 0x14, 0x10);
 
-/// Semantic status colors.
-pub const WARNING: Color32 = Color32::from_rgb(0xFB, 0xBF, 0x24);
-pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+pub const WARNING: Color32 = Color32::from_rgb(0xFF, 0xC2, 0x4A);
+pub const DANGER: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x80);
 
 // ============================================================================
 // Layout Metrics
 // ============================================================================
 
-pub const SIDEBAR_WIDTH: f32 = 224.0;
-/// Height of the floating bottom player bar (`86px` classic, `+18px` when adaptive progress bar is on).
-pub const PLAYER_BAR_HEIGHT: f32 = 86.0;
-pub const PLAYER_BAR_ADAPTIVE_EXTRA: f32 = 30.0;
-pub const CARD_RADIUS: u8 = 12;
-pub const PILL_RADIUS: u8 = 18;
-pub const PANEL_RADIUS: u8 = 14;
+pub const SIDEBAR_WIDTH: f32 = 236.0;
+/// Height of the counter at the bottom with the standard progress bar.
+pub const PLAYER_BAR_HEIGHT: f32 = 92.0;
+/// Extra height while a custom progress bar is switched on: its picture stays on the counter and
+/// covers nothing of the page.
+pub const PLAYER_BAR_ADAPTIVE_EXTRA: f32 = crate::progress_bar::BAR_UP + 12.0;
 
 // ============================================================================
 // Color Math (RGB <-> HSL, Blending, WCAG Relative Luminance)
 // ============================================================================
 
-/// Linearly blends two opaque RGB colors by `t` in `[0.0, 1.0]`.
+/// Linearly blends two colors by `t` in `[0.0, 1.0]`.
 #[inline]
 pub fn blend_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
+    if a.a() != 255 || b.a() != 255 {
+        return lerp_rgba(a, b, t);
+    }
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
     Color32::from_rgb(
@@ -174,10 +152,24 @@ pub fn relative_luminance(c: Color32) -> f32 {
     0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
 
-/// Returns crisp `#FFFFFF` or `#0E0F12` foreground guaranteed to pop on `bg`.
+/// The shade of a hue that is exactly as bright as asked, measured the way the eye does.
+/// Blue and yellow walls end up equally dark, so text reads the same in every room.
+pub fn tone(hue: f32, sat: f32, luminance: f32) -> Color32 {
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if relative_luminance(hsl_to_rgb(hue, sat, mid)) < luminance {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hsl_to_rgb(hue, sat, (lo + hi) * 0.5)
+}
+
+/// Returns white or dark ink, whichever reads better on `bg`.
 pub fn contrast_foreground(bg: Color32) -> Color32 {
-    // Threshold 0.28 keeps pure white on deep/medium saturated accents (crimson, indigo, violet)
-    // with >= 3.2:1 UI contrast, while switching to obsidian ink on bright amber/emerald/cyan (>= 6.4:1).
+    // White holds at least 3.2:1 up to here (coral, indigo, violet); brighter inks get dark print.
     if relative_luminance(bg) > 0.28 {
         INK_DARK
     } else {
@@ -186,36 +178,42 @@ pub fn contrast_foreground(bg: Color32) -> Color32 {
 }
 
 // ============================================================================
-// Album-Art Dominant Color Palette & Smooth Animated DynamicTheme
+// The room: every colour on screen, mixed from the record that is playing
 // ============================================================================
 
-/// Complete album-art-matched dark studio palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlbumPalette {
-    /// Vivid clamped dominant accent matching the album cover's primary hue.
+    /// The colour of the record: progress, switches, whatever is selected.
     pub primary: Color32,
-    /// Brighter hover variant of `primary`.
     pub primary_hover: Color32,
-    /// Soft dark pill fill infused with `primary`.
+    /// Quiet patch in the colour of the record.
     pub primary_soft: Color32,
-    /// Harmonious secondary / analogous companion accent.
+    /// Second colour found on the cover.
     pub secondary: Color32,
-    /// Translucent radial ambient wash tint derived from `primary`.
-    pub glow: Color32,
-    /// Deep obsidian canvas infused ~12% with `primary`.
+    /// The wall behind every page.
     pub bg_canvas: Color32,
-    /// Sidebar / player bar chrome infused ~9% with `primary`.
+    /// Sidebar and sheets on the wall.
     pub bg_sidebar: Color32,
-    /// Card / input surface infused ~8.5% with `primary`.
+    /// The counter at the bottom, menus, drawers and dialogs.
     pub bg_surface: Color32,
-    /// Hovered / elevated surface infused ~12% with `primary`.
+    /// Rows and items under the pointer.
     pub bg_hover: Color32,
-    /// Subtle hairline border infused ~15% with `primary`.
     pub border_subtle: Color32,
-    /// Emphasized border infused ~22% with `primary`.
     pub border_strong: Color32,
-    /// WCAG-checked foreground (`#FFFFFF` or `#0E0F12`) for text/icons on `primary`.
+    /// Print on `primary`.
     pub on_primary: Color32,
+    /// Keys that start playback.
+    pub pop: Color32,
+    /// All other keys.
+    pub key: Color32,
+    pub key_hover: Color32,
+    /// Trays that hold text fields and sliders.
+    pub tray: Color32,
+    /// Halftone on the wall.
+    pub dots: Color32,
+    /// Poster blocks at the top of a page, and their halftone.
+    pub poster: Color32,
+    pub poster_dots: Color32,
 }
 
 impl Default for AlbumPalette {
@@ -224,154 +222,144 @@ impl Default for AlbumPalette {
     }
 }
 
+static HOUSE: LazyLock<AlbumPalette> =
+    LazyLock::new(|| AlbumPalette::room(ACCENT, Color32::from_rgb(0xFF, 0xB0, 0x5C), 194.0, 0.58, 0.0));
+static GRAPHITE: LazyLock<AlbumPalette> = LazyLock::new(|| {
+    AlbumPalette::room(Color32::from_rgb(0xD4, 0xD8, 0xE4), Color32::from_rgb(0x9A, 0xA3, 0xB8), 228.0, 0.07, 0.0)
+});
+
 impl AlbumPalette {
-    /// Default studio obsidian + crimson-coral palette (used when idle or Obsidian Crimson style).
-    pub const fn default_studio() -> Self {
-        Self {
-            primary: ACCENT,
-            primary_hover: ACCENT_HOVER,
-            primary_soft: ACCENT_SOFT,
-            secondary: Color32::from_rgb(0xFF, 0x7A, 0x66),
-            glow: Color32::from_rgba_premultiplied(50, 12, 18, 50),
-            bg_canvas: BG_CANVAS,
-            bg_sidebar: BG_CHROME,
-            bg_surface: BG_SURFACE,
-            bg_hover: BG_ELEVATED,
-            border_subtle: BORDER_SUBTLE,
-            border_strong: BORDER_STRONG,
-            on_primary: Color32::WHITE,
-        }
+    /// The house colours while nothing plays: petrol walls and Resona's coral.
+    pub fn default_studio() -> Self {
+        *HOUSE
     }
 
-    /// Genuine Pitch Black / dark monochrome palette for black or very dark album covers.
-    pub const fn pitch_black() -> Self {
+    /// Black covers get a black room.
+    pub fn pitch_black() -> Self {
         Self {
             primary: Color32::from_rgb(0xE6, 0xE8, 0xEF),
-            primary_hover: Color32::WHITE,
-            primary_soft: Color32::from_rgb(0x1B, 0x1C, 0x24),
             secondary: Color32::from_rgb(0x9E, 0xA4, 0xB4),
-            glow: Color32::from_rgba_premultiplied(24, 25, 28, 28),
             bg_canvas: Color32::from_rgb(0x04, 0x04, 0x06),
-            bg_sidebar: Color32::from_rgb(0x09, 0x09, 0x0D),
-            bg_surface: Color32::from_rgb(0x11, 0x11, 0x17),
-            bg_hover: Color32::from_rgb(0x1A, 0x1A, 0x22),
-            border_subtle: Color32::from_rgb(0x20, 0x20, 0x2A),
-            border_strong: Color32::from_rgb(0x32, 0x32, 0x40),
-            on_primary: Color32::from_rgb(0x07, 0x07, 0x0A),
+            bg_sidebar: Color32::from_rgb(0x10, 0x10, 0x13),
+            on_primary: INK_DARK,
+            ..Self::amoled_pitch_black()
         }
     }
 
-    /// True AMOLED Pitch Black preset (`#000000` canvas, `#08080A` chrome, crisp white accent).
+    /// Unlit pixels on OLED screens: a pure black wall with cream print.
     pub const fn amoled_pitch_black() -> Self {
         Self {
-            primary: Color32::from_rgb(0xF2, 0xF4, 0xF8),
+            primary: Color32::from_rgb(0xF6, 0xF1, 0xE8),
             primary_hover: Color32::WHITE,
-            primary_soft: Color32::from_rgb(0x19, 0x1A, 0x20),
-            secondary: Color32::from_rgb(0xA6, 0xAC, 0xBA),
-            glow: Color32::from_rgba_premultiplied(20, 21, 24, 24),
-            bg_canvas: Color32::from_rgb(0x00, 0x00, 0x00),
+            primary_soft: Color32::from_rgb(0x2B, 0x2B, 0x31),
+            secondary: Color32::from_rgb(0xB4, 0xB0, 0xAA),
+            bg_canvas: Color32::BLACK,
             bg_sidebar: Color32::from_rgb(0x08, 0x08, 0x0A),
-            bg_surface: Color32::from_rgb(0x10, 0x10, 0x14),
-            bg_hover: Color32::from_rgb(0x19, 0x19, 0x1F),
-            border_subtle: Color32::from_rgb(0x1F, 0x1F, 0x27),
-            border_strong: Color32::from_rgb(0x30, 0x30, 0x3C),
-            on_primary: Color32::from_rgb(0x05, 0x05, 0x07),
+            bg_surface: Color32::from_rgb(0x16, 0x16, 0x1A),
+            bg_hover: Color32::from_rgb(0x24, 0x24, 0x2A),
+            border_subtle: Color32::from_rgb(0x26, 0x26, 0x2C),
+            border_strong: Color32::from_rgb(0x44, 0x44, 0x4D),
+            on_primary: INK_DARK,
+            pop: Color32::from_rgb(0xF6, 0xF1, 0xE8),
+            key: Color32::from_rgb(0x2C, 0x2C, 0x33),
+            key_hover: Color32::from_rgb(0x3A, 0x3A, 0x43),
+            tray: Color32::from_rgb(0x1C, 0x1C, 0x21),
+            dots: Color32::from_rgb(0x14, 0x14, 0x17),
+            poster: Color32::from_rgb(0x1C, 0x1C, 0x21),
+            poster_dots: Color32::from_rgb(0x2C, 0x2C, 0x33),
         }
     }
 
-    /// Sleek Graphite Platinum dark-studio palette for light/white/silver monochrome covers.
-    pub const fn graphite_platinum() -> Self {
-        Self {
-            primary: Color32::from_rgb(0xD4, 0xD8, 0xE4),
-            primary_hover: Color32::from_rgb(0xEC, 0xEF, 0xF7),
-            primary_soft: Color32::from_rgb(0x23, 0x27, 0x32),
-            secondary: Color32::from_rgb(0x9A, 0xA3, 0xB8),
-            glow: Color32::from_rgba_premultiplied(32, 34, 40, 36),
-            bg_canvas: Color32::from_rgb(0x0D, 0x0E, 0x12),
-            bg_sidebar: Color32::from_rgb(0x13, 0x15, 0x1B),
-            bg_surface: Color32::from_rgb(0x1B, 0x1E, 0x26),
-            bg_hover: Color32::from_rgb(0x25, 0x29, 0x34),
-            border_subtle: Color32::from_rgb(0x2B, 0x30, 0x3D),
-            border_strong: Color32::from_rgb(0x3F, 0x46, 0x57),
-            on_primary: Color32::from_rgb(0x0B, 0x0C, 0x10),
-        }
+    /// White, silver and grey covers.
+    pub fn graphite_platinum() -> Self {
+        *GRAPHITE
     }
 
-    /// Synthesizes a cohesive, dark-studio-tuned palette from extracted `primary` and `secondary` hues.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn from_primary(primary: Color32, secondary: Color32) -> Self {
         Self::from_primary_with_mood(primary, secondary, 0.0)
     }
 
-    /// Synthesizes a dark-studio palette with optional `darkness` mood (`0.0..=1.0`) for moody covers.
+    /// Paints the room in the colour of the record. `darkness` (`0.0..=1.0`) turns the light down
+    /// for moody covers.
     pub fn from_primary_with_mood(primary: Color32, secondary: Color32, darkness: f32) -> Self {
-        let d = darkness.clamp(0.0, 1.0);
-        let (ph, ps, pl) = rgb_to_hsl(primary.r(), primary.g(), primary.b());
-        let primary_hover = hsl_to_rgb(ph, (ps + 0.04).min(0.95), (pl + 0.075).min(0.78));
+        let (hue, sat, _) = rgb_to_hsl(primary.r(), primary.g(), primary.b());
+        Self::room(primary, secondary, hue, (sat * 0.72).clamp(0.10, 0.60), darkness)
+    }
 
-        let base_canvas = blend_rgb(BG_CANVAS, Color32::from_rgb(0x09, 0x0A, 0x0E), d * 0.45);
-        let base_chrome = blend_rgb(BG_CHROME, Color32::from_rgb(0x10, 0x12, 0x18), d * 0.40);
-        let base_surface = blend_rgb(BG_SURFACE, Color32::from_rgb(0x16, 0x19, 0x22), d * 0.35);
-        let base_elevated = blend_rgb(BG_ELEVATED, Color32::from_rgb(0x1E, 0x22, 0x2E), d * 0.30);
-
-        // Restrained Obsidian Studio tinting: keeps obsidian canvas, panels, and cards crisp and
-        // dark so specular edges, borders, and accents pop instead of washing out the UI.
-        let bg_canvas = blend_rgb(base_canvas, primary, 0.025 + d * 0.01);
-        let bg_sidebar = blend_rgb(base_chrome, primary, 0.022 + d * 0.008);
-        let bg_surface = blend_rgb(base_surface, primary, 0.024 + d * 0.008);
-        let bg_hover = blend_rgb(base_elevated, primary, 0.035 + d * 0.01);
-        let border_subtle = blend_rgb(BORDER_SUBTLE, primary, 0.045);
-        let border_strong = blend_rgb(BORDER_STRONG, primary, 0.065);
-        let primary_soft = blend_rgb(bg_canvas, primary, 0.22);
-        let glow = with_alpha(primary, 40);
-        let on_primary = contrast_foreground(primary);
-
+    /// Mixes all surfaces from one hue. Every step has a fixed brightness, so contrast is the same
+    /// for a blue, a yellow and a red room.
+    fn room(primary: Color32, secondary: Color32, hue: f32, sat: f32, darkness: f32) -> Self {
+        let dim = 1.0 - darkness.clamp(0.0, 1.0) * 0.30;
+        let ink = |s: f32, luminance: f32| tone(hue, sat * s, luminance * dim);
+        // Dark blues and reds need a little more light to be seen on their own wall.
+        let primary = if relative_luminance(primary) < 0.17 {
+            let (h, s, _) = rgb_to_hsl(primary.r(), primary.g(), primary.b());
+            tone(h, s, 0.17)
+        } else {
+            primary
+        };
+        let (ph, ps, _) = rgb_to_hsl(primary.r(), primary.g(), primary.b());
+        let primary_hover = tone(ph, ps, (relative_luminance(primary) * 1.3 + 0.05).min(0.85));
+        let grey = sat < 0.09;
         Self {
             primary,
             primary_hover,
-            primary_soft,
+            primary_soft: ink(1.0, 0.072),
             secondary,
-            glow,
-            bg_canvas,
-            bg_sidebar,
-            bg_surface,
-            bg_hover,
-            border_subtle,
-            border_strong,
-            on_primary,
+            bg_canvas: ink(1.0, 0.0125),
+            bg_sidebar: ink(0.96, 0.0235),
+            bg_surface: ink(0.92, 0.036),
+            bg_hover: ink(0.85, 0.058),
+            border_subtle: ink(0.80, 0.052),
+            border_strong: ink(0.70, 0.115),
+            on_primary: contrast_foreground(primary),
+            pop: if grey { Color32::from_rgb(0xF6, 0xF1, 0xE8) } else { crate::kit::ink::BUTTER },
+            key: ink(0.72, 0.078),
+            key_hover: ink(0.68, 0.112),
+            tray: ink(1.0, 0.0065),
+            dots: ink(1.0, 0.0255),
+            poster: ink(1.05, 0.066),
+            poster_dots: ink(1.05, 0.112),
         }
     }
 
-    /// Smoothly interpolates between two `AlbumPalette`s by `t` in `[0.0, 1.0]`.
+    /// Smoothly interpolates between two rooms by `t` in `[0.0, 1.0]`.
     pub fn lerp(a: Self, b: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
-        let primary = blend_rgb(a.primary, b.primary, t);
+        let mix = |x: Color32, y: Color32| blend_rgb(x, y, t);
+        let primary = mix(a.primary, b.primary);
         Self {
             primary,
-            primary_hover: blend_rgb(a.primary_hover, b.primary_hover, t),
-            primary_soft: blend_rgb(a.primary_soft, b.primary_soft, t),
-            secondary: blend_rgb(a.secondary, b.secondary, t),
-            glow: lerp_rgba(a.glow, b.glow, t),
-            bg_canvas: blend_rgb(a.bg_canvas, b.bg_canvas, t),
-            bg_sidebar: blend_rgb(a.bg_sidebar, b.bg_sidebar, t),
-            bg_surface: blend_rgb(a.bg_surface, b.bg_surface, t),
-            bg_hover: blend_rgb(a.bg_hover, b.bg_hover, t),
-            border_subtle: blend_rgb(a.border_subtle, b.border_subtle, t),
-            border_strong: blend_rgb(a.border_strong, b.border_strong, t),
+            primary_hover: mix(a.primary_hover, b.primary_hover),
+            primary_soft: mix(a.primary_soft, b.primary_soft),
+            secondary: mix(a.secondary, b.secondary),
+            bg_canvas: mix(a.bg_canvas, b.bg_canvas),
+            bg_sidebar: mix(a.bg_sidebar, b.bg_sidebar),
+            bg_surface: mix(a.bg_surface, b.bg_surface),
+            bg_hover: mix(a.bg_hover, b.bg_hover),
+            border_subtle: mix(a.border_subtle, b.border_subtle),
+            border_strong: mix(a.border_strong, b.border_strong),
             on_primary: contrast_foreground(primary),
+            pop: mix(a.pop, b.pop),
+            key: mix(a.key, b.key),
+            key_hover: mix(a.key_hover, b.key_hover),
+            tray: mix(a.tray, b.tray),
+            dots: mix(a.dots, b.dots),
+            poster: mix(a.poster, b.poster),
+            poster_dots: mix(a.poster_dots, b.poster_dots),
         }
     }
 
     /// Convenience helper: `primary` with custom unmultiplied alpha.
     #[inline]
-    pub fn primary_alpha(&self, alpha: u8) -> Color32 {
-        with_alpha(self.primary, alpha)
-    }
-
-    /// Convenience helper: `secondary` with custom unmultiplied alpha.
-    #[inline]
     pub fn secondary_alpha(&self, alpha: u8) -> Color32 {
         with_alpha(self.secondary, alpha)
+    }
+
+    #[inline]
+    pub fn primary_alpha(&self, alpha: u8) -> Color32 {
+        with_alpha(self.primary, alpha)
     }
 }
 
@@ -411,114 +399,42 @@ impl ThemeStyle {
 
     pub const fn display_name(self) -> &'static str {
         match self {
-            Self::AutoAlbum => "Auto (Album Art)",
-            Self::PitchBlack => "Pitch Black (AMOLED)",
-            Self::Monochrome => "Graphite Mono",
-            Self::ObsidianCrimson => "Obsidian Crimson",
-            Self::MidnightBlue => "Midnight Cobalt",
-            Self::EmeraldNight => "Emerald Night",
-            Self::WarmAmber => "Warm Amber",
-            Self::VioletSynth => "Violet Synth",
-            Self::RoseQuartz => "Rose Quartz",
-            Self::TealWave => "Teal Wave",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::AutoAlbum => "Auto",
-            Self::PitchBlack => "Pitch Black",
-            Self::Monochrome => "Mono",
-            Self::ObsidianCrimson => "Crimson",
-            Self::MidnightBlue => "Cobalt",
-            Self::EmeraldNight => "Emerald",
-            Self::WarmAmber => "Amber",
-            Self::VioletSynth => "Violet",
-            Self::RoseQuartz => "Rose",
-            Self::TealWave => "Teal",
-        }
-    }
-
-    /// Returns `(canvas_or_ring_color, primary_dot_color)` for crisp swatch previews.
-    pub const fn swatch_colors(self) -> (Color32, Color32) {
-        match self {
-            Self::AutoAlbum => (
-                Color32::from_rgb(0x46, 0x7A, 0xFF),
-                Color32::from_rgb(0xFF, 0x3B, 0x5C),
-            ),
-            Self::PitchBlack => (
-                Color32::from_rgb(0x00, 0x00, 0x00),
-                Color32::from_rgb(0xF2, 0xF4, 0xF8),
-            ),
-            Self::Monochrome => (
-                Color32::from_rgb(0x13, 0x15, 0x1B),
-                Color32::from_rgb(0xD4, 0xD8, 0xE4),
-            ),
-            Self::ObsidianCrimson => (BG_CANVAS, ACCENT),
-            Self::MidnightBlue => (
-                Color32::from_rgb(0x0A, 0x10, 0x22),
-                Color32::from_rgb(0x46, 0x7A, 0xFF),
-            ),
-            Self::EmeraldNight => (
-                Color32::from_rgb(0x08, 0x18, 0x14),
-                Color32::from_rgb(0x1E, 0xD7, 0x96),
-            ),
-            Self::WarmAmber => (
-                Color32::from_rgb(0x18, 0x11, 0x08),
-                Color32::from_rgb(0xF5, 0xA6, 0x2E),
-            ),
-            Self::VioletSynth => (
-                Color32::from_rgb(0x12, 0x0C, 0x1E),
-                Color32::from_rgb(0x9C, 0x5C, 0xFF),
-            ),
-            Self::RoseQuartz => (
-                Color32::from_rgb(0x1A, 0x0D, 0x16),
-                Color32::from_rgb(0xF4, 0x5B, 0x9C),
-            ),
-            Self::TealWave => (
-                Color32::from_rgb(0x08, 0x16, 0x1A),
-                Color32::from_rgb(0x18, 0xC4, 0xD8),
-            ),
+            Self::AutoAlbum => "Match the cover",
+            Self::PitchBlack => "Blackout",
+            Self::Monochrome => "Graphite",
+            Self::ObsidianCrimson => "Cherry",
+            Self::MidnightBlue => "Blueberry",
+            Self::EmeraldNight => "Mint",
+            Self::WarmAmber => "Honey",
+            Self::VioletSynth => "Grape",
+            Self::RoseQuartz => "Bubblegum",
+            Self::TealWave => "Lagoon",
         }
     }
 
     /// Returns `Some(palette)` for locked presets, or `None` for `AutoAlbum`.
     pub fn preset_palette(self) -> Option<AlbumPalette> {
+        static ROOMS: LazyLock<Vec<Option<AlbumPalette>>> =
+            LazyLock::new(|| ThemeStyle::ALL.iter().map(|s| s.mix_palette()).collect());
+        ROOMS[Self::ALL.iter().position(|s| *s == self)?]
+    }
+
+    fn mix_palette(self) -> Option<AlbumPalette> {
+        let room = |primary: u32, secondary: u32, darkness: f32| {
+            let rgb = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+            Some(AlbumPalette::from_primary_with_mood(rgb(primary), rgb(secondary), darkness))
+        };
         match self {
             Self::AutoAlbum => None,
             Self::PitchBlack => Some(AlbumPalette::amoled_pitch_black()),
             Self::Monochrome => Some(AlbumPalette::graphite_platinum()),
-            Self::ObsidianCrimson => Some(AlbumPalette::default_studio()),
-            Self::MidnightBlue => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0x46, 0x7A, 0xFF),
-                Color32::from_rgb(0x7B, 0x61, 0xFF),
-                0.35,
-            )),
-            Self::EmeraldNight => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0x1E, 0xD7, 0x96),
-                Color32::from_rgb(0x28, 0xB8, 0xD8),
-                0.35,
-            )),
-            Self::WarmAmber => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0xF5, 0xA6, 0x2E),
-                Color32::from_rgb(0xFF, 0x6B, 0x4A),
-                0.30,
-            )),
-            Self::VioletSynth => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0x9C, 0x5C, 0xFF),
-                Color32::from_rgb(0xE0, 0x52, 0xC8),
-                0.35,
-            )),
-            Self::RoseQuartz => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0xF4, 0x5B, 0x9C),
-                Color32::from_rgb(0xFF, 0x8A, 0xB8),
-                0.25,
-            )),
-            Self::TealWave => Some(AlbumPalette::from_primary_with_mood(
-                Color32::from_rgb(0x18, 0xC4, 0xD8),
-                Color32::from_rgb(0x2A, 0xE6, 0xB2),
-                0.35,
-            )),
+            Self::ObsidianCrimson => room(0xFF3B5C, 0xFFB05C, 0.0),
+            Self::MidnightBlue => room(0x5C8BFF, 0x7B61FF, 0.0),
+            Self::EmeraldNight => room(0x1ED796, 0x28B8D8, 0.0),
+            Self::WarmAmber => room(0xF5A62E, 0xFF6B4A, 0.0),
+            Self::VioletSynth => room(0xA974FF, 0xE052C8, 0.0),
+            Self::RoseQuartz => room(0xF75FA6, 0xFF8AB8, 0.0),
+            Self::TealWave => room(0x18C4D8, 0x2AE6B2, 0.0),
         }
     }
 }
@@ -614,14 +530,6 @@ impl ReactiveLevel {
         }
     }
 
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Subtle => "Gentle audio-driven EQ & soft glow (lightest)",
-            Self::Dynamic => "Balanced EQ, pulsing aura, and crisp drop ripples",
-            Self::Vivid => "Bold dual-tone pulses, stacked ripples, and rich spectrum stage",
-        }
-    }
-
     pub const fn intensity_mult(self) -> f32 {
         match self {
             Self::Subtle => 0.45,
@@ -684,19 +592,21 @@ pub struct AppSettings {
     pub ui_scale: f32,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    #[serde(default = "default_true")]
+    /// Everything that moves is off until asked for, see [`Power::Saver`].
+    #[serde(default)]
     pub animations_enabled: bool,
     #[serde(default)]
     pub always_high_res_images: bool,
-    #[serde(default = "default_true")]
+    /// Animated progress bar in the style of the song's genre. An extra, so it is off until asked for.
+    #[serde(default)]
     pub custom_progress_bar_enabled: bool,
     #[serde(default)]
     pub progress_bar_style: crate::progress_bar::ProgressBarStyle,
     /// Animated volcano / band / crowd scene behind the full-screen artwork for rock & metal.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub metal_stage_enabled: bool,
     /// Pixel stories behind the full-screen artwork: a voyage for chiptunes, a graveyard for goth.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub story_scenes_enabled: bool,
     #[serde(default)]
     pub music_reactive_enabled: bool,
@@ -722,6 +632,9 @@ pub struct AppSettings {
     pub audio_quality: ytm_core::AudioQuality,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Full screen shows only the scene, and a slim bar while the pointer moves.
+    #[serde(default)]
+    pub overlay_controls_hidden: bool,
     #[serde(default = "default_liked_fetch_limit")]
     pub liked_fetch_limit: usize,
 }
@@ -732,12 +645,12 @@ impl Default for AppSettings {
             theme_style: ThemeStyle::default(),
             ui_scale: UI_SCALE_DEFAULT,
             close_to_tray: true,
-            animations_enabled: true,
+            animations_enabled: false,
             always_high_res_images: false,
-            custom_progress_bar_enabled: true,
+            custom_progress_bar_enabled: false,
             progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
-            metal_stage_enabled: true,
-            story_scenes_enabled: true,
+            metal_stage_enabled: false,
+            story_scenes_enabled: false,
             music_reactive_enabled: false,
             music_reactive_level: ReactiveLevel::default(),
             output_device: None,
@@ -750,6 +663,7 @@ impl Default for AppSettings {
             saved_muted: false,
             audio_quality: ytm_core::AudioQuality::Auto,
             sidebar_collapsed: false,
+            overlay_controls_hidden: false,
             liked_fetch_limit: LIKED_FETCH_LIMIT_DEFAULT,
         }
     }
@@ -768,6 +682,76 @@ impl AppSettings {
     /// Returns a sanitized UI scale value in `[0.85, 1.50]`, falling back to `1.0` if non-finite.
     pub fn sanitized_ui_scale(&self) -> f32 {
         clamp_ui_scale(self.ui_scale)
+    }
+}
+
+/// How much show the app puts on, from a quiet player to the full spectacle. A shortcut for all
+/// settings that cost computing power.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Saver,
+    Balanced,
+    Beautiful,
+}
+
+impl Power {
+    pub const ALL: &'static [Self] = &[Self::Saver, Self::Balanced, Self::Beautiful];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Saver => "Saver",
+            Self::Balanced => "Balanced",
+            Self::Beautiful => "Beautiful",
+        }
+    }
+
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::Saver => "Nothing moves and nothing is loaded that you do not need. For old computers and long train rides.",
+            Self::Balanced => "Records turn and full-screen covers get their shows. The rest stays quiet and light.",
+            Self::Beautiful => "Everything on: animated progress bars, sharp covers and a room that dances with the music.",
+        }
+    }
+
+    /// Animations, stage, stories, progress bar, music-reactive visuals, large covers.
+    const fn switches(self) -> [bool; 6] {
+        match self {
+            Self::Saver => [false; 6],
+            Self::Balanced => [true, true, true, false, false, false],
+            Self::Beautiful => [true; 6],
+        }
+    }
+
+    const fn read(s: &AppSettings) -> [bool; 6] {
+        [
+            s.animations_enabled,
+            s.metal_stage_enabled,
+            s.story_scenes_enabled,
+            s.custom_progress_bar_enabled,
+            s.music_reactive_enabled,
+            s.always_high_res_images,
+        ]
+    }
+
+    /// The preset these settings match, or `None` for a mix of one's own.
+    pub fn of(s: &AppSettings) -> Option<Self> {
+        Self::ALL.iter().copied().find(|p| p.switches() == Self::read(s))
+    }
+
+    /// Part of the show that is switched on, `0.0..=1.0`.
+    pub fn share_on(s: &AppSettings) -> f32 {
+        Self::read(s).iter().filter(|on| **on).count() as f32 / 6.0
+    }
+
+    pub fn apply(self, s: &mut AppSettings) {
+        [
+            s.animations_enabled,
+            s.metal_stage_enabled,
+            s.story_scenes_enabled,
+            s.custom_progress_bar_enabled,
+            s.music_reactive_enabled,
+            s.always_high_res_images,
+        ] = self.switches();
     }
 }
 
@@ -901,16 +885,17 @@ impl DynamicTheme {
 
 /// Configure egui visuals, typography, spacing, and Unicode fallback fonts.
 pub fn configure_context(ctx: &egui::Context) {
-    install_system_fonts(ctx);
+    install_fonts(ctx);
+    crate::kit::load_materials(ctx);
 
     let default_palette = AlbumPalette::default_studio();
     let mut style = Style {
         visuals: studio_visuals(&default_palette),
         text_styles: [
-            (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
+            (TextStyle::Heading, crate::kit::display(24.0)),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
         ]
         .into(),
@@ -942,57 +927,45 @@ pub fn studio_visuals(p: &AlbumPalette) -> Visuals {
     v.override_text_color = Some(TEXT_PRIMARY);
     v.panel_fill = p.bg_canvas;
     v.window_fill = p.bg_surface;
-    v.extreme_bg_color = blend_rgb(Color32::from_rgb(0x04, 0x05, 0x07), p.bg_canvas, 0.55);
+    v.extreme_bg_color = p.tray;
     v.faint_bg_color = p.bg_sidebar;
     v.code_bg_color = p.bg_sidebar;
     v.hyperlink_color = p.primary_hover;
     v.warn_fg_color = WARNING;
     v.error_fg_color = DANGER;
 
-    v.window_corner_radius = CornerRadius::same(PANEL_RADIUS);
-    v.window_stroke = Stroke::new(1.0_f32, p.border_subtle);
-    v.menu_corner_radius = CornerRadius::same(9);
+    let shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(130) };
+    v.window_corner_radius = CornerRadius::same(12);
+    v.window_stroke = Stroke::NONE;
+    v.window_shadow = shadow;
+    v.popup_shadow = shadow;
+    v.menu_corner_radius = CornerRadius::same(10);
 
     v.selection.bg_fill = p.primary_soft;
-    v.selection.stroke = Stroke::new(1.0_f32, p.primary);
+    v.selection.stroke = Stroke::new(1.0_f32, p.primary_hover);
+    v.text_cursor.stroke = Stroke::new(2.0_f32, p.pop);
 
-    v.widgets.noninteractive.bg_fill = p.bg_surface;
-    v.widgets.noninteractive.weak_bg_fill = p.bg_sidebar;
+    for (w, fill) in [
+        (&mut v.widgets.noninteractive, p.bg_surface),
+        (&mut v.widgets.inactive, p.bg_surface),
+        (&mut v.widgets.hovered, p.key_hover),
+        (&mut v.widgets.active, p.key),
+        (&mut v.widgets.open, p.key),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke = Stroke::new(1.2_f32, TEXT_PRIMARY);
+        w.corner_radius = CornerRadius::same(7);
+        w.expansion = 0.0;
+    }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(8);
-
-    v.widgets.inactive.bg_fill = p.bg_surface;
-    v.widgets.inactive.weak_bg_fill = p.bg_surface;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    v.widgets.inactive.corner_radius = CornerRadius::same(8);
-
-    v.widgets.hovered.bg_fill = p.bg_hover;
-    v.widgets.hovered.weak_bg_fill = p.bg_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, TEXT_PRIMARY);
-    v.widgets.hovered.corner_radius = CornerRadius::same(8);
-    v.widgets.hovered.expansion = 0.0;
-
-    v.widgets.active.bg_fill = p.primary_soft;
-    v.widgets.active.weak_bg_fill = p.primary_soft;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.primary);
-    v.widgets.active.fg_stroke = Stroke::new(1.5_f32, TEXT_PRIMARY);
-    v.widgets.active.corner_radius = CornerRadius::same(8);
-    v.widgets.active.expansion = 0.0;
-
-    v.widgets.open.bg_fill = p.bg_hover;
-    v.widgets.open.weak_bg_fill = p.bg_hover;
-    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
-    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    v.widgets.open.corner_radius = CornerRadius::same(8);
-
     v
 }
 
 // ============================================================================
-// GPU-Cheap Ambient Atmospheric Gradients & Glow Washes (Single Mesh Draw Call)
+// Gradients for scrims behind text on pictures
 // ============================================================================
 
 /// Paints a smooth vertical linear gradient rectangle in 1 draw call (2 triangles).
@@ -1025,1009 +998,8 @@ pub fn paint_vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bott
     painter.add(Shape::mesh(mesh));
 }
 
-/// Paints a smooth horizontal linear gradient rectangle in 1 draw call (2 triangles).
-/// Ideal for soft cast panel edge shadows (sidebar -> canvas, right drawers -> canvas).
-pub fn paint_horizontal_gradient(painter: &Painter, rect: Rect, left: Color32, right: Color32) {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
-    }
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex {
-        pos: rect.left_top(),
-        uv: WHITE_UV,
-        color: left,
-    });
-    mesh.vertices.push(Vertex {
-        pos: rect.right_top(),
-        uv: WHITE_UV,
-        color: right,
-    });
-    mesh.vertices.push(Vertex {
-        pos: rect.right_bottom(),
-        uv: WHITE_UV,
-        color: right,
-    });
-    mesh.vertices.push(Vertex {
-        pos: rect.left_bottom(),
-        uv: WHITE_UV,
-        color: left,
-    });
-    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-    painter.add(Shape::mesh(mesh));
-}
-
-fn push_soft_shadow_shapes(
-    out: &mut Vec<Shape>,
-    rect: Rect,
-    radius: f32,
-    elevation: f32,
-    alpha_scale: f32,
-) {
-    if elevation <= 0.05 || alpha_scale <= 0.01 || rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-    let a_scale = alpha_scale.clamp(0.0, 1.5);
-    let layers = [
-        (
-            elevation * 1.10,
-            elevation * 0.72,
-            (22.0 * a_scale).clamp(0.0, 255.0) as u8,
-        ),
-        (
-            elevation * 0.62,
-            elevation * 0.34,
-            (40.0 * a_scale).clamp(0.0, 255.0) as u8,
-        ),
-        (
-            elevation * 0.24,
-            0.5_f32,
-            (68.0 * a_scale).clamp(0.0, 255.0) as u8,
-        ),
-    ];
-
-    for (dy, expand, alpha) in layers {
-        if alpha == 0 {
-            continue;
-        }
-        let sh_rect = rect.translate(Vec2::new(0.0, dy)).expand(expand);
-        let cr = (radius + expand)
-            .min(sh_rect.height() * 0.5)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-        out.push(Shape::rect_filled(
-            sh_rect,
-            CornerRadius::same(cr),
-            Color32::from_black_alpha(alpha),
-        ));
-    }
-}
-
-/// Paints a soft 3-pass feathered drop shadow beneath a rounded element (GPU-cheap, zero blur
-/// passes, realistic contact + mid + ambient penumbra depth).
-pub fn paint_soft_shadow(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    elevation: f32,
-    alpha_scale: f32,
-) {
-    let mut shapes = Vec::with_capacity(3);
-    push_soft_shadow_shapes(&mut shapes, rect, radius, elevation, alpha_scale);
-    if !shapes.is_empty() {
-        painter.add(Shape::Vec(shapes));
-    }
-}
-
-fn build_top_specular_rim_shape(_rect: Rect, _radius: f32, _color: Color32) -> Option<Shape> {
-    // Removed straight horizontal top specular line because it protruded past rounded corners.
-    // Rounded frame borders now carry the subtle rim highlight cleanly along the full corner radius.
-    None
-}
-
-/// Paints a subtle 1px top-edge specular catchlight that fades gracefully toward the corners,
-/// simulating soft overhead studio lighting hitting the beveled top rim of an elevated surface.
-pub fn paint_top_specular_rim(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    if let Some(shape) = build_top_specular_rim_shape(rect, radius, color) {
-        painter.add(shape);
-    }
-}
-
-/// Computes lit top and grounded bottom surface tones for an elevated Obsidian Studio card.
-#[inline]
-pub fn elevated_surface_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
-    let base_top = blend_rgb(palette.bg_surface, Color32::WHITE, 0.048);
-    let base_bottom = blend_rgb(palette.bg_surface, palette.bg_canvas, 0.34);
-    if hover_t <= 0.005 {
-        return (base_top, base_bottom);
-    }
-    let hov_top = blend_rgb(palette.bg_hover, Color32::WHITE, 0.068);
-    let hov_bottom = blend_rgb(palette.bg_hover, palette.bg_surface, 0.42);
-    (
-        blend_rgb(base_top, hov_top, hover_t),
-        blend_rgb(base_bottom, hov_bottom, hover_t),
-    )
-}
-
-/// Computes distinctly lifted top/bottom surface tones for 3D floating media cards and tiles
-/// so they visually separate onto a higher Z-plane above the recessed canvas (even on dark
-/// monochrome/AMOLED palettes) rather than merging into the background.
-#[inline]
-#[allow(dead_code)]
-pub fn floating_card_tones(palette: &AlbumPalette, hover_t: f32) -> (Color32, Color32) {
-    let is_pitch_black =
-        palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
-    let base_top = if is_pitch_black {
-        blend_rgb(palette.bg_surface, Color32::WHITE, 0.085)
-    } else {
-        blend_rgb(palette.bg_surface, Color32::WHITE, 0.095)
-    };
-    let base_bottom = if is_pitch_black {
-        blend_rgb(palette.bg_surface, Color32::WHITE, 0.015)
-    } else {
-        blend_rgb(palette.bg_surface, palette.bg_canvas, 0.14)
-    };
-    if hover_t <= 0.005 {
-        return (base_top, base_bottom);
-    }
-    let hov_top = blend_rgb(palette.bg_hover, Color32::WHITE, 0.125);
-    let hov_bottom = blend_rgb(palette.bg_hover, palette.bg_surface, 0.24);
-    (
-        blend_rgb(base_top, hov_top, hover_t),
-        blend_rgb(base_bottom, hov_bottom, hover_t),
-    )
-}
-
-/// Paints a 3D Windows-style floating card surface with:
-/// - Deep 4-pass feathered floating shadow grounded below the card (expands as the card lifts)
-/// - Subtle 3D underside slab lip for physical thickness
-/// - Lit vertical studio surface gradient clearly separated from the canvas
-/// - Crisp Fluent rim border + bright overhead specular catchlight
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub fn paint_floating_card_surface(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    top_fill: Color32,
-    bottom_fill: Color32,
-    border: Color32,
-    border_width: f32,
-    highlight_alpha: u8,
-    elevation: f32,
-    lift_px: f32,
-) {
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-
-    let mut shapes = Vec::with_capacity(10);
-
-    // 1. Deep 4-pass floating shadow anchored to the canvas plane below the lifted card.
-    // As `lift_px` increases (card rises upward), the shadow drops further below `rect` and
-    // feathers wider so the card visibly hovers in 3D space.
-    if elevation > 0.05 {
-        let shadow_base = rect.translate(Vec2::new(0.0, lift_px * 0.85));
-        let layers = [
-            (elevation * 1.45, elevation * 0.88, 34u8),
-            (elevation * 0.98, elevation * 0.50, 56u8),
-            (elevation * 0.56, elevation * 0.22, 86u8),
-            (elevation * 0.22, 0.6_f32, 128u8),
-        ];
-        for (dy, expand, alpha) in layers {
-            let sh_rect = shadow_base.translate(Vec2::new(0.0, dy)).expand(expand);
-            let cr = (radius + expand * 0.65).round().clamp(0.0, 255.0) as u8;
-            shapes.push(Shape::rect_filled(
-                sh_rect,
-                CornerRadius::same(cr),
-                Color32::from_black_alpha(alpha),
-            ));
-        }
-
-        // Subtle 3D slab underside thickness lip right beneath the card's bottom edge
-        let lip_rect = rect.translate(Vec2::new(0.0, 2.0));
-        shapes.push(Shape::rect_filled(
-            lip_rect,
-            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-            Color32::from_black_alpha(150),
-        ));
-    }
-
-    // 2. Sculpted floating card body with vertical studio lighting gradient & crisp rim
-    let rim_border = if highlight_alpha > 0 {
-        blend_rgb(border, Color32::WHITE, (highlight_alpha as f32 / 255.0) * 0.28)
-    } else {
-        border
-    };
-    build_rounded_gradient_shapes(
-        &mut shapes,
-        rect,
-        radius,
-        top_fill,
-        top_fill,
-        bottom_fill,
-        Stroke::new(border_width, rim_border),
-    );
-
-    // 3. Subtle inner bottom bevel shadow to reinforce overhead light direction
-    let bot_inset = (radius * 0.7).clamp(4.0, rect.width() * 0.25);
-    if rect.max.x - bot_inset > rect.min.x + bot_inset + 2.0 {
-        let y = rect.max.y - 1.25;
-        shapes.push(Shape::line_segment(
-            [pos2(rect.min.x + bot_inset, y), pos2(rect.max.x - bot_inset, y)],
-            Stroke::new(1.0_f32, Color32::from_black_alpha(72)),
-        ));
-    }
-
-    // 4. Crisp overhead specular catchlight along the top beveled edge
-    if highlight_alpha > 0 {
-        if let Some(rim) =
-            build_top_specular_rim_shape(rect, radius, Color32::from_white_alpha(highlight_alpha))
-        {
-            shapes.push(rim);
-        }
-        // Secondary softer upper sheen band (top 2px) for tactile glass/acrylic depth
-        let sheen_a = (highlight_alpha as f32 * 0.34).round().clamp(0.0, 255.0) as u8;
-        if sheen_a > 0 {
-            let sheen_rect = rect.translate(Vec2::new(0.0, 1.0));
-            if let Some(rim2) = build_top_specular_rim_shape(
-                sheen_rect,
-                radius,
-                Color32::from_white_alpha(sheen_a),
-            ) {
-                shapes.push(rim2);
-            }
-        }
-    }
-
-    painter.add(Shape::Vec(shapes));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_rounded_gradient_shapes(
-    out: &mut Vec<Shape>,
-    rect: Rect,
-    radius: f32,
-    top_left: Color32,
-    top_right: Color32,
-    bottom: Color32,
-    stroke: Stroke,
-) {
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-    let r = radius
-        .min(rect.width() * 0.5)
-        .min(rect.height() * 0.5)
-        .max(0.0);
-    let sample_color = |p: Pos2| -> Color32 {
-        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        let top = lerp_rgba(top_left, top_right, u);
-        lerp_rgba(top, bottom, v)
-    };
-
-    let center = rect.center();
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex {
-        pos: center,
-        uv: WHITE_UV,
-        color: sample_color(center),
-    });
-
-    const STEPS: usize = 5;
-    let corners = [
-        (pos2(rect.max.x - r, rect.min.y + r), -FRAC_PI_2, 0.0),
-        (pos2(rect.max.x - r, rect.max.y - r), 0.0, FRAC_PI_2),
-        (pos2(rect.min.x + r, rect.max.y - r), FRAC_PI_2, PI),
-        (pos2(rect.min.x + r, rect.min.y + r), PI, PI + FRAC_PI_2),
-    ];
-
-    let mut count = 0u32;
-    for (cc, a0, a1) in corners {
-        for i in 0..=STEPS {
-            let t = i as f32 / STEPS as f32;
-            let a = a0 + (a1 - a0) * t;
-            let p = pos2(cc.x + a.cos() * r, cc.y + a.sin() * r);
-            mesh.vertices.push(Vertex {
-                pos: p,
-                uv: WHITE_UV,
-                color: sample_color(p),
-            });
-            count += 1;
-        }
-    }
-
-    for i in 0..count {
-        let cur = i + 1;
-        let next = if i + 1 == count { 1 } else { i + 2 };
-        mesh.indices.extend_from_slice(&[0, cur, next]);
-    }
-
-    out.push(Shape::mesh(mesh));
-    if stroke.width > 0.0 {
-        out.push(Shape::rect_stroke(
-            rect,
-            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-            stroke,
-            StrokeKind::Inside,
-        ));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_elevated_surface_shapes(
-    rect: Rect,
-    radius: f32,
-    top_fill: Color32,
-    bottom_fill: Color32,
-    border: Color32,
-    border_width: f32,
-    highlight_alpha: u8,
-    shadow_elevation: f32,
-) -> Vec<Shape> {
-    let mut shapes = Vec::with_capacity(6);
-    if shadow_elevation > 0.05 {
-        push_soft_shadow_shapes(&mut shapes, rect, radius, shadow_elevation, 1.0);
-    }
-    build_rounded_gradient_shapes(
-        &mut shapes,
-        rect,
-        radius,
-        top_fill,
-        top_fill,
-        bottom_fill,
-        Stroke::new(border_width, border),
-    );
-    if highlight_alpha > 0 {
-        if let Some(rim) =
-            build_top_specular_rim_shape(rect, radius, Color32::from_white_alpha(highlight_alpha))
-        {
-            shapes.push(rim);
-        }
-    }
-    shapes
-}
-
-/// Paints a sculpted elevated Obsidian Studio surface with feathered drop shadow, vertical
-/// studio lighting gradient, crisp border, and subtle top-edge specular catchlight.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_elevated_surface(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    top_fill: Color32,
-    bottom_fill: Color32,
-    border: Color32,
-    border_width: f32,
-    highlight_alpha: u8,
-    shadow_elevation: f32,
-) {
-    let shapes = build_elevated_surface_shapes(
-        rect,
-        radius,
-        top_fill,
-        bottom_fill,
-        border,
-        border_width,
-        highlight_alpha,
-        shadow_elevation,
-    );
-    if !shapes.is_empty() {
-        painter.add(Shape::Vec(shapes));
-    }
-}
-
-/// Renders an auto-sized container wrapped in a zero-jitter sculpted Obsidian Studio surface
-/// (feathered drop shadow + vertical gradient + crisp border + overhead specular catchlight).
-#[allow(clippy::too_many_arguments)]
-pub fn elevated_card_frame<R>(
-    ui: &mut Ui,
-    radius: f32,
-    margin: Margin,
-    top_fill: Color32,
-    bottom_fill: Color32,
-    border: Color32,
-    border_width: f32,
-    highlight_alpha: u8,
-    shadow_elevation: f32,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let bg_slot = ui.painter().add(Shape::Noop);
-    let inner = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
-        .inner_margin(margin)
-        .show(ui, add_contents);
-    let shapes = build_elevated_surface_shapes(
-        inner.response.rect,
-        radius,
-        top_fill,
-        bottom_fill,
-        border,
-        border_width,
-        highlight_alpha,
-        shadow_elevation,
-    );
-    ui.painter().set(bg_slot, Shape::Vec(shapes));
-    inner
-}
-
-fn build_recessed_well_shapes(rect: Rect, radius: f32, fill: Color32, border: Color32) -> Vec<Shape> {
-    let mut shapes = Vec::with_capacity(3);
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return shapes;
-    }
-    let top_shaded = blend_rgb(fill, Color32::BLACK, 0.36);
-    let bottom_lit = blend_rgb(fill, Color32::WHITE, 0.025);
-    build_rounded_gradient_shapes(
-        &mut shapes,
-        rect,
-        radius,
-        top_shaded,
-        top_shaded,
-        bottom_lit,
-        Stroke::new(1.0_f32, border),
-    );
-    let inset = (radius * 0.65).clamp(3.0, rect.width() * 0.25);
-    if rect.max.x - inset > rect.min.x + inset + 2.0 {
-        let y = rect.max.y - 0.75;
-        shapes.push(Shape::line_segment(
-            [pos2(rect.min.x + inset, y), pos2(rect.max.x - inset, y)],
-            Stroke::new(1.0_f32, Color32::from_white_alpha(15)),
-        ));
-    }
-    shapes
-}
-
-/// Paints a recessed dark control well (for segmented controls, search inputs, toggle tracks,
-/// and shortcut badges) with subtle top inner shadow and faint lower lip rim.
-#[allow(dead_code)]
-pub fn paint_recessed_well(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    fill: Color32,
-    border: Color32,
-) {
-    let shapes = build_recessed_well_shapes(rect, radius, fill, border);
-    if !shapes.is_empty() {
-        painter.add(Shape::Vec(shapes));
-    }
-}
-
-/// Renders an auto-sized recessed dark well container (e.g., search input bar, shortcut row,
-/// multiline input box) with top inner shading and bottom rim catchlight, zero frame lag.
-pub fn recessed_well_frame<R>(
-    ui: &mut Ui,
-    radius: f32,
-    margin: Margin,
-    fill: Color32,
-    border: Color32,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let bg_slot = ui.painter().add(Shape::Noop);
-    let inner = Frame::new()
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8))
-        .inner_margin(margin)
-        .show(ui, add_contents);
-    let shapes = build_recessed_well_shapes(inner.response.rect, radius, fill, border);
-    ui.painter().set(bg_slot, Shape::Vec(shapes));
-    inner
-}
-
-/// Paints a subtle 2px etched hardware divider (1px dark groove + 1px faint highlight below).
-#[allow(dead_code)]
-pub fn paint_etched_divider(painter: &Painter, x0: f32, x1: f32, y: f32, palette: &AlbumPalette) {
-    if x1 <= x0 + 1.0 {
-        return;
-    }
-    let groove = blend_rgb(palette.bg_canvas, Color32::BLACK, 0.45);
-    painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0_f32, groove));
-    painter.line_segment(
-        [pos2(x0, y + 1.0), pos2(x1, y + 1.0)],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(13)),
-    );
-}
-
-/// Paints a subtle inner sheen rim & top highlight over rounded album artwork so covers feel
-/// tangible and physically seated above their card surface.
-pub fn paint_artwork_sheen_border(painter: &Painter, rect: Rect, radius: f32) {
-    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    painter.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.0_f32, Color32::from_white_alpha(24)),
-        StrokeKind::Inside,
-    );
-    paint_top_specular_rim(painter, rect, radius, Color32::from_white_alpha(38));
-}
-
-/// Paints a soft elliptical radial glow smoothly fading from `inner` at `center` to `outer` at perimeter.
-pub fn paint_radial_glow(
-    painter: &Painter,
-    clip_rect: Rect,
-    center: Pos2,
-    rx: f32,
-    ry: f32,
-    inner: Color32,
-    outer: Color32,
-) {
-    if rx <= 1.0 || ry <= 1.0 {
-        return;
-    }
-    const SEGMENTS: usize = 28;
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex {
-        pos: center,
-        uv: WHITE_UV,
-        color: inner,
-    });
-    for i in 0..SEGMENTS {
-        let a = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-        mesh.vertices.push(Vertex {
-            pos: pos2(center.x + a.cos() * rx, center.y + a.sin() * ry),
-            uv: WHITE_UV,
-            color: outer,
-        });
-    }
-    for i in 0..SEGMENTS {
-        let next = if i + 1 == SEGMENTS { 1 } else { i as u32 + 2 };
-        mesh.indices.extend_from_slice(&[0, i as u32 + 1, next]);
-    }
-    painter
-        .with_clip_rect(clip_rect.intersect(painter.clip_rect()))
-        .add(Shape::mesh(mesh));
-}
-
-/// Paints a smooth rounded-rectangle multi-stop gradient mesh (zero corner bleed, 1 draw call).
-pub fn paint_rounded_gradient_rect(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    top_left: Color32,
-    top_right: Color32,
-    bottom: Color32,
-    stroke: Stroke,
-) {
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
-        return;
-    }
-    let r = radius
-        .min(rect.width() * 0.5)
-        .min(rect.height() * 0.5)
-        .max(0.0);
-    let sample_color = |p: Pos2| -> Color32 {
-        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        let top = lerp_rgba(top_left, top_right, u);
-        lerp_rgba(top, bottom, v)
-    };
-
-    let center = rect.center();
-    let mut mesh = Mesh::default();
-    mesh.vertices.push(Vertex {
-        pos: center,
-        uv: WHITE_UV,
-        color: sample_color(center),
-    });
-
-    const STEPS: usize = 5;
-    let corners = [
-        (pos2(rect.max.x - r, rect.min.y + r), -FRAC_PI_2, 0.0),
-        (pos2(rect.max.x - r, rect.max.y - r), 0.0, FRAC_PI_2),
-        (pos2(rect.min.x + r, rect.max.y - r), FRAC_PI_2, PI),
-        (pos2(rect.min.x + r, rect.min.y + r), PI, PI + FRAC_PI_2),
-    ];
-
-    let mut count = 0u32;
-    for (cc, a0, a1) in corners {
-        for i in 0..=STEPS {
-            let t = i as f32 / STEPS as f32;
-            let a = a0 + (a1 - a0) * t;
-            let p = pos2(cc.x + a.cos() * r, cc.y + a.sin() * r);
-            mesh.vertices.push(Vertex {
-                pos: p,
-                uv: WHITE_UV,
-                color: sample_color(p),
-            });
-            count += 1;
-        }
-    }
-
-    for i in 0..count {
-        let cur = i + 1;
-        let next = if i + 1 == count { 1 } else { i + 2 };
-        mesh.indices.extend_from_slice(&[0, cur, next]);
-    }
-
-    painter.add(Shape::mesh(mesh));
-    if stroke.width > 0.0 {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-            stroke,
-            StrokeKind::Inside,
-        );
-    }
-}
-
-/// Paints a tasteful atmospheric radial/vertical wash along the top of the main content canvas.
-#[allow(dead_code)]
-pub fn paint_canvas_ambient_wash(painter: &Painter, canvas_rect: Rect, palette: &AlbumPalette) {
-    paint_canvas_ambient_wash_reactive(painter, canvas_rect, palette, 0.0, 0.0);
-}
-
-/// Paints the canvas ambient wash with optional audio-reactive glow modulation (`boost`, `heat` in `0..1.5`).
-pub fn paint_canvas_ambient_wash_reactive(
-    painter: &Painter,
-    canvas_rect: Rect,
-    palette: &AlbumPalette,
-    boost: f32,
-    heat: f32,
-) {
-    let boost = boost.clamp(0.0, 1.5);
-    let heat = heat.clamp(0.0, 1.5);
-    let wash_h = (canvas_rect.height() * (0.50 + boost * 0.06)).clamp(230.0, 460.0);
-    let wash_rect = Rect::from_min_size(canvas_rect.min, Vec2::new(canvas_rect.width(), wash_h));
-
-    // Keep Pitch Black / Monochrome styles genuinely deep & restrained rather than hazy gray.
-    let (_, sat, _) = rgb_to_hsl(palette.primary.r(), palette.primary.g(), palette.primary.b());
-    let is_pitch_black =
-        palette.bg_canvas.r() <= 6 && palette.bg_canvas.g() <= 6 && palette.bg_canvas.b() <= 10;
-    let (base_top, base_left, base_right) = if is_pitch_black {
-        (6.0_f32, 10.0_f32, 6.0_f32)
-    } else if sat < 0.14 {
-        (10.0_f32, 14.0_f32, 9.0_f32)
-    } else {
-        (16.0_f32, 24.0_f32, 14.0_f32)
-    };
-    let amp = if is_pitch_black { 0.45 } else { 1.0 };
-    let top_a = (base_top + (boost * 14.0 + heat * 10.0) * amp)
-        .min(88.0)
-        .round() as u8;
-    let left_a = (base_left + (boost * 24.0 + heat * 14.0) * amp)
-        .min(125.0)
-        .round() as u8;
-    let right_a = (base_right + (boost * 16.0 + heat * 20.0) * amp)
-        .min(104.0)
-        .round() as u8;
-
-    // Gentle top-down tint veil
-    paint_vertical_gradient(
-        painter,
-        wash_rect,
-        palette.primary_alpha(top_a),
-        Color32::TRANSPARENT,
-    );
-
-    // Warm primary spotlight from upper-left
-    paint_radial_glow(
-        painter,
-        canvas_rect,
-        pos2(
-            canvas_rect.min.x + canvas_rect.width() * 0.22,
-            canvas_rect.min.y + 34.0,
-        ),
-        canvas_rect.width() * (0.48 + boost * 0.05),
-        wash_h * (0.94 + boost * 0.08),
-        palette.primary_alpha(left_a),
-        Color32::TRANSPARENT,
-    );
-
-    // Subtle secondary analogous halo toward upper-right
-    paint_radial_glow(
-        painter,
-        canvas_rect,
-        pos2(
-            canvas_rect.min.x + canvas_rect.width() * 0.78,
-            canvas_rect.min.y + 22.0,
-        ),
-        canvas_rect.width() * (0.38 + heat * 0.07),
-        wash_h * (0.80 + heat * 0.09),
-        palette.secondary_alpha(right_a),
-        Color32::TRANSPARENT,
-    );
-
-    // Grounded lower vignette so the recessed studio canvas deepens toward the bottom player dock,
-    // increasing visual contrast against elevated cards and floating surfaces.
-    if !is_pitch_black {
-        let vig_h = (canvas_rect.height() * 0.36).clamp(110.0, 260.0);
-        let vig_rect = Rect::from_min_max(
-            pos2(canvas_rect.min.x, canvas_rect.max.y - vig_h),
-            canvas_rect.max,
-        );
-        paint_vertical_gradient(painter, vig_rect, Color32::TRANSPARENT, Color32::from_black_alpha(64));
-    }
-
-    // Cast edge shadows falling onto the recessed canvas from the left sidebar & bottom player dock
-    let left_shadow = Rect::from_min_size(canvas_rect.min, Vec2::new(16.0, canvas_rect.height()));
-    paint_horizontal_gradient(
-        painter,
-        left_shadow,
-        Color32::from_black_alpha(78),
-        Color32::TRANSPARENT,
-    );
-    let bottom_shadow = Rect::from_min_max(
-        pos2(canvas_rect.min.x, canvas_rect.max.y - 16.0),
-        canvas_rect.max,
-    );
-    paint_vertical_gradient(
-        painter,
-        bottom_shadow,
-        Color32::TRANSPARENT,
-        Color32::from_black_alpha(84),
-    );
-}
-
-/// Paints a lush dynamic hero card surface infused with `palette.primary` and `palette.secondary`,
-/// elevated with a soft 3D shadow, dark underside slab lip, and top specular catchlight.
-pub fn paint_hero_card_backdrop(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    palette: &AlbumPalette,
-) {
-    // Soft feathered drop shadow + 2px etched underside slab lip
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 10.0)).expand(2.0),
-        CornerRadius::same((radius + 2.0).round().clamp(0.0, 255.0) as u8),
-        Color32::from_black_alpha(95),
-    );
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 2.5)),
-        CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-        ETCHED_DARK,
-    );
-
-    let top_left = blend_rgb(palette.bg_hover, palette.primary, 0.28);
-    let top_right = blend_rgb(palette.bg_surface, palette.secondary, 0.14);
-    let bottom = blend_rgb(palette.bg_sidebar, palette.bg_surface, 0.65);
-    let border = blend_rgb(palette.border_strong, palette.primary, 0.28);
-
-    let lit_border = blend_rgb(border, Color32::WHITE, 0.08);
-    paint_rounded_gradient_rect(
-        painter,
-        rect,
-        radius,
-        top_left,
-        top_right,
-        bottom,
-        Stroke::new(1.0_f32, lit_border),
-    );
-    paint_top_specular_line(painter, rect, radius, 64);
-}
-
-/// Previously painted a straight 1px top specular line; now a no-op because straight lines
-/// protruded past rounded corners. Rounded frame borders carry the subtle highlight instead.
-pub fn paint_top_specular_line(_painter: &Painter, _rect: Rect, _radius: f32, _peak_alpha: u8) {}
-
-/// Paints a floating 3D Obsidian Studio chrome panel (sidebar rail, bottom player dock, glass deck).
-pub fn paint_floating_panel(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    palette: &AlbumPalette,
-) {
-    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    // Multi-pass feathered drop shadow
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 14.0)).expand(4.0),
-        CornerRadius::same((radius + 4.0).round().clamp(0.0, 255.0) as u8),
-        Color32::from_black_alpha(72),
-    );
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, 7.0)).expand(1.5),
-        CornerRadius::same((radius + 1.5).round().clamp(0.0, 255.0) as u8),
-        Color32::from_black_alpha(110),
-    );
-    // 2px dark underside slab lip
-    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.0)), cr, ETCHED_DARK);
-
-    // Subtle brushed vertical surface -> chrome gradient
-    let top = blend_rgb(palette.bg_surface, palette.bg_hover, 0.32);
-    let bottom = palette.bg_sidebar;
-    let lit_border = blend_rgb(palette.border_strong, Color32::WHITE, 0.08);
-    paint_rounded_gradient_rect(
-        painter,
-        rect,
-        radius,
-        top,
-        top,
-        bottom,
-        Stroke::new(1.0_f32, lit_border),
-    );
-    paint_top_specular_line(painter, rect, radius, 66);
-}
-
-/// Paints a floating 3D studio card with feathered shadow, underside lip, vertical gradient,
-/// crisp border, and fading top specular catchlight.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_3d_card_surface(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    top_color: Color32,
-    bottom_color: Color32,
-    border_color: Color32,
-    border_w: f32,
-    lift_t: f32,
-    specular_alpha: u8,
-) {
-    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    let shadow_y = 6.0 + lift_t * 6.0;
-    let shadow_expand = 1.5 + lift_t * 2.0;
-    // Feathered drop shadow
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, shadow_y + 3.0))
-            .expand(shadow_expand + 2.0),
-        CornerRadius::same((radius + 3.0).round().clamp(0.0, 255.0) as u8),
-        Color32::from_black_alpha((58.0 + lift_t * 36.0).round() as u8),
-    );
-    painter.rect_filled(
-        rect.translate(Vec2::new(0.0, shadow_y)).expand(shadow_expand),
-        CornerRadius::same((radius + 1.0).round().clamp(0.0, 255.0) as u8),
-        Color32::from_black_alpha((92.0 + lift_t * 38.0).round() as u8),
-    );
-    // 2px dark underside slab lip
-    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.2)), cr, ETCHED_DARK);
-
-    let lit_border = if specular_alpha > 0 {
-        blend_rgb(
-            border_color,
-            Color32::WHITE,
-            (specular_alpha as f32 / 255.0) * 0.30,
-        )
-    } else {
-        border_color
-    };
-    paint_rounded_gradient_rect(
-        painter,
-        rect,
-        radius,
-        top_color,
-        top_color,
-        bottom_color,
-        Stroke::new(border_w, lit_border),
-    );
-    paint_top_specular_line(painter, rect, radius, specular_alpha);
-}
-
-/// Paints a dark inner-shaded recessed hardware well (segmented rails, fader tracks, toggle wells).
-pub fn paint_studio_well(painter: &Painter, rect: Rect, radius: f32, palette: &AlbumPalette) {
-    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    let well_bg = blend_rgb(ETCHED_DARK, palette.bg_canvas, 0.55);
-    painter.rect_filled(rect, cr, well_bg);
-    // Inner top shadow line
-    let inset = (radius * 0.5).max(2.0);
-    if rect.width() > inset * 2.0 + 2.0 {
-        painter.line_segment(
-            [
-                pos2(rect.min.x + inset, rect.min.y + 1.0),
-                pos2(rect.max.x - inset, rect.min.y + 1.0),
-            ],
-            Stroke::new(1.2_f32, Color32::from_black_alpha(175)),
-        );
-        // Subtle bottom lip catchlight
-        painter.line_segment(
-            [
-                pos2(rect.min.x + inset, rect.max.y),
-                pos2(rect.max.x - inset, rect.max.y),
-            ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
-        );
-    }
-    painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, ETCHED_DARK), StrokeKind::Inside);
-}
-
-/// Paints a 2px etched hardware groove divider (1px dark `#07080A` + 1px subtle highlight).
-pub fn paint_studio_divider(painter: &Painter, min_x: f32, max_x: f32, y: f32) {
-    painter.line_segment(
-        [pos2(min_x, y), pos2(max_x, y)],
-        Stroke::new(1.0_f32, ETCHED_DARK),
-    );
-    painter.line_segment(
-        [pos2(min_x, y + 1.0), pos2(max_x, y + 1.0)],
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
-    );
-}
-
-/// Paints a tactile 3D machined squircle keycap (for transport, dock utilities, sidebar toggle).
-pub fn paint_machined_keycap(
-    painter: &Painter,
-    rect: Rect,
-    radius: f32,
-    palette: &AlbumPalette,
-    hover_t: f32,
-    active_t: f32,
-    press_t: f32,
-) {
-    let shift_y = press_t * 1.4;
-    let key_rect = rect.translate(Vec2::new(0.0, shift_y));
-    let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-
-    // Subtle drop shadow + underside machined lip (shrinks when pressed)
-    let lip = (1.8 * (1.0 - press_t * 0.7)).max(0.4);
-    painter.rect_filled(
-        key_rect.translate(Vec2::new(0.0, lip + 2.0)).expand(0.5),
-        cr,
-        Color32::from_black_alpha((105.0 * (1.0 - press_t * 0.4)).round() as u8),
-    );
-    painter.rect_filled(key_rect.translate(Vec2::new(0.0, lip)), cr, ETCHED_DARK);
-
-    let base_top = blend_rgb(palette.bg_hover, blend_rgb(palette.bg_hover, Color32::WHITE, 0.08), hover_t);
-    let base_bot = blend_rgb(palette.bg_surface, palette.bg_hover, hover_t * 0.45);
-    let top = blend_rgb(base_top, blend_rgb(palette.primary_soft, palette.primary, 0.25), active_t);
-    let bot = blend_rgb(base_bot, palette.primary_soft, active_t);
-    let border_rest = blend_rgb(palette.border_strong, TEXT_SECONDARY, hover_t * 0.38);
-    let border = blend_rgb(border_rest, palette.primary, active_t);
-
-    paint_rounded_gradient_rect(
-        painter,
-        key_rect,
-        radius,
-        top,
-        top,
-        bot,
-        Stroke::new(1.0_f32, border),
-    );
-    let spec = (48.0 + hover_t * 24.0 + active_t * 18.0).min(96.0).round() as u8;
-    paint_top_specular_line(painter, key_rect, radius, spec);
-}
-
-/// Paints a smooth, hardware-anti-aliased metallic fader cap with a soft hover halo.
-pub fn paint_fader_cap(
-    painter: &Painter,
-    center: Pos2,
-    height: f32,
-    _palette: &AlbumPalette,
-    glow_color: Color32,
-    hover_t: f32,
-) {
-    let w = 7.0 + hover_t * 1.2;
-    let h = height + hover_t * 1.8;
-    let cap_rect = Rect::from_center_size(center, Vec2::new(w, h));
-    let cr = CornerRadius::same((w * 0.5).round().clamp(3.0, 5.0) as u8);
-
-    // Soft feathered accent halo only when hovered/dragged (avoids muddy dark disc at rest)
-    if hover_t > 0.02 {
-        painter.circle_filled(
-            center,
-            h * 0.62 + hover_t * 2.0,
-            with_alpha(glow_color, (hover_t * 34.0).round() as u8),
-        );
-        painter.circle_filled(
-            center,
-            h * 0.44 + hover_t * 1.0,
-            with_alpha(glow_color, (hover_t * 46.0).round() as u8),
-        );
-    }
-
-    // Subtle soft drop shadow (native feathered rect_filled — no jagged dark pixels)
-    painter.rect_filled(
-        cap_rect.translate(Vec2::new(0.0, 1.0)).expand(0.5),
-        cr,
-        Color32::from_black_alpha(52),
-    );
-
-    // Smooth hardware-anti-aliased brushed-silver pill body (no custom un-feathered Mesh or dark stroke)
-    let body_col = blend_rgb(Color32::from_rgb(0xDC, 0xE1, 0xEC), ACTION_BRIGHT, 0.35 + hover_t * 0.55);
-    painter.rect_filled(cap_rect, cr, body_col);
-
-    // Crisp subtle top specular highlight inside the cap
-    let hi_rect = Rect::from_min_max(
-        pos2(cap_rect.min.x + 1.2, cap_rect.min.y + 1.0),
-        pos2(cap_rect.max.x - 1.2, cap_rect.center().y),
-    );
-    painter.rect_filled(
-        hi_rect,
-        CornerRadius::same(2),
-        Color32::from_rgba_unmultiplied(255, 255, 255, (75.0 + hover_t * 50.0).round() as u8),
-    );
-}
-
 // ============================================================================
-// System Unicode Font Fallback Loader
+// Fonts: Dela Gothic One and Onest, with system fonts for all other scripts
 // ============================================================================
 
 /// Checks whether an SFNT font binary (TTF/OTF/TTC face 0) contains a `CFF2`
@@ -2170,20 +1142,26 @@ fn candidate_system_fonts() -> Vec<(&'static str, &'static str)> {
     }
 }
 
-fn install_system_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut loaded_primary = false;
-    let mut loaded_count = 0usize;
+fn install_fonts(ctx: &egui::Context) {
+    use crate::kit::{BOLD_FAMILY, DISPLAY_FAMILY};
 
+    let mut fonts = FontDefinitions::default();
+    let built_in: [(&str, &'static [u8]); 3] = [
+        ("onest_text", include_bytes!("../../../assets/fonts/Onest-Text.ttf")),
+        ("onest_bold", include_bytes!("../../../assets/fonts/Onest-Bold.ttf")),
+        ("dela_gothic", include_bytes!("../../../assets/fonts/DelaGothicOne.ttf")),
+    ];
+    for (key, bytes) in built_in {
+        fonts.font_data.insert(key.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
+
+    let mut fallbacks: Vec<String> = Vec::new();
     for (key, path_str) in candidate_system_fonts() {
         let path = Path::new(path_str);
-        if !path.is_file() {
-            continue;
-        }
         let Ok(meta) = std::fs::metadata(path) else {
             continue;
         };
-        if meta.len() > 32 * 1024 * 1024 {
+        if !meta.is_file() || meta.len() > 32 * 1024 * 1024 {
             continue;
         }
         let Ok(bytes) = std::fs::read(path) else {
@@ -2193,317 +1171,23 @@ fn install_system_fonts(ctx: &egui::Context) {
             tracing::debug!("skipping incompatible SFNT/CFF2 font: {path_str}");
             continue;
         }
-
-        fonts
-            .font_data
-            .insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
-
-        if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-            if !loaded_primary
-                && matches!(
-                    key,
-                    "sys_adwaita_sans"
-                        | "sys_segoe_ui"
-                        | "sys_noto_sans_vf"
-                        | "sys_noto_sans_deb"
-                        | "sys_noto_sans_arch"
-                )
-            {
-                prop.insert(0, key.to_owned());
-                loaded_primary = true;
-            } else {
-                prop.push(key.to_owned());
-            }
-        }
-        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-            mono.push(key.to_owned());
-        }
-        loaded_count += 1;
+        fonts.font_data.insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fallbacks.push(key.to_owned());
         tracing::debug!("loaded Unicode fallback font: {path_str}");
     }
+    tracing::info!("configured fonts ({} system fonts for other scripts)", fallbacks.len());
 
-    tracing::info!("configured egui fonts ({loaded_count} system fallback fonts loaded)");
+    let emoji = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let stack = |own: &[&str]| -> Vec<String> {
+        own.iter().map(|k| (*k).to_owned()).chain(fallbacks.iter().cloned()).chain(emoji.iter().cloned()).collect()
+    };
+    fonts.families.insert(FontFamily::Proportional, stack(&["onest_text"]));
+    fonts.families.insert(FontFamily::Name(BOLD_FAMILY.into()), stack(&["onest_bold"]));
+    fonts.families.insert(FontFamily::Name(DISPLAY_FAMILY.into()), stack(&["dela_gothic", "onest_bold"]));
+    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+        mono.extend(fallbacks);
+    }
     ctx.set_fonts(fonts);
-}
-
-// ============================================================================
-// Reusable Palette-Aware Styled Components
-// ============================================================================
-
-/// Bright tactile action pill (e.g., Play All) with dark ink matching Stitch (`r=8`).
-pub fn bright_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .color(INK_DARK)
-            .strong()
-            .size(13.0),
-    )
-    .fill(ACTION_BRIGHT)
-    .stroke(Stroke::new(1.0_f32, Color32::WHITE))
-    .corner_radius(CornerRadius::same(8))
-    .min_size(Vec2::new(78.0, 32.0));
-    let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
-    let hover_t = crate::anim::hover_t(
-        ui.ctx(),
-        resp.id.with("bright_pill_h"),
-        resp.hovered() && ui.is_enabled(),
-    );
-    if hover_t > 0.01 {
-        ui.painter().rect_stroke(
-            resp.rect.expand(1.2),
-            CornerRadius::same(9),
-            Stroke::new(
-                1.3_f32,
-                palette.primary_alpha((hover_t * 115.0).round() as u8),
-            ),
-            StrokeKind::Outside,
-        );
-    }
-    resp
-}
-
-/// Clean subtle-outline action button (e.g., Shuffle Play / Shuffle) without heavy dark box (`r=8`).
-pub fn clean_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .color(TEXT_PRIMARY)
-            .strong()
-            .size(12.8),
-    )
-    .fill(Color32::TRANSPARENT)
-    .stroke(Stroke::new(1.0_f32, with_alpha(BORDER_STRONG, 210)))
-    .corner_radius(CornerRadius::same(8))
-    .min_size(Vec2::new(68.0, 32.0));
-    let resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
-    let hover_t = crate::anim::hover_t(
-        ui.ctx(),
-        resp.id.with("clean_pill_h"),
-        resp.hovered() && ui.is_enabled(),
-    );
-    if hover_t > 0.01 {
-        ui.painter().rect_stroke(
-            resp.rect,
-            CornerRadius::same(8),
-            Stroke::new(1.1_f32, palette.primary_alpha((hover_t * 210.0).round() as u8)),
-            StrokeKind::Inside,
-        );
-    }
-    resp
-}
-
-/// Primary dynamic-accent pill button with WCAG-checked foreground contrast and smooth hover ring.
-pub fn accent_pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(13.5),
-        palette.on_primary,
-    );
-    let desired = Vec2::new((galley.size().x + 30.0).max(64.0), 34.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let enabled = ui.is_enabled();
-    let resp = if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-
-    if ui.is_rect_visible(rect) {
-        let hovered = enabled && resp.hovered();
-        let pressed = enabled && resp.is_pointer_button_down_on();
-        let hover_t = crate::anim::hover_t(ui.ctx(), resp.id.with("accent_pill_h"), hovered);
-        let press_scale = crate::anim::press_scale(ui.ctx(), resp.id.with("accent_pill_p"), pressed);
-        let draw_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
-        let radius = (draw_rect.height() * 0.5).min(PILL_RADIUS as f32);
-
-        let top = blend_rgb(
-            blend_rgb(palette.primary, palette.primary_hover, 0.42 + hover_t * 0.35),
-            Color32::WHITE,
-            0.08 + hover_t * 0.05,
-        );
-        let bottom = blend_rgb(palette.primary, Color32::BLACK, 0.14 - hover_t * 0.08);
-        let border = blend_rgb(palette.primary_hover, Color32::WHITE, 0.16 + hover_t * 0.16);
-        let alpha_scale = if enabled { 0.95 + hover_t * 0.25 } else { 0.45 };
-
-        // Grounded soft shadow + subtle accent glow on hover
-        paint_soft_shadow(ui.painter(), draw_rect, radius, 3.0 + hover_t * 1.5, alpha_scale);
-        if hover_t > 0.01 {
-            ui.painter().rect_filled(
-                draw_rect.expand(2.5),
-                CornerRadius::same((radius + 2.5).round() as u8),
-                palette.primary_alpha((hover_t * 58.0).round() as u8),
-            );
-        }
-
-        let top_col = if enabled { top } else { with_alpha(top, 145) };
-        let bot_col = if enabled { bottom } else { with_alpha(bottom, 145) };
-        let brd_col = if enabled { border } else { with_alpha(border, 120) };
-        paint_rounded_gradient_rect(
-            ui.painter(),
-            draw_rect,
-            radius,
-            top_col,
-            top_col,
-            bot_col,
-            Stroke::new(1.0_f32, brd_col),
-        );
-        if enabled {
-            paint_top_specular_rim(
-                ui.painter(),
-                draw_rect,
-                radius,
-                Color32::from_white_alpha((74.0 + hover_t * 36.0).round() as u8),
-            );
-        }
-
-        let text_pos = pos2(
-            draw_rect.center().x - galley.size().x * 0.5,
-            draw_rect.center().y - galley.size().y * 0.5,
-        );
-        let fg = if enabled {
-            palette.on_primary
-        } else {
-            with_alpha(palette.on_primary, 160)
-        };
-        // Crisp pseudo-bold weight matching RichText::strong()
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley.clone(), fg);
-        ui.painter().galley_with_override_text_color(
-            pos2(text_pos.x + 0.45, text_pos.y),
-            galley,
-            with_alpha(fg, 165),
-        );
-    }
-
-    resp
-}
-
-/// Secondary obsidian pill button with elevated studio lighting gradient, subtle drop shadow,
-/// and crisp top catchlight (smoothly accented when `active`).
-pub fn pill_button(ui: &mut Ui, palette: &AlbumPalette, label: &str, active: bool) -> Response {
-    let id = ui.make_persistent_id(("pill_btn", label));
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), TEXT_PRIMARY);
-    let desired = Vec2::new((galley.size().x + 28.0).max(52.0), 30.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    let enabled = ui.is_enabled();
-    let resp = if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-
-    if ui.is_rect_visible(rect) {
-        let hovered = enabled && resp.hovered();
-        let pressed = enabled && resp.is_pointer_button_down_on();
-        let active_t = crate::anim::active_t(ui.ctx(), id.with("act"), active);
-        let hover_t = crate::anim::hover_t(ui.ctx(), resp.id.with("pill_h"), hovered);
-        let press_scale = crate::anim::press_scale(ui.ctx(), resp.id.with("pill_p"), pressed);
-        let draw_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale);
-        let radius = (draw_rect.height() * 0.5).min(PILL_RADIUS as f32);
-
-        let (surf_top, surf_bot) = elevated_surface_tones(palette, hover_t);
-        let act_top = blend_rgb(palette.primary_soft, palette.primary, 0.24);
-        let act_bot = blend_rgb(palette.primary_soft, palette.bg_canvas, 0.28);
-        let top = blend_rgb(surf_top, act_top, active_t);
-        let bottom = blend_rgb(surf_bot, act_bot, active_t);
-
-        let rest_border = blend_rgb(palette.border_subtle, palette.border_strong, hover_t);
-        let border = blend_rgb(rest_border, palette.primary, active_t);
-        let text_color = blend_rgb(TEXT_SECONDARY, TEXT_PRIMARY, active_t.max(hover_t * 0.85));
-
-        let elevation = 2.5 + active_t * 2.0 + hover_t * 1.5;
-        paint_elevated_surface(
-            ui.painter(),
-            draw_rect,
-            radius,
-            top,
-            bottom,
-            border,
-            1.0 + active_t * 0.2,
-            (22.0 + hover_t * 16.0 + active_t * 20.0).round() as u8,
-            elevation,
-        );
-
-        let text_pos = pos2(
-            draw_rect.center().x - galley.size().x * 0.5,
-            draw_rect.center().y - galley.size().y * 0.5,
-        );
-        let fg = if enabled {
-            text_color
-        } else {
-            with_alpha(text_color, 130)
-        };
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley, fg);
-    }
-
-    resp
-}
-
-/// Small metadata pill badge adapted to the active album palette with subtle lighting depth.
-pub fn badge(ui: &mut Ui, palette: &AlbumPalette, text: &str, accent: bool) {
-    let (top, bottom, border, color) = if accent {
-        (
-            blend_rgb(palette.primary_soft, palette.primary, 0.20),
-            blend_rgb(palette.primary_soft, palette.bg_canvas, 0.24),
-            palette.primary,
-            palette.primary_hover,
-        )
-    } else {
-        (
-            blend_rgb(palette.bg_hover, Color32::WHITE, 0.04),
-            blend_rgb(palette.bg_surface, palette.bg_canvas, 0.24),
-            palette.border_subtle,
-            TEXT_SECONDARY,
-        )
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
-    let size = Vec2::new(galley.size().x + 18.0, (galley.size().y + 7.0).max(20.0));
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let radius = (rect.height() * 0.5).min(12.0);
-        paint_elevated_surface(
-            ui.painter(),
-            rect,
-            radius,
-            top,
-            bottom,
-            border,
-            1.0,
-            if accent { 30 } else { 18 },
-            1.6,
-        );
-        let text_pos = pos2(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .galley_with_override_text_color(text_pos, galley.clone(), color);
-        ui.painter().galley_with_override_text_color(
-            pos2(text_pos.x + 0.35, text_pos.y),
-            galley,
-            with_alpha(color, 150),
-        );
-    }
-}
-
-/// Clean section heading with optional muted trailing caption.
-pub fn section_header(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .size(18.5)
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        if let Some(sub) = subtitle {
-            ui.add_space(6.0);
-            ui.label(RichText::new(sub).size(12.5).color(TEXT_MUTED));
-        }
-    });
 }
 
 /// Embedded 64×64 Resona PNG brand icon for window chrome and sidebar header.
@@ -2669,21 +1353,54 @@ mod tests {
     }
 
     #[test]
-    fn palette_infuses_obsidian_surfaces_subtly() {
+    fn power_presets_round_trip_and_the_default_has_no_effects() {
+        let mut s = AppSettings::default();
+        assert_eq!(Power::of(&s), Some(Power::Saver));
+        for &p in Power::ALL {
+            p.apply(&mut s);
+            assert_eq!(Power::of(&s), Some(p));
+        }
+        assert_eq!(Power::share_on(&s), 1.0);
+        s.always_high_res_images = false;
+        assert_eq!(Power::of(&s), None);
+    }
+
+    #[test]
+    fn every_room_is_equally_dark_and_keeps_text_readable() {
+        let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        let over = |ink: Color32, wall: Color32| {
+            let rest = 1.0 - f32::from(ink.a()) / 255.0;
+            let mix = |i: u8, w: u8| (f32::from(i) + f32::from(w) * rest).round() as u8;
+            relative_luminance(Color32::from_rgb(mix(ink.r(), wall.r()), mix(ink.g(), wall.g()), mix(ink.b(), wall.b())))
+        };
+        for hue in (0..360).step_by(15) {
+            let cover = hsl_to_rgb(hue as f32, 0.75, 0.58);
+            let room = AlbumPalette::from_primary(cover, cover);
+            let wall = relative_luminance(room.bg_canvas);
+            assert!((wall - 0.0125).abs() < 0.004, "hue {hue}: wall {wall}");
+            let (_, sat, _) = rgb_to_hsl(room.bg_canvas.r(), room.bg_canvas.g(), room.bg_canvas.b());
+            assert!(sat > 0.35, "hue {hue}: the wall must show the colour of the record, sat {sat}");
+            for surface in [room.bg_canvas, room.bg_sidebar, room.bg_surface] {
+                let l = relative_luminance(surface);
+                assert!(contrast(over(TEXT_PRIMARY, surface), l) >= 7.0, "hue {hue}");
+                assert!(contrast(over(TEXT_SECONDARY, surface), l) >= 5.5, "hue {hue}");
+                assert!(contrast(over(TEXT_MUTED, surface), l) >= 4.5, "hue {hue}: {}", contrast(over(TEXT_MUTED, surface), l));
+            }
+            assert!(contrast(relative_luminance(room.primary), relative_luminance(room.bg_surface)) >= 2.4, "hue {hue}");
+            assert!(contrast(over(TEXT_PRIMARY, room.key_hover), relative_luminance(room.key_hover)) >= 4.5);
+            assert!(contrast(over(TEXT_SECONDARY, room.poster_dots), relative_luminance(room.poster_dots)) >= 3.8, "hue {hue}");
+        }
+    }
+
+    #[test]
+    fn rooms_blend_from_one_record_to_the_next() {
         let cobalt = Color32::from_rgb(0x4B, 0x76, 0xFF);
         let pal = AlbumPalette::from_primary(cobalt, Color32::from_rgb(0x88, 0x62, 0xFF));
-        // Canvas stays crisp dark obsidian (subtle tint over neutral #12, never washing out the UI)
-        assert!(pal.bg_canvas.b() > BG_CANVAS.b() + 3);
-        assert!(pal.bg_canvas.r() < 55 && pal.bg_canvas.g() < 55 && pal.bg_canvas.b() < 65);
-        // Lerp endpoints match cleanly
-        assert_eq!(
-            AlbumPalette::lerp(AlbumPalette::default_studio(), pal, 0.0).primary,
-            ACCENT
-        );
-        assert_eq!(
-            AlbumPalette::lerp(AlbumPalette::default_studio(), pal, 1.0).primary,
-            cobalt
-        );
+        let house = AlbumPalette::default_studio();
+        assert_eq!(AlbumPalette::lerp(house, pal, 0.0), house);
+        assert_eq!(AlbumPalette::lerp(house, pal, 1.0), pal);
+        assert_eq!(house.primary, ACCENT);
+        assert_eq!(pal.primary, cobalt);
     }
 
     #[test]
@@ -2720,7 +1437,6 @@ mod tests {
 
         for &style in ThemeStyle::ALL {
             assert!(!style.display_name().is_empty());
-            assert!(!style.short_label().is_empty());
         }
 
         let tmp = std::env::temp_dir().join("resona_settings_test.json");
@@ -2748,6 +1464,7 @@ mod tests {
             saved_muted: true,
             audio_quality: ytm_core::AudioQuality::Normal,
             sidebar_collapsed: true,
+            overlay_controls_hidden: true,
             liked_fetch_limit: 1000,
         };
         save_settings_to_path(&tmp, &saved).expect("save settings");
@@ -2762,10 +1479,10 @@ mod tests {
         assert_eq!(legacy.theme_style, ThemeStyle::ObsidianCrimson);
         assert!((legacy.ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
         assert!(legacy.close_to_tray);
-        assert!(legacy.animations_enabled);
+        assert!(!legacy.animations_enabled);
         assert!((AppSettings::default().ui_scale - UI_SCALE_DEFAULT).abs() < 1e-6);
         assert!(AppSettings::default().close_to_tray);
-        assert!(AppSettings::default().animations_enabled);
+        assert!(!AppSettings::default().animations_enabled);
     }
 
     #[test]
@@ -2776,10 +1493,10 @@ mod tests {
         assert_eq!(parsed.theme_style, ThemeStyle::PitchBlack);
         assert!((parsed.ui_scale - 1.0).abs() < 1e-6);
         assert!(parsed.close_to_tray);
-        assert!(parsed.animations_enabled);
-        assert!(parsed.custom_progress_bar_enabled);
-        assert!(parsed.metal_stage_enabled);
-        assert!(parsed.story_scenes_enabled);
+        assert!(!parsed.animations_enabled);
+        assert!(!parsed.custom_progress_bar_enabled);
+        assert!(!parsed.metal_stage_enabled);
+        assert!(!parsed.story_scenes_enabled);
         assert_eq!(
             parsed.progress_bar_style,
             crate::progress_bar::ProgressBarStyle::Auto
