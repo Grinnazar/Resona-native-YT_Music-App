@@ -19,7 +19,7 @@ const CUSTOM_ROW: f32 = 46.0;
 /// The counter: what is playing on the left, the keys in the middle, tools on the right.
 pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
-    let custom = app.settings.custom_progress_bar_enabled;
+    let custom = app.has_animated_bar();
 
     egui::TopBottomPanel::bottom("bottom_player_bar")
         .exact_height(app.player_bar_height())
@@ -75,7 +75,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 /// The progress bar: a groove with a slider by default, or the animated bar of the song's genre when
 /// that extra is switched on. Click or drag anywhere on it to move in the song.
 fn render_scrub(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, hit_rect: Rect, actions: &mut Vec<UiAction>) {
-    let custom_bar = app.settings.custom_progress_bar_enabled;
+    let custom_bar = app.has_animated_bar();
     let response = ui.interact(hit_rect, ui.id().with("scrub"), Sense::click_and_drag());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -281,7 +281,7 @@ fn render_now_playing(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette,
         let icon = Rect::from_center_size(cover.center(), Vec2::splat(22.0));
         icons::paint_icon(ui.painter(), icon, Icon::Expand, theme::with_alpha(theme::TEXT_PRIMARY, (hover_t * 255.0) as u8));
     }
-    if resp.on_hover_text("Open full screen").clicked() {
+    if resp.on_hover_text("Open full view").clicked() {
         actions.push(UiAction::OpenArtworkOverlay);
     }
 

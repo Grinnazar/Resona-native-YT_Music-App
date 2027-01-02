@@ -1,4 +1,4 @@
-//! 12 · Goth: a foggy graveyard like on the first PlayStation. A girl with a lantern walks along the
+//! Goth: a foggy graveyard like on the first PlayStation. A girl with a lantern walks along the
 //! song and lights the candles; the fog is real gas and drifts around whatever stirs it.
 
 use std::f32::consts::PI;
@@ -493,15 +493,15 @@ impl Scene for Goth {
         });
         let shine = 0.62 + 0.38 * self.glow;
         img.stamp(p.0, p.1 + bob, &GIRL.flipped(flip), swing, |c, px, py| Some(match c {
-            b'h' => if (px * 5 + py) % 7 < 2 { [150, 146, 208] } else { [112, 106, 174] },
-            b'H' => [74, 68, 128],
+            b'h' => if (px * 5 + py) % 7 < 2 { [226, 224, 238] } else { [164, 160, 194] },
+            b'H' => [58, 52, 86],
             b'f' | b'F' => [232, 226, 224],
             b'e' => if blink { [170, 160, 170] } else { [26, 14, 32] },
             // Make-up that ran down with a tear.
             b'm' => [150, 128, 150],
             b'l' => [66, 16, 40],
             b'c' => if px % 2 == 0 { [212, 214, 224] } else { [16, 14, 22] },
-            b'p' => [240, 126, 182],
+            b'p' => if py % 2 == 0 { [240, 126, 182] } else { [252, 206, 224] },
             b'q' => [206, 88, 146],
             b'y' => dim([120, 104, 130], shine),
             b'Y' => dim([255, 232, 244], shine),

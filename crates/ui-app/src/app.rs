@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use audio_engine::{AudioEngineHandle, AudioSpectrum, AudioTelemetryHandle, AudioTelemetrySnapshot, DETAIL_BANDS};
+use audio_engine::{AudioEngineHandle, AudioSpectrum, AudioTelemetryHandle, AudioTelemetrySnapshot, DETAIL_BANDS, DETAIL_NOTES};
 use egui::{Align2, Frame, Margin, PointerButton, Vec2};
 use raw_window_handle::RawWindowHandle;
 use tokio::runtime::Handle;
@@ -17,7 +17,7 @@ use ytm_core::{
     SearchResults, Track,
 };
 
-use crate::anim::{self, ReactiveTracker, SmoothProgress};
+use crate::anim::{self, ReactiveFrame, ReactiveTracker, SmoothProgress};
 use crate::art_cache::ArtCache;
 use crate::demo::{DemoCover, DemoView, build_demo_seed};
 use crate::icons::{self, Icon};
@@ -26,11 +26,11 @@ use crate::install::{self, DesktopIntegrationStatus};
 use crate::progress_bar::{ProgressBarController, ProgressBarStyle, ProgressGenre};
 use crate::recorder::{RecordOptions, Recorder};
 use crate::single_instance::SingleInstanceGuard;
-use crate::stage::{MetalStage, StageInput};
-use crate::tale::{Tale, TaleInput, Theme};
-use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, Power, ReactiveLevel, ThemeStyle};
+use crate::style_files;
+use crate::tale::{self, Tale, TaleInput, Theme};
+use crate::theme::{self, AlbumPalette, AppSettings, DynamicTheme, Power, ReactiveLevel, SceneFps, SceneResolution, ThemeStyle};
 use crate::tray::{self, CloseDecision, TrayController, WindowWakeTarget};
-use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress};
+use crate::updater::{self, InstallUpdateOutcome, ReleaseInfo, UpdateCheckResult, UpdateProgress, UpdateSize};
 use crate::views;
 use crate::views::bar_gallery::BarGallery;
 use crate::views::settings::SettingsTab;
@@ -52,6 +52,11 @@ pub struct CliOptions {
     pub demo_scale: Option<f32>,
     pub demo_progress: Option<ProgressGenre>,
     pub demo_size: Option<[f32; 2]>,
+    pub demo_resolution: Option<SceneResolution>,
+    /// Version of an update that waits.
+    pub demo_update: Option<String>,
+    /// A page of the real app for `--screenshot`, which waits until the music service has answered.
+    pub demo_live: Option<String>,
     pub record: Option<RecordOptions>,
 }
 
@@ -100,6 +105,8 @@ pub enum UiAction {
     NavBack,
     NavForward,
     SwitchDiscover(DiscoverMode),
+    /// The logo: Home from the top, with everything on it new.
+    FreshHome,
     RefreshDiscover,
     LoadMoreDiscover,
     SelectExploreMood(Option<MoodCategory>),
@@ -173,17 +180,21 @@ pub enum UiAction {
     ResetLyricsOffset,
     SetThemeStyle(ThemeStyle),
     SetUiScale(f32),
-    ToggleStylePicker,
-    CloseStylePicker,
     ToggleSidebar,
     SetCloseToTray(bool),
     SetPower(Power),
+    SetSceneResolution(SceneResolution),
+    SetSceneFps(SceneFps),
     SetAnimationsEnabled(bool),
     SetAlwaysHighResImages(bool),
-    SetCustomProgressBarEnabled(bool),
-    SetProgressBarStyle(ProgressBarStyle),
-    SetMetalStageEnabled(bool),
-    SetStoryScenesEnabled(bool),
+    /// What full view and progress bar look like, `None` for the plain look.
+    SetStyle(Option<ProgressBarStyle>),
+    SetStyleOnBar(bool),
+    /// Tries again to download a style.
+    FetchStyle(ProgressGenre),
+    ToggleStylePicker,
+    /// Deletes the downloaded files of the styles.
+    ForgetStyleFiles,
     SetMusicReactiveEnabled(bool),
     SetMusicReactiveLevel(ReactiveLevel),
     SetAutoCheckUpdates(bool),
@@ -191,6 +202,8 @@ pub enum UiAction {
     SetAutoplayRadio(bool),
     SetRememberVolume(bool),
     SetAudioQuality(AudioQuality),
+    /// The first start is over, see [`views::welcome`].
+    FinishWelcome,
     ClearArtworkCache,
     OpenConfigFolder,
     CheckForUpdates,
@@ -427,6 +440,10 @@ pub enum UpdateUiStatus {
 /// State machine for the `--screenshot <path>` verifier hook.
 struct ScreenshotState {
     path: Option<PathBuf>,
+    /// Waits for the real pages.
+    live: bool,
+    started: Instant,
+    calm_since: Option<Instant>,
     frames_rendered: u32,
     requested: bool,
     requested_at: Option<Instant>,
@@ -434,9 +451,12 @@ struct ScreenshotState {
 }
 
 impl ScreenshotState {
-    fn new(path: Option<PathBuf>) -> Self {
+    fn new(path: Option<PathBuf>, live: bool) -> Self {
         Self {
             path,
+            live,
+            started: Instant::now(),
+            calm_since: None,
             frames_rendered: 0,
             requested: false,
             requested_at: None,
@@ -449,7 +469,7 @@ impl ScreenshotState {
     }
 }
 
-/// Main native desktop YouTube Music application.
+/// The whole app.
 pub struct YtMusicApp {
     rt_handle: Handle,
     client: Arc<YtmClient>,
@@ -460,31 +480,28 @@ pub struct YtMusicApp {
     async_rx: mpsc::UnboundedReceiver<AsyncResult>,
 
     pub art_cache: ArtCache,
-    pub brand_icon_texture: Option<egui::TextureHandle>,
     pub dynamic_theme: DynamicTheme,
     pub settings: AppSettings,
     pub theme_style: ThemeStyle,
-    pub show_style_picker: bool,
-    pub style_button_rect: Option<egui::Rect>,
     pub show_output_picker: bool,
+    /// The styles to choose from, over the full view.
+    pub show_style_picker: bool,
     pub output_button_rect: Option<egui::Rect>,
     pub output_devices: Vec<AudioOutputDevice>,
     pub output_devices_loading: bool,
     pub show_artwork_overlay: bool,
-    /// `--demo-view watch-idle`: the slim bar has already left.
+    /// `--demo-view watch-idle`: only the scene, without the slim bar.
     pub demo_overlay_idle: bool,
-    /// Full screen without controls: until when the slim bar stays, and for which song it came up.
-    pub overlay_awake: Option<(Instant, String)>,
     pub snapshot: PlaybackSnapshot,
     telemetry: AudioTelemetryHandle,
     reactive_tracker: ReactiveTracker,
     pub progress_bar: ProgressBarController,
-    /// Living backdrop of the full-screen artwork view for rock & metal.
-    pub metal_stage: MetalStage,
-    /// Living backdrop of the full-screen artwork view for chiptunes & goth.
+    /// Living backdrop of the full-screen artwork view.
     pub tale: Tale,
     /// Only for `--demo-view bars`.
     bar_gallery: Option<BarGallery>,
+    /// Room above the counter for an animated progress bar: 0 for none, 1 for all of it.
+    bar_room: f32,
     smooth_progress: SmoothProgress,
     cached_position_ms: f64,
     view_transition_started: Option<Instant>,
@@ -522,6 +539,8 @@ pub struct YtMusicApp {
     pub home_feed: HomeFeed,
     pub home_loading: bool,
     pub home_loading_more: bool,
+    /// Home scrolls to its first shelf in the next frame.
+    pub home_from_top: bool,
     pub home_error: Option<String>,
 
     pub explore_feed: ExploreFeed,
@@ -636,9 +655,14 @@ impl YtMusicApp {
         let demo_scrub_hover = cli.demo_scrub_hover;
         let mut saved_settings = if demo_mode {
             // Previews and recordings are there to show the scenes, which are off by default.
-            let mut shown = AppSettings::default();
-            Power::Balanced.apply(&mut shown);
-            shown
+            AppSettings {
+                animations_enabled: true,
+                style_enabled: true,
+                style_on_bar: false,
+                welcomed: true,
+                scene_resolution: cli.demo_resolution.unwrap_or_default(),
+                ..AppSettings::default()
+            }
         } else {
             theme::load_settings()
         };
@@ -672,10 +696,6 @@ impl YtMusicApp {
             initial_snapshot.volume = restored_vol;
             initial_snapshot.muted = saved_settings.saved_muted;
         }
-
-        let brand_icon_texture = theme::load_brand_icon_color_image().map(|img| {
-            ctx.load_texture("resona_brand_icon", img, egui::TextureOptions::LINEAR)
-        });
 
         // Prevent persisted user scroll/widget memory (app.ron) from leaking into demo or screenshot runs.
         if demo_mode || cli.screenshot.is_some() {
@@ -718,19 +738,16 @@ impl YtMusicApp {
             async_tx,
             async_rx,
             art_cache,
-            brand_icon_texture,
             dynamic_theme: DynamicTheme::default(),
             settings: saved_settings,
             theme_style: initial_theme_style,
-            show_style_picker: false,
-            style_button_rect: None,
             show_output_picker: false,
+            show_style_picker: false,
             output_button_rect: None,
             output_devices: Vec::new(),
             output_devices_loading: false,
             show_artwork_overlay: false,
             demo_overlay_idle: false,
-            overlay_awake: None,
             snapshot: initial_snapshot,
             telemetry,
             reactive_tracker: ReactiveTracker::default(),
@@ -763,6 +780,7 @@ impl YtMusicApp {
             home_feed: HomeFeed::default(),
             home_loading: false,
             home_loading_more: false,
+            home_from_top: false,
             home_error: None,
             explore_feed: ExploreFeed::default(),
             explore_loading: false,
@@ -802,16 +820,16 @@ impl YtMusicApp {
             last_autoplayed_track_id: None,
             scrub_dragging_ms: None,
             toast: None,
-            metal_stage: MetalStage::default(),
             tale: Tale::default(),
             bar_gallery: None,
-            screenshot: ScreenshotState::new(cli.screenshot),
+            bar_room: 0.0,
+            screenshot: ScreenshotState::new(cli.screenshot, cli.demo_live.is_some()),
             recorder: None,
         };
 
         if let Some(demo_genre) = cli.demo_progress {
-            app.settings.custom_progress_bar_enabled = true;
-            app.settings.progress_bar_style = ProgressBarStyle::Fixed(demo_genre);
+            app.settings.style_on_bar = true;
+            app.settings.style = ProgressBarStyle::Fixed(demo_genre);
         }
 
         if let Some(demo_view) = cli.demo_view {
@@ -827,16 +845,20 @@ impl YtMusicApp {
                 app.cached_position_ms = app.snapshot.position_ms as f64;
             }
             if demo_view == DemoView::Bars {
-                app.bar_gallery = Some(BarGallery::new(cli.demo_progress, cli.demo_scrub_hover, cli.demo_size));
+                app.bar_gallery = Some(BarGallery::new(cli.demo_progress, cli.demo_scrub_hover, cli.demo_size, cli.record.as_ref().map(|r| r.seed as f32)));
+            }
+            if let Some(version) = cli.demo_update {
+                app.update_status = UpdateUiStatus::Available(ReleaseInfo::sample(&version));
             }
             if let Some(opts) = cli.record {
                 app.start_recording(opts, cli.demo_progress);
             }
         } else {
-            app.spawn_load_session(ctx);
-            app.spawn_load_home(ctx, DiscoverMode::Home, false);
+            app.fill_pages(ctx);
+            if let Some(page) = &cli.demo_live {
+                app.open_live_page(ctx, page);
+            }
             if !app.screenshot.is_active() {
-                app.spawn_warmup_playback();
                 app.spawn_refresh_output_devices(ctx);
                 if app.settings.auto_check_updates {
                     app.spawn_check_updates(ctx, false);
@@ -872,26 +894,24 @@ impl YtMusicApp {
         })
     }
 
-    /// The metal stage replaces the plain artwork backdrop for rock & metal tracks.
-    pub fn metal_stage_wanted(&self) -> bool {
-        let genre = if self.demo_mode { self.active_progress_genre() } else { self.progress_bar.track_genre() };
-        self.show_artwork_overlay
-            && self.settings.metal_stage_enabled
-            && self.settings.animations_enabled
-            && genre == ProgressGenre::MetalHardRock
-            && self.snapshot.current_track.is_some()
-            && !self.metal_stage.failed()
-            && self.tale_theme().is_none()
+    fn waiting_update(&self) -> Option<ReleaseInfo> {
+        if let UpdateUiStatus::Available(release) = &self.update_status { Some(release.clone()) } else { None }
     }
 
-    /// The story that replaces the plain artwork backdrop: it belongs to the look of the progress bar.
+    /// The story that full view tells instead of showing the plain cover.
     pub fn tale_theme(&self) -> Option<Theme> {
-        let wanted = self.show_artwork_overlay
-            && self.settings.story_scenes_enabled
-            && self.settings.animations_enabled
-            && self.snapshot.current_track.is_some();
-        let genre = if self.settings.custom_progress_bar_enabled { self.active_progress_genre() } else { self.progress_bar.track_genre() };
-        Theme::of(genre).filter(|t| wanted && self.tale.can_tell(*t))
+        let wanted = self.show_artwork_overlay && self.settings.style_enabled && self.snapshot.current_track.is_some();
+        let genre = self.active_progress_genre();
+        let theme = Theme::of(genre).filter(|_| wanted)?;
+        (self.tale.can_tell(theme) && style_files::ready(genre, true, false)).then_some(theme)
+    }
+
+    /// Downloads what the style of this song needs, the first time somebody hears one.
+    fn fetch_style(&self) {
+        let wanted = self.settings.style_enabled && !self.demo_mode && self.snapshot.current_track.is_some();
+        if wanted && self.progress_bar.is_sure(self.settings.style) {
+            style_files::want(self.active_progress_genre(), true, self.settings.style_on_bar);
+        }
     }
 
     fn update_tale(&mut self, ctx: &egui::Context, visible: bool, live: bool, snap: AudioTelemetrySnapshot) {
@@ -899,6 +919,7 @@ impl YtMusicApp {
             self.tale.retire(ctx);
             return;
         };
+        // Unfocused or hidden: keep the last picture and do nothing at all.
         let Some(track) = self.snapshot.current_track.as_ref().filter(|_| visible) else { return };
         self.tale.update(theme, &TaleInput {
             now: Instant::now(),
@@ -912,32 +933,15 @@ impl YtMusicApp {
             loudness: self.engine.song_loudness(&track.video_id),
             view: ctx.content_rect().size(),
             pixels_per_point: ctx.pixels_per_point(),
-            rate: Some(story_rate(self.settings.music_reactive_level)),
-        });
-    }
-
-    fn update_metal_stage(&mut self, ctx: &egui::Context, visible: bool, snap: AudioTelemetrySnapshot) {
-        if !self.metal_stage_wanted() {
-            self.metal_stage.retire(ctx);
-            return;
-        }
-        // Unfocused or hidden: keep the last picture and do nothing at all.
-        let Some(track) = self.snapshot.current_track.as_ref().filter(|_| visible) else { return };
-        self.metal_stage.update(&StageInput {
-            now: Instant::now(),
-            snap,
-            track: &track.video_id,
-            position_secs: (self.cached_position_ms / 1000.0) as f32,
-            duration_secs: self.snapshot.duration_ms as f32 / 1000.0,
-            playing: matches!(self.snapshot.status, PlaybackStatus::Playing),
-            loudness: self.engine.song_loudness(&track.video_id),
+            resolution: self.settings.scene_resolution,
+            rate: Some(self.settings.scene_fps.limit().unwrap_or_else(|| story_rate(self.settings.music_reactive_level))),
         });
     }
 
     fn start_recording(&mut self, opts: RecordOptions, style: Option<ProgressGenre>) {
         match Recorder::new(opts) {
             Ok(rec) => {
-                self.settings.progress_bar_style = ProgressBarStyle::Fixed(style.unwrap_or(ProgressGenre::MetalHardRock));
+                self.settings.style = ProgressBarStyle::Fixed(style.unwrap_or(ProgressGenre::MetalHardRock));
                 self.settings.music_reactive_enabled = false;
                 self.settings.animations_enabled = true;
                 self.settings.saved_volume = 0.33;
@@ -950,7 +954,7 @@ impl YtMusicApp {
                     track.title = rec.title();
                     track.artists = vec!["Resona".to_owned()];
                     track.artist_refs.clear();
-                    track.album = Some("Stage Test".to_owned());
+                    track.album = Some("Scene Test".to_owned());
                 }
                 self.recorder = Some(rec);
             }
@@ -984,26 +988,10 @@ impl YtMusicApp {
         let mut last = (rec.now(), AudioTelemetrySnapshot::default());
         let duration_secs = rec.duration_secs() as f32;
         let loudness = rec.loudness.clone();
-        let input = |now, snap, secs: f64| StageInput {
-            now,
-            snap,
-            track: "recording",
-            position_secs: secs as f32,
-            duration_secs,
-            playing: true,
-            loudness: loudness.clone(),
-        };
-        let staged = self.metal_stage_wanted();
         let told = self.tale_theme();
         let (view, pixels_per_point) = (ctx.content_rect().size(), ctx.pixels_per_point());
-        if staged && !self.metal_stage.has_art() {
-            // Hold the clock until the artwork is on the GPU.
-            self.metal_stage.update(&input(last.0, last.1, 0.0));
-        } else if !rec.is_waiting_for_frame() && !rec.finished {
+        if rec.settled(view) && !rec.is_waiting_for_frame() && !rec.finished {
             for step in rec.advance() {
-                if staged {
-                    self.metal_stage.update(&input(step.now, step.snap, step.secs));
-                }
                 if let Some(theme) = told {
                     self.tale.update(theme, &TaleInput {
                         now: step.now,
@@ -1017,6 +1005,7 @@ impl YtMusicApp {
                         loudness: loudness.clone(),
                         view,
                         pixels_per_point,
+                        resolution: self.settings.scene_resolution,
                         rate: None,
                     });
                 }
@@ -1057,8 +1046,8 @@ impl YtMusicApp {
         let meta_hints = track.and_then(|t| self.client.track_meta_hints(&t.video_id));
         self.progress_bar.set_context_hint(self.current_genre_context_hint());
         self.progress_bar.update_frame(
-            self.settings.custom_progress_bar_enabled,
-            self.settings.progress_bar_style,
+            self.settings.bar_in_style(),
+            self.settings.style,
             track,
             meta_hints.as_ref(),
             progress,
@@ -1072,18 +1061,25 @@ impl YtMusicApp {
     }
 
     pub fn active_progress_genre(&self) -> ProgressGenre {
-        self.progress_bar
-            .active_genre(self.settings.progress_bar_style)
+        self.progress_bar.active_genre(self.settings.style)
     }
 
-    /// Effective bottom player bar dock height (expands slightly when custom progress bar is enabled).
+    /// Whether the song that is playing has an animated progress bar and not the plain slider.
+    pub fn has_animated_bar(&self) -> bool {
+        self.settings.bar_in_style()
+            && self.progress_bar.is_animated(self.settings.style)
+            && style_files::ready(self.active_progress_genre(), false, true)
+    }
+
+    /// Whether the progress bar moves with the music, or the style of the song is not known yet.
+    fn bar_listens(&self) -> bool {
+        self.settings.style_enabled && self.progress_bar.listens(self.settings.style, self.settings.style_on_bar)
+    }
+
+    /// Height of the counter at the bottom. An animated bar needs more room.
     #[inline]
     pub fn player_bar_height(&self) -> f32 {
-        if self.settings.custom_progress_bar_enabled {
-            theme::PLAYER_BAR_HEIGHT + theme::PLAYER_BAR_ADAPTIVE_EXTRA
-        } else {
-            theme::PLAYER_BAR_HEIGHT
-        }
+        theme::PLAYER_BAR_HEIGHT + theme::PLAYER_BAR_ADAPTIVE_EXTRA * self.bar_room
     }
 
     fn current_genre_context_hint(&self) -> Option<String> {
@@ -1236,11 +1232,12 @@ impl YtMusicApp {
                 // Mid-line inside active lyric line (46_500..51_800) for Midnight Horizon
                 set_active_demo_track(0, 49_050);
             }
-            DemoView::Artwork | DemoView::Watch | DemoView::WatchIdle => {
+            DemoView::Artwork | DemoView::Watch | DemoView::WatchIdle | DemoView::Styles => {
                 self.active_tab = NavTab::Discover;
                 self.discover_mode = DiscoverMode::Home;
                 self.show_artwork_overlay = true;
-                self.settings.overlay_controls_hidden = view != DemoView::Artwork;
+                self.show_style_picker = view == DemoView::Styles;
+                self.settings.overlay_controls_shown = view == DemoView::Artwork;
                 self.demo_overlay_idle = view == DemoView::WatchIdle;
                 set_active_demo_track(0, 49_050);
             }
@@ -1267,6 +1264,12 @@ impl YtMusicApp {
             DemoView::Bars => {
                 set_active_demo_track(0, 49_050);
             }
+            DemoView::Welcome => {
+                self.account = None;
+                self.settings.welcomed = false;
+                self.installed_as_app = false;
+                self.snapshot = Default::default();
+            }
             DemoView::Auth => {
                 self.active_tab = NavTab::Discover;
                 self.account = None;
@@ -1274,12 +1277,6 @@ impl YtMusicApp {
                 self.auth_modal.detected_browsers = ytm_api::detect_installed_browsers();
                 self.auth_modal.show_manual = self.auth_modal.detected_browsers.is_empty();
                 self.snapshot = Default::default();
-            }
-            DemoView::Style => {
-                self.active_tab = NavTab::Discover;
-                self.discover_mode = DiscoverMode::Home;
-                self.show_style_picker = true;
-                set_active_demo_track(0, 62_000);
             }
             DemoView::Settings | DemoView::SettingsTab(_) => {
                 self.active_tab = NavTab::Settings;
@@ -1905,6 +1902,11 @@ impl YtMusicApp {
                     match res {
                         Ok(Some(account)) => {
                             self.account = Some(account);
+                            if !self.settings.welcomed {
+                                // Signed in, but never changed a setting.
+                                self.settings.welcomed = true;
+                                self.persist_settings();
+                            }
                             self.spawn_load_home(ctx, DiscoverMode::Home, false);
                             self.spawn_load_liked(ctx, false);
                             self.spawn_load_playlists(ctx);
@@ -1930,6 +1932,8 @@ impl YtMusicApp {
                             self.account = Some(account);
                             self.auth_modal.open = false;
                             self.auth_modal.input.clear();
+                            self.settings.welcomed = true;
+                            self.persist_settings();
                             self.auth_modal.error = None;
                             self.show_toast(format!("Connected as {name}"), false, false);
                             self.spawn_load_home(ctx, DiscoverMode::Home, false);
@@ -1968,6 +1972,9 @@ impl YtMusicApp {
                                 self.home_feed.continuation = feed.continuation;
                             } else {
                                 self.home_feed = feed;
+                                if self.current_destination() == NavDestination::Discover(DiscoverMode::Home) {
+                                    self.begin_view_transition();
+                                }
                             }
                         }
                         Err(err) => self.home_error = Some(err),
@@ -2219,9 +2226,10 @@ impl YtMusicApp {
                     Ok(UpdateCheckResult::UpdateAvailable(rel)) => {
                         let ver = rel.version.clone();
                         self.update_status = UpdateUiStatus::Available(rel);
-                        if manual {
+                        // A patch only blinks in the menu.
+                        if manual || UpdateSize::between(updater::CURRENT_VERSION, &ver) != UpdateSize::Patch {
                             self.show_toast(
-                                format!("Resona v{ver} is available — click Update in the sidebar"),
+                                format!("Resona {ver} is here. Press Update in the menu to get it."),
                                 false,
                                 false,
                             );
@@ -2309,6 +2317,44 @@ impl YtMusicApp {
     // ========================================================================
     // Async Task Spawners
     // ========================================================================
+
+    /// `home`, `explore`, `liked`, `playlists`, `search=<words>`, `artist=<name>` or `list=<id>`.
+    fn open_live_page(&mut self, ctx: &egui::Context, page: &str) {
+        let (page, what) = page.split_once('=').unwrap_or((page, ""));
+        let page = match page {
+            "explore" => NavDestination::Discover(DiscoverMode::Explore),
+            "liked" => NavDestination::LikedSongs,
+            "playlists" => NavDestination::Playlists,
+            "artist" => NavDestination::Artist { name: what.to_owned(), browse_id: None },
+            "list" => NavDestination::PlaylistDetail { browse_id: what.to_owned(), summary: None },
+            "search" => {
+                self.search_query = what.to_owned();
+                self.spawn_search(ctx, what.to_owned(), SearchFilter::All);
+                NavDestination::Search
+            }
+            _ => return,
+        };
+        self.navigate_to(ctx, page, true);
+    }
+
+    /// Whether the page shown is still empty or has covers on the way.
+    fn page_is_coming(&self) -> bool {
+        self.has_active_spinner() || self.playlist_detail.loading || self.search_loading || self.artist_page.loading
+    }
+
+    /// Whether the card of the first start is up. Who is already signed in never sees it.
+    fn is_welcoming(&self) -> bool {
+        !self.settings.welcomed && !self.session_loading && !self.auth_modal.open
+    }
+
+    /// Fills the pages when the app starts.
+    fn fill_pages(&mut self, ctx: &egui::Context) {
+        self.spawn_load_session(ctx);
+        self.spawn_load_home(ctx, DiscoverMode::Home, false);
+        if !self.screenshot.is_active() {
+            self.spawn_warmup_playback();
+        }
+    }
 
     fn spawn_load_session(&mut self, ctx: &egui::Context) {
         self.session_loading = true;
@@ -2413,10 +2459,7 @@ impl YtMusicApp {
                 .get_home(continuation.as_deref())
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncResult::HomeLoaded {
-                append,
-                result: res,
-            });
+            let _ = tx.send(AsyncResult::HomeLoaded { append, result: res });
             ctx.request_repaint();
         });
     }
@@ -2502,10 +2545,7 @@ impl YtMusicApp {
                 .get_liked_songs(continuation.as_deref())
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncResult::LikedLoaded {
-                append,
-                result: res,
-            });
+            let _ = tx.send(AsyncResult::LikedLoaded { append, result: res });
             ctx.request_repaint();
         });
     }
@@ -2622,11 +2662,7 @@ impl YtMusicApp {
                 .search(&trimmed, filter)
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncResult::SearchLoaded {
-                query: trimmed,
-                filter,
-                result: res,
-            });
+            let _ = tx.send(AsyncResult::SearchLoaded { query: trimmed, filter, result: res });
             ctx.request_repaint();
         });
     }
@@ -2644,7 +2680,7 @@ impl YtMusicApp {
     }
 
     /// Looks for the words of `track`: on this computer, then everywhere else. `about` brings what
-    /// YouTube says about the song. When a source is out of reach, it is asked again a little later.
+    /// the service says about the song. When a source is out of reach, it is asked again a little later.
     fn spawn_lyrics_lookup(
         &mut self,
         ctx: &egui::Context,
@@ -2921,6 +2957,13 @@ impl YtMusicApp {
                 }
                 UiAction::SwitchDiscover(mode) => {
                     self.navigate_to(ctx, NavDestination::Discover(mode), true);
+                }
+                UiAction::FreshHome => {
+                    self.navigate_to(ctx, NavDestination::Discover(DiscoverMode::Home), true);
+                    self.home_from_top = true;
+                    if !self.demo_mode && !self.home_loading {
+                        self.spawn_load_home(ctx, DiscoverMode::Home, false);
+                    }
                 }
                 UiAction::RefreshDiscover => {
                     if !self.demo_mode {
@@ -3429,23 +3472,20 @@ impl YtMusicApp {
                 UiAction::OpenArtworkOverlay => {
                     if self.snapshot.current_track.is_some() {
                         self.show_artwork_overlay = true;
-                        self.show_style_picker = false;
                         self.show_output_picker = false;
                     }
                 }
                 UiAction::CloseArtworkOverlay => {
                     self.show_artwork_overlay = false;
-                    self.overlay_awake = None;
+                    self.show_style_picker = false;
                 }
                 UiAction::ToggleOverlayControls => {
-                    self.settings.overlay_controls_hidden = !self.settings.overlay_controls_hidden;
-                    self.overlay_awake = None;
+                    self.settings.overlay_controls_shown = !self.settings.overlay_controls_shown;
                     self.persist_settings();
                 }
                 UiAction::ToggleOutputPicker => {
                     self.show_output_picker = !self.show_output_picker;
                     if self.show_output_picker {
-                        self.show_style_picker = false;
                         self.spawn_refresh_output_devices(ctx);
                     }
                 }
@@ -3504,17 +3544,8 @@ impl YtMusicApp {
                         ctx.request_repaint();
                     }
                 }
-                UiAction::ToggleStylePicker => {
-                    self.show_style_picker = !self.show_style_picker;
-                }
-                UiAction::CloseStylePicker => {
-                    self.show_style_picker = false;
-                }
                 UiAction::ToggleSidebar => {
                     self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-                    if self.settings.sidebar_collapsed {
-                        self.show_style_picker = false;
-                    }
                     self.persist_settings();
                 }
                 UiAction::SetCloseToTray(enabled) => {
@@ -3527,7 +3558,7 @@ impl YtMusicApp {
                     if !self.settings.animations_enabled {
                         self.view_transition_started = None;
                     }
-                    if !self.settings.custom_progress_bar_enabled && !self.settings.music_reactive_enabled {
+                    if !self.settings.style_enabled && !self.settings.music_reactive_enabled {
                         self.telemetry.set_enabled(false);
                     }
                     self.persist_settings();
@@ -3546,36 +3577,47 @@ impl YtMusicApp {
                     self.persist_settings();
                     ctx.request_repaint();
                 }
-                UiAction::SetCustomProgressBarEnabled(enabled) => {
-                    self.settings.custom_progress_bar_enabled = enabled;
-                    if !enabled && !self.settings.music_reactive_enabled {
+                UiAction::SetStyle(style) => {
+                    self.settings.style_enabled = style.is_some();
+                    self.settings.style = style.unwrap_or(self.settings.style);
+                    if let Some(ProgressBarStyle::Fixed(genre)) = style {
+                        style_files::insist(genre, true, self.settings.style_on_bar);
+                    }
+                    if !self.settings.style_enabled && !self.settings.music_reactive_enabled {
                         self.telemetry.set_enabled(false);
                     }
                     self.persist_settings();
                     ctx.request_repaint();
                 }
-                UiAction::SetMetalStageEnabled(enabled) => {
-                    self.settings.metal_stage_enabled = enabled;
-                    // The scene needs a moving interface, so the switch alone must be enough.
-                    self.settings.animations_enabled |= enabled;
+                UiAction::SetStyleOnBar(on) => {
+                    self.settings.style_on_bar = on;
                     self.persist_settings();
                     ctx.request_repaint();
                 }
-                UiAction::SetStoryScenesEnabled(enabled) => {
-                    self.settings.story_scenes_enabled = enabled;
-                    // The scene needs a moving interface, so the switch alone must be enough.
-                    self.settings.animations_enabled |= enabled;
-                    self.persist_settings();
+                UiAction::FetchStyle(genre) => style_files::insist(genre, true, self.settings.style_on_bar),
+                UiAction::ToggleStylePicker => {
+                    self.show_style_picker = !self.show_style_picker && self.show_artwork_overlay;
                     ctx.request_repaint();
                 }
-                UiAction::SetProgressBarStyle(style) => {
-                    self.settings.progress_bar_style = style;
+                UiAction::ForgetStyleFiles => {
+                    // With the style still on they would only come back at once.
+                    self.settings.style_enabled = false;
+                    style_files::forget();
                     self.persist_settings();
+                    self.show_toast("Style files deleted. Everything looks plain again", false, false);
                     ctx.request_repaint();
+                }
+                UiAction::SetSceneResolution(resolution) => {
+                    self.settings.scene_resolution = resolution;
+                    self.persist_settings();
+                }
+                UiAction::SetSceneFps(fps) => {
+                    self.settings.scene_fps = fps;
+                    self.persist_settings();
                 }
                 UiAction::SetMusicReactiveEnabled(enabled) => {
                     self.settings.music_reactive_enabled = enabled;
-                    if !enabled && !self.settings.custom_progress_bar_enabled {
+                    if !enabled && !self.settings.style_enabled {
                         self.telemetry.set_enabled(false);
                     }
                     self.persist_settings();
@@ -3653,6 +3695,10 @@ impl YtMusicApp {
                         false,
                     );
                 }
+                UiAction::FinishWelcome => {
+                    self.settings.welcomed = true;
+                    self.persist_settings();
+                }
                 UiAction::ClearArtworkCache => {
                     let (textures, palettes) = self.art_cache.clear();
                     let msg = if textures > 0 || palettes > 0 {
@@ -3699,7 +3745,7 @@ impl YtMusicApp {
                     }
                 }
                 UiAction::InstallAvailableUpdate => {
-                    if let UpdateUiStatus::Available(release) = self.update_status.clone() {
+                    if let Some(release) = self.waiting_update().filter(|_| !self.demo_mode) {
                         self.spawn_install_update(ctx, release);
                     }
                 }
@@ -3877,7 +3923,7 @@ impl YtMusicApp {
         }
 
         // Mouse Back / Forward side buttons work anywhere outside modal
-        if !self.auth_modal.open {
+        if !self.auth_modal.open && !self.is_welcoming() {
             ctx.input(|i| {
                 if i.pointer.button_clicked(PointerButton::Extra1) && self.can_go_back() {
                     actions.push(UiAction::NavBack);
@@ -3890,7 +3936,7 @@ impl YtMusicApp {
 
         // Ctrl+F focuses Search, Ctrl+, opens Settings, and Ctrl++/-/0 zooms UI from anywhere
         // (unless auth modal is open).
-        if !self.auth_modal.open {
+        if !self.auth_modal.open && !self.is_welcoming() {
             let mut global_cmd_consumed = false;
             ctx.input(|i| {
                 if i.modifiers.command && i.key_pressed(egui::Key::F) {
@@ -3916,7 +3962,7 @@ impl YtMusicApp {
         }
 
         // Alt+Left / Alt+Right browser-style navigation history
-        if !self.auth_modal.open {
+        if !self.auth_modal.open && !self.is_welcoming() {
             let mut nav_consumed = false;
             ctx.input(|i| {
                 if i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft) {
@@ -3938,19 +3984,20 @@ impl YtMusicApp {
             }
             return;
         }
+        if self.is_welcoming() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                actions.push(UiAction::FinishWelcome);
+            }
+            return;
+        }
 
         if self.show_artwork_overlay && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            actions.push(UiAction::CloseArtworkOverlay);
+            actions.push(if self.show_style_picker { UiAction::ToggleStylePicker } else { UiAction::CloseArtworkOverlay });
             return;
         }
 
         if self.show_output_picker && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             actions.push(UiAction::CloseOutputPicker);
-            return;
-        }
-
-        if self.show_style_picker && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            actions.push(UiAction::CloseStylePicker);
             return;
         }
 
@@ -3989,6 +4036,9 @@ impl YtMusicApp {
             }
             if no_mods_strict && self.show_artwork_overlay && i.key_pressed(egui::Key::H) {
                 actions.push(UiAction::ToggleOverlayControls);
+            }
+            if no_mods_strict && self.show_artwork_overlay && i.key_pressed(egui::Key::S) {
+                actions.push(UiAction::ToggleStylePicker);
             }
             if no_mods_strict && i.key_pressed(egui::Key::M) {
                 actions.push(UiAction::ToggleMute);
@@ -4112,6 +4162,16 @@ impl YtMusicApp {
             return;
         }
 
+        if self.screenshot.live && self.screenshot.started.elapsed() < Duration::from_secs(30) {
+            // Two calm seconds after the last thing arrived, so the covers are there as well.
+            if self.page_is_coming() {
+                self.screenshot.calm_since = None;
+            }
+            let calm = *self.screenshot.calm_since.get_or_insert_with(Instant::now);
+            if calm.elapsed() < Duration::from_secs(3) {
+                return;
+            }
+        }
         self.screenshot.frames_rendered += 1;
         if !self.screenshot.requested && self.screenshot.frames_rendered >= 4 {
             self.screenshot.requested = true;
@@ -4169,15 +4229,19 @@ impl YtMusicApp {
         // 2. Bounded continuous playback animation (42–60 FPS):
         //    STRICTLY pauses (zero continuous repaints) when unfocused, paused, hidden, or disabled.
         let reactive_enabled = self.settings.music_reactive_enabled;
-        let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
-        let staged = self.metal_stage_wanted() && (is_playing || self.metal_stage.is_settling());
+        let custom_progress_enabled = self.bar_listens();
         let told = self.tale_theme().is_some() && (is_playing || self.tale.is_settling());
-        if focused && (staged || told) {
-            // "Subtle" doubles as the low-power mode with a third fewer frames.
-            ctx.request_repaint_after(match self.settings.music_reactive_level {
-                ReactiveLevel::Subtle => anim::PLAYING_REPAINT_INTERVAL,
-                _ => anim::TRANSITION_REPAINT_INTERVAL,
-            });
+        if focused && told {
+            let pause = match (self.tale.due(), self.settings.scene_fps.limit(), self.settings.music_reactive_level) {
+                // Nothing between two steps of a story. egui takes the time of one frame off.
+                (Some(due), ..) => due.saturating_duration_since(Instant::now()) + Duration::from_secs_f32(tale::DT),
+                // A story counts its own steps and leaves out the pictures between them.
+                (_, Some(_), _) => anim::TRANSITION_REPAINT_INTERVAL,
+                // "Subtle" doubles as the low-power mode with a third fewer frames.
+                (_, None, ReactiveLevel::Subtle) => anim::PLAYING_REPAINT_INTERVAL,
+                (_, None, _) => anim::TRANSITION_REPAINT_INTERVAL,
+            };
+            ctx.request_repaint_after(pause);
             return;
         }
         if custom_progress_enabled && focused && self.progress_bar.wants_interactive_repaint(Instant::now()) {
@@ -4237,6 +4301,87 @@ impl YtMusicApp {
             }
         }
         // When Paused / Stopped / Unfocused / Animations disabled: ZERO continuous repaints!
+    }
+
+    /// The page and everything around it: the wall, the player bar, the sidebar and the drawer on the right.
+    fn render_page(&mut self, ctx: &egui::Context, reactive_frame: &ReactiveFrame, actions: &mut Vec<UiAction>) {
+        // 0. The wall behind everything
+        let palette = self.palette();
+        let screen_rect = ctx.content_rect().expand(1.0);
+        let bg_painter = ctx.layer_painter(egui::LayerId::background());
+        let beat = if reactive_frame.active {
+            (reactive_frame.bass * 0.55 + reactive_frame.rms * 0.30 + reactive_frame.drop_flash * 0.35) * reactive_frame.intensity
+        } else {
+            0.0
+        };
+        kit::paint_wall(&bg_painter, screen_rect, &palette, beat);
+
+        // 1. Fixed bottom player bar
+        views::player_bar::render(self, ctx, actions);
+
+        // 2. Collapsible floating 3D left sidebar navigation rail with smooth slide/fade animation
+        let sidebar_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("sidebar_open_anim"),
+            !self.settings.sidebar_collapsed,
+            0.22,
+        );
+        if sidebar_open_t > 0.01 {
+            views::sidebar::render(self, ctx, sidebar_open_t, actions);
+        }
+
+        // 3. Optional right-hand drawer (Up Next Queue or Side Karaoke Panel) with smooth slide/fade animation
+        let queue_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("queue_drawer_open_anim"),
+            self.show_queue_drawer,
+            0.22,
+        );
+        let karaoke_target =
+            self.show_karaoke_panel && self.active_tab != NavTab::Karaoke && !self.show_queue_drawer;
+        let karaoke_open_t = anim::active_t_with_duration(
+            ctx,
+            egui::Id::new("karaoke_panel_open_anim"),
+            karaoke_target,
+            0.22,
+        );
+        if queue_open_t > 0.01 && (self.show_queue_drawer || karaoke_open_t <= 0.01) {
+            views::queue::render(self, ctx, queue_open_t, actions);
+        } else if karaoke_open_t > 0.01 {
+            views::lyrics::render_side_panel(self, ctx, karaoke_open_t, actions);
+        }
+
+        // 4. Primary content canvas (transparent so full-viewport ambient wash shows seamlessly)
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(Margin::ZERO))
+            .show(ctx, |ui| {
+                let full_rect = ui.max_rect();
+
+                let (view_opacity, view_offset_y, transition_active) =
+                    if let Some(started) = self.view_transition_started {
+                        let state = anim::view_transition_state(
+                            started.elapsed(),
+                            self.settings.animations_enabled,
+                            self.screenshot.is_active(),
+                        );
+                        if !state.2 {
+                            self.view_transition_started = None;
+                        }
+                        state
+                    } else {
+                        (1.0, 0.0, false)
+                    };
+
+                if transition_active {
+                    let shifted = full_rect.translate(Vec2::new(0.0, view_offset_y));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted));
+                    child.set_clip_rect(full_rect.intersect(ui.clip_rect()));
+                    child.multiply_opacity(view_opacity);
+                    self.render_active_view(&mut child, actions);
+                } else {
+                    self.render_active_view(ui, actions);
+                }
+            });
     }
 
     fn render_active_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<UiAction>) {
@@ -4319,19 +4464,23 @@ impl eframe::App for YtMusicApp {
             window_visible,
         );
 
+        self.fetch_style();
+        self.bar_room = anim::active_t_with_duration(ctx, egui::Id::new("bar_room"), self.has_animated_bar(), 0.28);
+
         // Update lock-free audio telemetry gate & sample per-frame music-reactive + progress bar state.
-        let custom_progress_enabled = self.settings.custom_progress_bar_enabled;
+        let custom_progress_enabled = self.bar_listens();
         let told = self.tale_theme().is_some();
         let telemetry_live = !self.demo_mode
-            && (self.settings.music_reactive_enabled || custom_progress_enabled || self.metal_stage_wanted() || told)
+            && (self.settings.music_reactive_enabled || custom_progress_enabled || told)
             && focused
             && window_visible
             && is_playing
             && !self.snapshot.muted;
         let reactive_live = telemetry_live && self.settings.music_reactive_enabled;
         self.telemetry.set_enabled(telemetry_live);
-        let bar_detail = if custom_progress_enabled { self.progress_bar.wanted_detail(self.settings.progress_bar_style) } else { 0 };
-        self.telemetry.want_detail(bar_detail | if told { DETAIL_BANDS } else { 0 });
+        // In the neon story single notes light up single things.
+        let notes = if self.tale_theme() == Some(Theme::Neon) { DETAIL_NOTES } else { 0 };
+        self.telemetry.want_detail(if custom_progress_enabled || told { DETAIL_BANDS | notes } else { 0 });
         let recording = self.step_recording(ctx);
         let audio_snap = recording.map_or_else(|| self.telemetry.snapshot(), |(_, snap)| snap);
         let reactive_frame = if self.screenshot.is_active() && self.settings.music_reactive_enabled
@@ -4375,7 +4524,6 @@ impl eframe::App for YtMusicApp {
             ctx.request_repaint();
         }
         if recording.is_none() {
-            self.update_metal_stage(ctx, focused && window_visible, audio_snap);
             self.update_tale(ctx, focused && window_visible, telemetry_live, audio_snap);
         }
 
@@ -4392,111 +4540,39 @@ impl eframe::App for YtMusicApp {
         let mut actions = Vec::new();
         self.handle_keyboard_shortcuts(ctx, &mut actions);
 
-        // 0. The wall behind everything
-        let palette = self.palette();
-        let screen_rect = ctx.content_rect().expand(1.0);
-        let bg_painter = ctx.layer_painter(egui::LayerId::background());
-        let beat = if reactive_frame.active {
-            (reactive_frame.bass * 0.55 + reactive_frame.rms * 0.30 + reactive_frame.drop_flash * 0.35) * reactive_frame.intensity
+        // The full-screen view hides the whole page, so nothing of it has to be drawn.
+        if self.show_artwork_overlay && self.snapshot.current_track.is_some() {
+            self.view_transition_started = None;
         } else {
-            0.0
-        };
-        kit::paint_wall(&bg_painter, screen_rect, &palette, beat);
-
-        // 1. Fixed bottom player bar
-        views::player_bar::render(self, ctx, &mut actions);
-
-        // 2. Collapsible floating 3D left sidebar navigation rail with smooth slide/fade animation
-        let sidebar_open_t = anim::active_t_with_duration(
-            ctx,
-            egui::Id::new("sidebar_open_anim"),
-            !self.settings.sidebar_collapsed,
-            0.22,
-        );
-        if sidebar_open_t > 0.01 {
-            views::sidebar::render(self, ctx, sidebar_open_t, &mut actions);
+            self.render_page(ctx, &reactive_frame, &mut actions);
         }
 
-        // 3. Optional right-hand drawer (Up Next Queue or Side Karaoke Panel) with smooth slide/fade animation
-        let queue_open_t = anim::active_t_with_duration(
-            ctx,
-            egui::Id::new("queue_drawer_open_anim"),
-            self.show_queue_drawer,
-            0.22,
-        );
-        let karaoke_target =
-            self.show_karaoke_panel && self.active_tab != NavTab::Karaoke && !self.show_queue_drawer;
-        let karaoke_open_t = anim::active_t_with_duration(
-            ctx,
-            egui::Id::new("karaoke_panel_open_anim"),
-            karaoke_target,
-            0.22,
-        );
-        if queue_open_t > 0.01 && (self.show_queue_drawer || karaoke_open_t <= 0.01) {
-            views::queue::render(self, ctx, queue_open_t, &mut actions);
-        } else if karaoke_open_t > 0.01 {
-            views::lyrics::render_side_panel(self, ctx, karaoke_open_t, &mut actions);
-        }
-
-        // 4. Primary content canvas (transparent so full-viewport ambient wash shows seamlessly)
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(Margin::ZERO))
-            .show(ctx, |ui| {
-                let full_rect = ui.max_rect();
-
-                let (view_opacity, view_offset_y, transition_active) =
-                    if let Some(started) = self.view_transition_started {
-                        let state = anim::view_transition_state(
-                            started.elapsed(),
-                            self.settings.animations_enabled,
-                            self.screenshot.is_active(),
-                        );
-                        if !state.2 {
-                            self.view_transition_started = None;
-                        }
-                        state
-                    } else {
-                        (1.0, 0.0, false)
-                    };
-
-                if transition_active {
-                    let shifted = full_rect.translate(Vec2::new(0.0, view_offset_y));
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted));
-                    child.set_clip_rect(full_rect.intersect(ui.clip_rect()));
-                    child.multiply_opacity(view_opacity);
-                    self.render_active_view(&mut child, &mut actions);
-                } else {
-                    self.render_active_view(ui, &mut actions);
-                }
-            });
-
-        // 5. Floating Theme Style picker popover (if open)
-        if self.show_style_picker {
-            views::sidebar::render_style_picker_popover(self, ctx, &mut actions);
-        }
-
-        // 6. Floating Audio Output device picker popover (if open)
+        // 5. Floating Audio Output device picker popover (if open)
         if self.show_output_picker {
             views::output_picker::render_popover(self, ctx, &mut actions);
         }
 
-        // 7. Full-screen immersive song artwork overlay (if open)
+        // 6. Full-screen immersive song artwork overlay (if open)
         if self.show_artwork_overlay {
             views::artwork_overlay::render(self, ctx, &mut actions);
         }
 
-        // 8. Auth modal overlay (if open)
+        // 7. Auth modal overlay (if open)
         if self.auth_modal.open {
             views::auth_modal::render(self, ctx, &mut actions);
         }
 
-        // 6. Floating toast notification
+        if self.is_welcoming() {
+            views::welcome::render(self, ctx, &mut actions);
+        }
+
+        // 8. Floating toast notification
         self.render_toast(ctx, &mut actions);
 
-        // 7. Dispatch collected actions
+        // 9. Dispatch collected actions
         self.handle_actions(ctx, actions);
 
-        // 8. Verifier `--screenshot` capture hook
+        // 10. Verifier `--screenshot` capture hook
         self.process_screenshot_capture(ctx);
 
         // 9. CS2-safe repaint scheduler
@@ -4524,7 +4600,6 @@ impl eframe::App for YtMusicApp {
             if let Some(gallery) = &self.bar_gallery {
                 gallery.destroy_gl(gl);
             }
-            self.metal_stage.destroy_gl(gl);
             self.tale.destroy_gl(gl);
         }
         self.flush_debounced_volume_save(true);

@@ -12,34 +12,20 @@ pub enum Shape {
     Ball,
     /// Round stick from -axis to +axis. `p0`: width at the far end relative to the near end.
     Stem,
-    /// Leaf along the axis. `p0`: 0 lance, 1 heart. `p1`: which half catches the light (-1..1).
-    Leaf,
-    /// Flower petal along the axis. `p0`: notch at the tip.
-    Petal,
     /// Flying spark: hot head at +axis, tail at -axis.
     Streak,
-    /// Ring outline. `p0`: thickness relative to the radius.
-    Ring,
-    /// Water drop with a highlight. `p0`: how much light shines through.
-    Drop,
     /// Rounded box. `p0`: corner radius relative to the smaller side. `p1`: metal shine.
     Block,
-    /// Sliver of glass with a rainbow edge. `p0`: cut variant. `p1`: hue shift.
-    Shard,
     /// Star with four rays. `p0`: ray length relative to the size.
     Star,
-    /// Cloud of smoke or dust. `p0`: noise variant. `p1`: how far it has dissolved.
-    Puff,
-    /// Soap bubble. `p0`: hue shift.
-    Bubble,
     /// Flame, base at -axis. `p0`: flicker phase.
     Flame,
-    /// Electric arc piece. `p0`: thickness of the white core relative to the width.
-    Arc,
     /// Playhead. `p0`: how visible it is. `p1`: heat on its left side.
     Cap,
     /// Bar of light with soft edges. `p0`, `p1`: brightness at the near and far end.
     Beam,
+    /// Something cut out of the bar's sheet, see [`super::sheet`]. `p0`, `p1`: where it lies and its size.
+    Piece,
 }
 
 /// `solid` 1.0 covers what is behind, 0.0 only adds light.

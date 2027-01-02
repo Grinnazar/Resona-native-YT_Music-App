@@ -1,8 +1,8 @@
-//! The custom, genre-adaptive music progress bar.
+//! The animated progress bar: a small piece of the story that a song tells in full screen.
 //!
-//! [`ProgressBarController`] picks a style for every song, feeds the style's [`scene::Scene`] with
-//! audio and pointer input, and paints the result. It only does work while the bar is visible, the
-//! window has focus and something moves.
+//! [`ProgressBarController`] finds out what kind of music a song is, feeds the bar's [`scene::Scene`]
+//! with audio and pointer input, and paints the result. Songs without a story have the plain slider.
+//! It only does work while the bar is visible, the window has focus and something moves.
 
 pub mod audio;
 pub mod classifier;
@@ -15,13 +15,13 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot, DETAIL_BANDS, DETAIL_NOTES};
+use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot};
 use egui::{Painter, Rect, pos2};
 use tokio::runtime::Handle;
 use ytm_api::TrackMetaHints;
 use ytm_core::Track;
 
-pub use classifier::{ProgressBarStyle, ProgressGenre};
+pub use classifier::{CLI_NAMES, ProgressBarStyle, ProgressGenre};
 pub use scene::SIDE as BAR_SIDE;
 use audio::Listener;
 use classifier::{EarlyAudioAccumulator, classify_track};
@@ -140,15 +140,15 @@ impl ProgressBarController {
         self.gpu.destroy(gl);
     }
 
+    /// For the page that shows all bars: which of the many variants of a bar this is.
+    pub fn set_seed(&mut self, seed: f32) {
+        self.track_seed = seed;
+    }
+
     /// Records the user's current browsing context (playlist name, Explore mood/genre, artist)
     /// so tracks launched from that screen inherit helpful genre hints at song start.
     pub fn set_context_hint(&mut self, hint: Option<String>) {
         self.context_hint = hint;
-    }
-
-    /// Genre of the current track itself, no matter which bar style the user locked in.
-    pub fn track_genre(&self) -> ProgressGenre {
-        self.classified_genre
     }
 
     /// Returns the currently active progress bar style (`Fixed(g)` override or classified track genre).
@@ -160,12 +160,19 @@ impl ProgressBarController {
         }
     }
 
-    /// Parts of the audio analysis the active style needs beyond plain levels.
-    pub fn wanted_detail(&self, style_setting: ProgressBarStyle) -> u32 {
-        match self.active_genre(style_setting) {
-            ProgressGenre::ClassicalPiano => DETAIL_BANDS | DETAIL_NOTES,
-            _ => DETAIL_BANDS,
-        }
+    /// Whether this song has an animated bar. All others get the plain slider.
+    pub fn is_animated(&self, style_setting: ProgressBarStyle) -> bool {
+        self.active_genre(style_setting).bar().is_some()
+    }
+
+    /// Whether somebody has to listen to the song: for a bar that moves, or to find out which style fits.
+    pub fn listens(&self, style_setting: ProgressBarStyle, on_bar: bool) -> bool {
+        on_bar && self.is_animated(style_setting) || !self.is_sure(style_setting) && self.track_id.is_some()
+    }
+
+    /// False while the style of the song is only a first guess.
+    pub fn is_sure(&self, style_setting: ProgressBarStyle) -> bool {
+        matches!(style_setting, ProgressBarStyle::Fixed(_)) || self.classified_confident || self.refined_from_audio
     }
 
     /// Returns `true` while the bar still moves although no music plays (hover, seek, settling).
@@ -322,18 +329,18 @@ impl ProgressBarController {
                 self.refined_from_audio = true;
                 tracing::info!(
                     genre = ?refined,
-                    "refined adaptive progress bar genre from early-song audio features"
+                    "refined the kind of music from the first seconds of the song"
                 );
             }
         }
 
-        if !enabled {
+        let genre = self.active_genre(style_setting);
+        if !enabled || genre.bar().is_none() {
             self.show = None;
             self.touch = BarTouch::default();
             return remote_updated;
         }
 
-        let genre = self.active_genre(style_setting);
         let stage = self.painted.get().unwrap_or(Stage { w: 360.0, up: BAR_UP, down: BAR_DOWN });
         let progress = progress.clamp(0.0, 1.0);
         let fresh = match &self.show {
@@ -513,7 +520,7 @@ mod tests {
         let snap = AudioTelemetrySnapshot { rms: 0.6, bass: 0.7, loudness_db: -12.0, ..Default::default() };
         for _ in 0..(secs * 60.0) as u32 {
             *now += Duration::from_secs_f32(1.0 / 60.0);
-            let style = ProgressBarStyle::Fixed(ProgressGenre::LofiChillhop);
+            let style = ProgressBarStyle::Fixed(ProgressGenre::ChiptunePixel);
             bar.update_frame(true, style, None, None, 0.5, playing, playing, snap, &AudioSpectrum::default(), false, *now);
         }
         bar.show.as_ref().map_or(0.0, |s| s.time) - from

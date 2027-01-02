@@ -23,12 +23,12 @@ void main() {
     // Room for whatever reaches beyond the nominal size.
     vec2 room = vec2(1.0);
     if (s > 1.5 && s < 2.5) room.x += b.x;                  // stem: round ends
-    else if (s > 4.5 && s < 5.5) room.x += b.x;             // streak: glowing head
-    else if (s > 9.5 && s < 10.5) room += b.x * (b.z + 1.0);// star: rays
-    else if (s > 12.5 && s < 13.5) room += vec2(b.x * 0.5, b.x);
-    else if (s > 13.5 && s < 14.5) room.x += b.x;           // arc: round ends
-    else if (s > 14.5 && s < 15.5) room += 3.0;
-    else if (s > 15.5) room += b.x * 1.5;
+    else if (s > 2.5 && s < 3.5) room.x += b.x;             // streak: glowing head
+    else if (s > 4.5 && s < 5.5) room += b.x * (b.z + 1.0); // star: rays
+    else if (s > 5.5 && s < 6.5) room += vec2(b.x * 0.5, b.x); // flame
+    else if (s > 6.5 && s < 7.5) room += 3.0;               // playhead: its shadow
+    else if (s > 7.5 && s < 8.5) room += b.x * 1.5;         // beam: soft edges
+    else if (s > 8.5) room = vec2(0.0);                     // cut-out: exactly its picture
     vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
     v_q = corner * (v_half + room);
     v_p = a.xy + v_dir * v_q.x + vec2(-v_dir.y, v_dir.x) * v_q.y;

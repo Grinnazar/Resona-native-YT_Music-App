@@ -45,7 +45,11 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
             return;
         }
 
-        ScrollArea::vertical().id_salt("home_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        let mut shelves = ScrollArea::vertical().id_salt("home_scroll").auto_shrink([false, false]);
+        if std::mem::take(&mut app.home_from_top) {
+            shelves = shelves.vertical_scroll_offset(0.0);
+        }
+        shelves.show(ui, |ui| {
             for (idx, section) in sections.iter().filter(|s| !s.items.is_empty()).enumerate() {
                 if idx == 0 && ui.available_width() > 720.0 && render_front_shelf(app, ui, section, actions) {
                     continue;
@@ -72,6 +76,7 @@ pub fn render_items(app: &mut YtMusicApp, ui: &mut Ui, items: &[HomeItem], actio
         match item {
             HomeItem::Track(track) => views::render_track_card(app, ui, track, actions),
             HomeItem::Playlist(pl) => views::render_playlist_card(app, ui, pl, NavTab::Discover, actions),
+            HomeItem::Artist(artist) => views::render_artist_card(app, ui, artist, actions),
         }
     }
 }

@@ -1,12 +1,11 @@
 //! The things music comes on. Each kind has its own object, so you see what you will get before you
 //! read a word: a song is a record, a playlist is a mixtape, an album is a CD in its case, and an
-//! artist is a backstage pass on a strap.
+//! artist is a round portrait in a dark record rim.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
-use egui::epaint::{Mesh, TextShape, Vertex};
-use egui::{Color32, CornerRadius, Galley, Id, Painter, Pos2, Rect, Shape, Stroke, TextureId, Ui, Vec2, pos2, vec2};
-use std::sync::Arc;
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::{Color32, CornerRadius, Id, Painter, Pos2, Rect, Shape, Stroke, TextureId, Ui, Vec2, pos2, vec2};
 
 use crate::anim;
 use crate::app::YtMusicApp;
@@ -25,12 +24,11 @@ pub fn is_album(browse_id: &str, subtitle: &str) -> bool {
 // Painting at an angle
 // ============================================================================
 
-/// A painter for something that hangs or lies at an angle: everything is laid out straight and turned
-/// around `pivot` on the way to the screen.
+/// A painter for something that stands or lies at an angle: everything is laid out straight and
+/// turned around `pivot` on the way to the screen.
 struct Turned<'a> {
     painter: &'a Painter,
     pivot: Pos2,
-    angle: f32,
     sin: f32,
     cos: f32,
 }
@@ -38,7 +36,7 @@ struct Turned<'a> {
 impl<'a> Turned<'a> {
     fn new(painter: &'a Painter, pivot: Pos2, angle: f32) -> Self {
         let (sin, cos) = angle.sin_cos();
-        Self { painter, pivot, angle, sin, cos }
+        Self { painter, pivot, sin, cos }
     }
 
     fn at(&self, p: Pos2) -> Pos2 {
@@ -62,69 +60,6 @@ impl<'a> Turned<'a> {
     fn line(&self, a: Pos2, b: Pos2, width: f32, color: Color32) {
         self.painter.line_segment([self.at(a), self.at(b)], Stroke::new(width, color));
     }
-
-    fn picture(&self, texture: TextureId, rect: Rect, uv: Rect, tint: Color32) {
-        let mut mesh = Mesh::with_texture(texture);
-        for (p, uv) in [(rect.left_top(), uv.left_top()), (rect.right_top(), uv.right_top()), (rect.right_bottom(), uv.right_bottom()), (rect.left_bottom(), uv.left_bottom())] {
-            mesh.vertices.push(Vertex { pos: self.at(p), uv, color: tint });
-        }
-        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-        self.painter.add(Shape::mesh(mesh));
-    }
-
-    fn text(&self, center: Pos2, galley: Arc<Galley>, color: Color32) {
-        let at = self.at(center - galley.size() * 0.5);
-        self.painter.add(TextShape::new(at, galley, color).with_angle(self.angle).with_override_text_color(color));
-    }
-}
-
-/// How far something on a strap swings, in radians. The pointer pushes it when it comes in: the faster,
-/// the further. After that it is a real pendulum, and at rest it costs nothing.
-pub fn swing(ctx: &egui::Context, id: Id, touched: bool) -> f32 {
-    #[derive(Clone, Copy)]
-    struct Swing {
-        angle: f32,
-        speed: f32,
-        time: f64,
-        touched: bool,
-    }
-    const PACE: f32 = TAU / 1.05;
-    const FRICTION: f32 = 0.95;
-
-    if !anim::animations_enabled(ctx) || anim::is_screenshot_mode(ctx) || !anim::is_window_visible(ctx) {
-        return 0.0;
-    }
-    let known = ctx.data(|d| d.get_temp::<Swing>(id));
-    if known.is_none() && !touched {
-        return 0.0;
-    }
-    let (now, push) = ctx.input(|i| (i.time, i.pointer.velocity().x));
-    let mut s = known.unwrap_or(Swing { angle: 0.0, speed: 0.0, time: now, touched: false });
-    if touched && !s.touched {
-        // Something below its nail goes right when it turns against the clock.
-        s.speed -= (push / 700.0).clamp(-0.85, 0.85) + 0.22 * if push < 0.0 { -1.0 } else { 1.0 };
-    }
-    s.touched = touched;
-    let dt = (now - s.time).clamp(0.0, 0.05) as f32;
-    s.time = now;
-    let steps = (dt / 0.004).ceil().max(1.0);
-    for _ in 0..steps as usize {
-        s.speed -= (PACE * PACE * s.angle.sin() + FRICTION * s.speed) * dt / steps;
-        s.angle += s.speed * dt / steps;
-    }
-    let still = s.angle.abs() < 0.0012 && s.speed.abs() < 0.012;
-    if still && !touched {
-        ctx.data_mut(|d| d.remove::<Swing>(id));
-        return 0.0;
-    }
-    if still {
-        s.angle = 0.0;
-        s.speed = 0.0;
-    } else {
-        ctx.request_repaint();
-    }
-    ctx.data_mut(|d| d.insert_temp(id, s));
-    s.angle
 }
 
 /// Angle of the reels of a cassette. The motor needs a moment to get going, and they run out slowly.
@@ -202,80 +137,99 @@ pub fn paint_cassette(painter: &Painter, center: Pos2, width: f32, look: &Casset
     let all = |r: f32| [r * width; 4];
     let dark = |c: Color32, amount: f32| theme::blend_rgb(c, Color32::BLACK, amount);
 
-    kit::soft_shadow(painter, body, CornerRadius::same((width * 0.05) as u8), 4, 12, 125);
-    t.rect(body.translate(vec2(0.0, width * 0.018)), all(0.045), dark(look.shell, 0.45));
+    let shadow_size = cassette_shadow_size(size, tilt);
+    kit::soft_shadow(painter, Rect::from_center_size(center, shadow_size), CornerRadius::same((width * 0.05) as u8), 4, 12, 125);
+    // Keep the darker underside edge pointing downward on screen even when the tape stands upright.
+    let drop = vec2(t.sin, t.cos) * (width * 0.018);
+    t.rect(body.translate(drop), all(0.045), dark(look.shell, 0.45));
     t.rect(body, all(0.045), look.shell);
-    t.line(at(0.045, 0.012), at(0.955, 0.012), 1.0, Color32::from_white_alpha(48));
-    // The thicker part at the bottom, where the tape comes out.
-    t.poly([at(0.17, 1.0), at(0.215, 0.80), at(0.785, 0.80), at(0.83, 1.0)], dark(look.shell, 0.24));
-    for x in [0.30, 0.70] {
-        t.circle(at(x, 0.905), width * 0.017, dark(look.shell, 0.72));
+    t.line(at(0.045, 0.012), at(0.955, 0.012), 1.0, Color32::from_white_alpha(52));
+    if t.sin.abs() > t.cos.abs() {
+        t.line(at(0.012, 0.045), at(0.012, 0.955), 1.0, Color32::from_white_alpha(38));
     }
-    for (x, y) in [(0.035, 0.065), (0.965, 0.065), (0.035, 0.935), (0.965, 0.935)] {
-        t.circle(at(x, y), width * 0.012, dark(look.shell, 0.55));
+    // The thicker part at the bottom, where the tape comes out.
+    t.poly([at(0.17, 1.0), at(0.215, 0.79), at(0.785, 0.79), at(0.83, 1.0)], dark(look.shell, 0.24));
+    for x in [0.30, 0.70] {
+        t.circle(at(x, 0.90), width * 0.017, dark(look.shell, 0.72));
+    }
+    for (x, y) in [(0.036, 0.055), (0.964, 0.055), (0.036, 0.94), (0.964, 0.94)] {
+        t.circle(at(x, y), width * 0.011, dark(look.shell, 0.55));
     }
 
-    // The paper label with its printed stripes.
-    t.rect(part(0.07, 0.10, 0.93, 0.745), all(0.022), look.paper);
-    t.rect(part(0.07, 0.57, 0.93, 0.66), [0.0; 4], look.stripes[0]);
-    t.rect(part(0.07, 0.66, 0.93, 0.745), [0.0, 0.0, 0.022 * width, 0.022 * width], look.stripes[1]);
+    // The paper label with its printed stripes along the edge, so upright mixtapes show their colours.
+    t.rect(part(0.065, 0.075, 0.935, 0.745), all(0.022), look.paper);
+    t.rect(part(0.065, 0.075, 0.935, 0.125), [0.022 * width, 0.022 * width, 0.0, 0.0], look.stripes[0]);
+    t.rect(part(0.065, 0.125, 0.935, 0.160), [0.0; 4], look.stripes[1]);
+    t.rect(part(0.065, 0.690, 0.935, 0.745), [0.0, 0.0, 0.022 * width, 0.022 * width], look.stripes[0]);
     if let Some(icon) = look.mark {
-        let mark = t.at(at(0.5, 0.195));
-        icons::paint_icon(painter, Rect::from_center_size(mark, Vec2::splat(width * 0.13)), icon, ink::CREAM);
+        let mark = t.at(at(0.5, 0.225));
+        icons::paint_icon(painter, Rect::from_center_size(mark, Vec2::splat(width * 0.095)), icon, ink::CREAM);
     } else {
-        for (y, to) in [(0.20, 0.84), (0.265, 0.62)] {
-            t.line(at(0.16, y), at(to, y), (width * 0.011).max(1.0), theme::with_alpha(INK_DARK, 92));
+        for (y, to) in [(0.205, 0.85), (0.252, 0.63)] {
+            t.line(at(0.14, y), at(to, y), (width * 0.010).max(1.0), theme::with_alpha(INK_DARK, 92));
         }
     }
 
     // The window with the two reels and the tape around them.
-    let hole = part(0.235, 0.335, 0.765, 0.635);
-    t.rect(hole.expand(width * 0.012), all(0.075), dark(look.paper, 0.22));
-    t.rect(hole, all(0.066), Color32::from_rgb(0x1D, 0x18, 0x1C));
+    let hole = part(0.215, 0.305, 0.785, 0.595);
+    t.rect(hole.expand(width * 0.010), all(0.072), dark(look.paper, 0.22));
+    t.rect(hole, all(0.064), Color32::from_rgb(0x1D, 0x18, 0x1C));
     let tape = Color32::from_rgb(0x5A, 0x3D, 0x33);
-    t.rect(part(0.405, 0.375, 0.53, 0.595), all(0.004), tape);
-    t.rect(part(0.53, 0.40, 0.575, 0.57), all(0.004), dark(tape, 0.35));
-    for x in [0.335, 0.665] {
-        let c = at(x, 0.485);
-        let r = width * 0.078;
+    t.rect(part(0.395, 0.345, 0.54, 0.555), all(0.004), tape);
+    t.rect(part(0.54, 0.37, 0.585, 0.53), all(0.004), dark(tape, 0.35));
+    for x in [0.325, 0.675] {
+        let c = at(x, 0.450);
+        let r = width * 0.076;
         t.circle(c, r, ink::CREAM);
-        t.circle(c, r * 0.66, Color32::from_rgb(0x1D, 0x18, 0x1C));
+        t.circle(c, r * 0.65, Color32::from_rgb(0x1D, 0x18, 0x1C));
         for i in 0..6 {
             let dir = Vec2::angled(turn + TAU * i as f32 / 6.0);
-            t.line(c + dir * r * 0.70, c + dir * r * 0.34, (width * 0.017).max(1.2), ink::CREAM);
+            t.line(c + dir * r * 0.70, c + dir * r * 0.33, (width * 0.016).max(1.2), ink::CREAM);
         }
     }
 }
 
-/// A playlist: its cover, with the tape in front. `rect` is square; the tape looks out on the right.
+fn cassette_shadow_size(size: Vec2, tilt: f32) -> Vec2 {
+    let (s, c) = tilt.sin_cos();
+    if s.abs() > c.abs() { vec2(size.y, size.x) } else { size }
+}
+
+/// A playlist: its cover, with the upright tape looking out behind it. `rect` is square.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_mixtape(app: &mut YtMusicApp, ui: &Ui, rect: Rect, url: Option<&str>, seed: &str, room: &AlbumPalette, lift_t: f32, turn: f32) {
     let inks = url.and_then(|u| app.art_cache.palette(u)).unwrap_or(*room);
-    let side = rect.height();
-    let cover = Rect::from_min_size(rect.min, Vec2::splat(side * 0.86));
-    views::paint_sleeve(app, ui, cover, url, seed, lift_t);
-    paint_front_tape(ui.painter(), rect, &Cassette::of(&inks), lift_t, turn);
+    paint_tape_behind(ui.painter(), rect, &Cassette::of(&inks), lift_t, turn);
+    views::paint_sleeve(app, ui, rect, url, seed, lift_t);
 }
 
-/// Liked songs: a pink sleeve with a heart, and the tape to it.
+/// Liked songs: a pink sleeve with a heart, and the upright tape to it.
 pub fn paint_liked(painter: &Painter, rect: Rect, lift_t: f32, turn: f32) {
-    let side = rect.height() * 0.86;
-    let cover = Rect::from_min_size(rect.min, Vec2::splat(side));
+    paint_tape_behind(painter, rect, &Cassette::LIKED, lift_t, turn);
+    let (side, cover) = (rect.height(), rect);
     kit::sleeve_shadow(painter, cover, lift_t);
     painter.rect_filled(cover, CornerRadius::same(kit::SLEEVE_RADIUS), ink::PINK);
     kit::paint_halftone(painter, cover, cover.left_bottom(), Vec2::splat(side * 1.15), 10.0, Color32::from_rgb(0xF0, 0x5C, 0x8A));
     kit::paint_grain(painter, cover, CornerRadius::same(kit::SLEEVE_RADIUS), 1.0);
-    let heart = Rect::from_center_size(cover.center() - vec2(side * 0.06, side * 0.10), Vec2::splat(side * 0.52));
+    let heart = Rect::from_center_size(cover.center(), Vec2::splat(side * 0.52));
     icons::paint_icon(painter, heart, Icon::HeartFilled, theme::TEXT_PRIMARY);
     kit::sleeve_edges(painter, cover);
-    paint_front_tape(painter, rect, &Cassette::LIKED, lift_t, turn);
 }
 
-fn paint_front_tape(painter: &Painter, rect: Rect, look: &Cassette, lift_t: f32, turn: f32) {
+/// How far the upright tape looks out from behind a cover that is 1 wide: shell edge, label and a
+/// good share of both reels.
+pub const TAPE_OUT: f32 = 0.270;
+
+/// How far the tape slides out further under the pointer, for a cover that is 1 wide.
+const TAPE_SLIDE: f32 = 0.065;
+
+/// The cover hides nothing of itself: the tape stands upright behind it and slides out under the pointer.
+fn paint_tape_behind(painter: &Painter, rect: Rect, look: &Cassette, lift_t: f32, turn: f32) {
     let side = rect.height();
-    let width = side * 0.70;
-    let low = rect.min + vec2(side * 1.085 - width * 0.5, side - width * CASSETTE_RATIO * 0.5 - side * 0.015);
-    paint_cassette(painter, low - vec2(0.0, 4.0 * lift_t), width, look, -0.075 * (1.0 - lift_t), turn);
+    // Same height as the CD disc behind an album cover (about 86 % of the cover).
+    let length = side * 0.86;
+    let thickness = length * CASSETTE_RATIO;
+    let center = pos2(rect.max.x + side * (TAPE_OUT + TAPE_SLIDE * lift_t) - thickness * 0.5, rect.center().y);
+    paint_cassette(painter, center, length, look, FRAC_PI_2 + 0.025 * (1.0 - lift_t), turn);
 }
 
 // ============================================================================
@@ -315,96 +269,126 @@ pub fn paint_album(app: &mut YtMusicApp, ui: &Ui, rect: Rect, url: Option<&str>,
 }
 
 // ============================================================================
-// Artist: a backstage pass
+// Artist: a round portrait in a dark record rim
 // ============================================================================
 
-/// How far above the pass its pin is, for a pass that is 1 wide.
-pub const PASS_STRAP: f32 = 0.17;
+/// Fraction of the outer radius taken by the photo inside the record rim.
+const PORTRAIT_INNER: f32 = 0.882;
 
-/// How high a pass is for its width. With words it also carries the name of the artist.
-pub fn pass_height(width: f32, with_name: bool) -> f32 {
-    width * if with_name { 1.30 } else { 1.12 }
-}
-
-/// An artist: a pass with a photo on a strap. The pin that holds it is above `rect`.
-/// `name` prints the name and one line under it on the pass. The strap has the colour of the artist sticker.
+/// An artist: a round portrait framed by a slim dark record rim with fine grooves.
+/// `hover_t` brings the photo slightly closer; `light_t` turns the soft light on the rim while the
+/// photo stays upright.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_pass(app: &mut YtMusicApp, ui: &Ui, rect: Rect, url: Option<&str>, seed: &str, name: Option<(&str, &str)>, room: &AlbumPalette, hover_t: f32, angle: f32) {
-    let inks = url.and_then(|u| app.art_cache.palette(u)).unwrap_or(*room);
-    let w = rect.width();
+pub fn paint_artist(
+    app: &mut YtMusicApp,
+    ui: &Ui,
+    center: Pos2,
+    radius: f32,
+    url: Option<&str>,
+    seed: &str,
+    room: &AlbumPalette,
+    hover_t: f32,
+    light_t: f32,
+) {
     let painter = ui.painter();
-    let slot_y = rect.min.y + w * 0.068;
-    let nail = pos2(rect.center().x, rect.min.y - w * PASS_STRAP);
-    let t = Turned::new(painter, nail, angle);
+    let outer = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    let drop = (5.0 + 3.0 * hover_t).round() as i8;
+    let blur = (14.0 + 6.0 * hover_t).round() as u8;
+    let shadow_a = (108.0 + 18.0 * hover_t).round() as u8;
+    kit::soft_shadow(painter, outer, CornerRadius::same(radius.round().min(255.0) as u8), drop, blur, shadow_a);
 
-    // The strap: a loop over the pin. Both halves meet in the clip.
-    let strap = views::place::ARTIST.0;
-    let band = w * 0.080;
-    let low = pos2(nail.x, slot_y - w * 0.030);
-    for (side, color) in [(1.0, theme::blend_rgb(strap, Color32::BLACK, 0.32)), (-1.0, strap)] {
-        let mid = pos2(nail.x + side * w * 0.058, nail.y + w * 0.06);
-        let half = vec2(band * 0.5, 0.0);
-        // One mesh, so there is no seam in the fold.
-        let mut cloth = Mesh::default();
-        for (p, half) in [(nail, half * 0.7), (mid, half), (low, half)] {
-            cloth.colored_vertex(t.at(p - half), color);
-            cloth.colored_vertex(t.at(p + half), color);
-        }
-        for i in [0, 2] {
-            cloth.add_triangle(i, i + 1, i + 2);
-            cloth.add_triangle(i + 1, i + 3, i + 2);
-        }
-        painter.add(Shape::mesh(cloth));
+    let inner_r = radius * PORTRAIT_INNER;
+    let rim_w = radius - inner_r;
+    let vinyl = theme::blend_rgb(room.tray, Color32::from_rgb(0x15, 0x14, 0x19), 0.52);
+    let sheen_ink = theme::blend_rgb(theme::blend_rgb(room.primary, ink::CREAM, 0.58), Color32::WHITE, 0.12);
+    let light_angle = -0.78 + 0.92 * light_t;
+
+    // Dark record body, calm broad sheen, then crisp dark groove troughs and lit groove ridges.
+    painter.circle_filled(center, radius, vinyl);
+    paint_rim_sheen(painter, center, inner_r + 0.5, radius - 0.7, light_angle, sheen_ink, 42.0);
+    for frac in [0.23, 0.50, 0.77] {
+        let gr = inner_r + rim_w * frac;
+        painter.circle_stroke(center, gr, Stroke::new(0.9_f32, Color32::from_black_alpha(175)));
+        let ridge = (gr + 0.75).min(radius - 0.7);
+        paint_rim_sheen(painter, center, (ridge - 0.38).max(inner_r), (ridge + 0.38).min(radius - 0.5), light_angle, sheen_ink, 96.0);
     }
-    painter.circle_filled(nail + vec2(0.0, 1.5), w * 0.036, Color32::from_black_alpha(110));
-    painter.circle_filled(nail, w * 0.034, Color32::from_rgb(0xC9, 0xCD, 0xD6));
-    painter.circle_filled(nail - vec2(w * 0.010, w * 0.010), w * 0.011, Color32::WHITE);
 
-    let card = Rect::from_min_size(rect.min, vec2(w, pass_height(w, name.is_some())));
-    let shadow = Rect::from_center_size(t.at(card.center()), card.size());
-    kit::soft_shadow(painter, shadow, CornerRadius::same((w * 0.08) as u8), 5, 16, 115);
-    t.rect(card.translate(vec2(0.0, 2.0)), [w * 0.075; 4], theme::blend_rgb(ink::CREAM, INK_DARK, 0.38));
-    t.rect(card, [w * 0.075; 4], ink::CREAM);
-    let margin = w * 0.055;
-    let photo = Rect::from_min_size(card.min + vec2(margin, w * 0.145), vec2(w - margin * 2.0, w * 0.86));
-    let photo = if name.is_none() { Rect::from_min_max(photo.min, pos2(photo.max.x, card.max.y - margin)) } else { photo };
+    // Calm outer bevel so the dark rim stays distinct on dark rooms too.
+    let edge_ink = theme::blend_rgb(room.border_strong, ink::CREAM, 0.25);
+    painter.circle_stroke(center, radius - 0.5, Stroke::new(1.0_f32, theme::with_alpha(edge_ink, 62)));
 
+    // Portrait photo (or artist fallback) filling the inner circle, always upright.
+    let inner_rect = Rect::from_center_size(center, Vec2::splat(inner_r * 2.0));
     match url.and_then(|u| app.art_cache.photo(ui.ctx(), u)) {
         Some((texture, alpha)) => {
-            t.rect(photo, [0.0; 4], inks.primary);
-            // Photos are square. Faces are mostly in the upper part.
-            let keep = photo.height() / photo.width();
-            let top = (1.0 - keep) * 0.3;
-            let uv = Rect::from_min_max(pos2(0.0, top), pos2(1.0, top + keep));
-            t.picture(texture, photo, uv, Color32::from_white_alpha((alpha * 255.0) as u8));
+            if alpha < 0.999 {
+                icons::paint_artist_placeholder(painter, inner_rect, seed);
+            } else {
+                painter.circle_filled(center, inner_r, vinyl);
+            }
+            // Slight base crop lets us bias upward toward faces and zoom 3.5 % under the pointer
+            // without ever leaving the 0..1 texture bounds.
+            let zoom = 1.06 * (1.0 + 0.035 * hover_t);
+            let tint = Color32::from_white_alpha((alpha * 255.0).round() as u8);
+            paint_photo_circle(painter, center, inner_r + 0.4, texture, zoom, 0.472, tint);
         }
         None => {
-            let ink = icons::seed_color(seed);
-            t.rect(photo, [0.0; 4], ink);
-            icons::paint_icon(painter, Rect::from_center_size(t.at(photo.center()), Vec2::splat(w * 0.36)), Icon::Artist, theme::with_alpha(theme::TEXT_PRIMARY, 200));
+            icons::paint_artist_placeholder(painter, inner_rect, seed);
         }
     }
 
-    // The slot with the clip through it.
-    t.rect(Rect::from_center_size(pos2(nail.x, slot_y), vec2(w * 0.24, w * 0.052)), [w * 0.026; 4], theme::blend_rgb(ink::CREAM, INK_DARK, 0.82));
-    let steel = Color32::from_rgb(0xC9, 0xCD, 0xD6);
-    let clip = Rect::from_center_size(pos2(nail.x, slot_y - w * 0.036), vec2(w * 0.125, w * 0.085));
-    t.rect(clip.translate(vec2(0.0, 1.5)), [w * 0.018; 4], Color32::from_black_alpha(90));
-    t.rect(clip, [w * 0.018; 4], steel);
-    t.rect(Rect::from_min_max(clip.min, pos2(clip.max.x, clip.min.y + clip.height() * 0.42)), [w * 0.018, w * 0.018, 0.0, 0.0], theme::blend_rgb(steel, Color32::WHITE, 0.55));
-    t.circle(clip.center() + vec2(0.0, clip.height() * 0.14), w * 0.013, theme::blend_rgb(steel, INK_DARK, 0.6));
+    // Clean recessed seam between the photo and the dark vinyl rim (also anti-aliases the mesh edge).
+    painter.circle_stroke(center, inner_r + 0.4, Stroke::new(1.6_f32, vinyl));
+    painter.circle_stroke(center, inner_r - 0.15, Stroke::new(0.75_f32, theme::with_alpha(sheen_ink, 22)));
+}
 
-    if let Some((name, about)) = name {
-        let room = card.width() - margin * 2.0;
-        let mid = (photo.max.y + card.max.y) * 0.5;
-        let title = kit::layout_rows(ui, name, kit::bold(w * 0.103), INK_DARK, room, 1);
-        let line = kit::layout_rows(ui, about, egui::FontId::proportional((w * 0.083).max(11.5)), INK_DARK, room, 1);
-        t.text(pos2(card.center().x, mid - w * 0.052), title, INK_DARK);
-        t.text(pos2(card.center().x, mid + w * 0.068), line, theme::blend_rgb(INK_DARK, ink::CREAM, 0.34));
+/// Smooth directional sheen band around a ring, symmetric across the centre like light on grooves.
+fn paint_rim_sheen(painter: &Painter, center: Pos2, r_in: f32, r_out: f32, angle: f32, ink: Color32, max_alpha: f32) {
+    const STEPS: u32 = 72;
+    let [r, g, b, _] = ink.to_srgba_unmultiplied();
+    let mut mesh = Mesh::default();
+    mesh.vertices.reserve(((STEPS + 1) * 2) as usize);
+    mesh.indices.reserve((STEPS * 6) as usize);
+    for i in 0..=STEPS {
+        let a = TAU * i as f32 / STEPS as f32;
+        let dir = Vec2::angled(a);
+        let c1 = (a - angle).cos().abs();
+        let c2 = (a - (angle + 1.05)).cos().abs();
+        let power = (c1.powf(5.5) * 0.56 + c1.powf(20.0) * 0.44 + c2.powf(10.0) * 0.12).clamp(0.0, 1.0);
+        let alpha = (power * max_alpha).round().clamp(0.0, 255.0) as u8;
+        let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+        mesh.vertices.push(Vertex { pos: center + dir * r_in, uv: WHITE_UV, color });
+        mesh.vertices.push(Vertex { pos: center + dir * r_out, uv: WHITE_UV, color });
     }
-    if hover_t > 0.01 {
-        kit::paint_play_badge(painter, room, t.at(photo.max - vec2(w * 0.15, w * 0.14)), 17.0, Icon::ChevronRight, hover_t);
+    for i in 0..STEPS {
+        let k = i * 2;
+        mesh.indices.extend_from_slice(&[k, k + 1, k + 2, k + 1, k + 3, k + 2]);
     }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Paints a square texture clipped to a circle, upright, with optional zoom and vertical bias.
+fn paint_photo_circle(painter: &Painter, center: Pos2, radius: f32, texture: TextureId, zoom: f32, v_center: f32, tint: Color32) {
+    const STEPS: u32 = 64;
+    let half_uv = 0.5 / zoom.max(1.0);
+    let vc = v_center.clamp(half_uv, 1.0 - half_uv);
+    let mut mesh = Mesh::with_texture(texture);
+    mesh.vertices.reserve(STEPS as usize + 1);
+    mesh.indices.reserve(STEPS as usize * 3);
+    mesh.vertices.push(Vertex { pos: center, uv: pos2(0.5, vc), color: tint });
+    for i in 0..STEPS {
+        let a = TAU * i as f32 / STEPS as f32;
+        let dir = Vec2::angled(a);
+        mesh.vertices.push(Vertex {
+            pos: center + dir * radius,
+            uv: pos2(0.5 + dir.x * half_uv, vc + dir.y * half_uv),
+            color: tint,
+        });
+    }
+    for i in 0..STEPS {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % STEPS]);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 #[cfg(test)]
@@ -435,33 +419,38 @@ mod tests {
         });
     }
 
-    fn frame(ctx: &egui::Context, time: f64, pointer: Option<Pos2>, mut add: impl FnMut(&egui::Context)) {
-        let mut input = egui::RawInput { time: Some(time), ..Default::default() };
-        if let Some(p) = pointer {
-            input.events.push(egui::Event::PointerMoved(p));
-        }
-        let _ = ctx.run(input, |ctx| {
-            anim::sync_frame_state(ctx, true, false, true);
-            add(ctx);
-        });
+    #[test]
+    fn upright_cassette_shadow_matches_its_upright_shape() {
+        let size = vec2(140.0, 140.0 * CASSETTE_RATIO);
+        let flat = cassette_shadow_size(size, -0.07);
+        assert!(flat.x > flat.y);
+        let upright = cassette_shadow_size(size, FRAC_PI_2 + 0.025);
+        assert!(upright.y > upright.x);
+        assert!((upright.x - size.y).abs() < 1e-4 && (upright.y - size.x).abs() < 1e-4);
     }
 
     #[test]
-    fn a_pushed_pass_swings_both_ways_and_comes_to_rest() {
-        let ctx = egui::Context::default();
-        let id = Id::new("pass");
-        let (mut left, mut right, mut last) = (0.0f32, 0.0f32, 0.0f32);
-        for i in 0..900 {
-            let touched = (3..30).contains(&i);
-            let x = 10.0 + i.min(30) as f32 * 8.0;
-            frame(&ctx, f64::from(i) / 60.0, Some(pos2(x, 10.0)), |ctx| last = swing(ctx, id, touched));
-            left = left.min(last);
-            right = right.max(last);
+    fn upright_cassette_stays_within_cover_height_and_behind_left_edge() {
+        let length = 0.86_f32;
+        let thickness = length * CASSETTE_RATIO;
+        assert!(length < 1.0 && length > 0.80, "tape should match CD disc height: {length}");
+        for lift_t in [0.0_f32, 1.0] {
+            let right_out = TAPE_OUT + TAPE_SLIDE * lift_t;
+            let left_edge = 1.0 + right_out - thickness;
+            assert!(left_edge > 0.0, "tape must stay behind the cover on the left: {left_edge}");
+            assert!(right_out > 0.22, "tape must peek out far enough to show shell, label and reels: {right_out}");
         }
-        assert!(left < -0.02 && right > 0.02, "it must swing both ways: {left} {right}");
-        assert!(left > -0.2 && right < 0.2, "it must not turn over: {left} {right}");
-        assert_eq!(last, 0.0, "it must stop");
-        assert!(!ctx.data(|d| d.is_empty()) || last == 0.0);
+    }
+
+    #[test]
+    fn artist_photo_crop_stays_inside_texture_bounds() {
+        for hover_t in [0.0_f32, 0.5, 1.0] {
+            let zoom = 1.06 * (1.0 + 0.035 * hover_t);
+            let half_uv = 0.5 / zoom;
+            let vc = 0.472_f32.clamp(half_uv, 1.0 - half_uv);
+            assert!(vc - half_uv >= 0.0 && vc + half_uv <= 1.0);
+            assert!(0.5 - half_uv >= 0.0 && 0.5 + half_uv <= 1.0);
+        }
     }
 
     #[test]
@@ -469,9 +458,9 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             anim::sync_frame_state(ctx, false, false, true);
-            assert_eq!(swing(ctx, Id::new("a"), true), 0.0);
             let rest = reels(ctx, Id::new("b"), false);
             assert_eq!(reels(ctx, Id::new("b"), true), rest);
+            assert_eq!(anim::hover_t_with_duration(ctx, Id::new("art_light"), false, 0.55), 0.0);
         });
     }
 }

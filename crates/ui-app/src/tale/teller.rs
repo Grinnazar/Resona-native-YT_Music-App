@@ -10,6 +10,7 @@ use super::canvas::{Canvas, bayer, ink};
 use super::script::{self, Chapter};
 use super::heavens::{Heavens, pen::Sheet};
 use super::neon::{Neon, film::Film, model::Library};
+use super::saga::{Saga, film::Film as Stage};
 use super::{DT, Frame, Theme, Tick, night::Night, voyage::Voyage};
 use crate::progress_bar::audio::BarAudio;
 use crate::progress_bar::scene::rng::hash;
@@ -20,6 +21,8 @@ pub struct Beat {
     pub audio: BarAudio,
     /// Second of the song.
     pub pos: f32,
+    /// Length of the step in seconds.
+    pub dt: f32,
 }
 
 /// Everything a story needs to begin, at any place of the song.
@@ -49,6 +52,8 @@ pub enum Page {
     Print(Arc<Sheet>),
     /// A place in three dimensions, and what was built for it.
     Film(Arc<Film>, Arc<Library>),
+    /// Layers of paper with a lamp in front of them.
+    Stage(Arc<Stage>),
 }
 
 enum Plot {
@@ -56,6 +61,7 @@ enum Plot {
     Night(Box<Night>),
     Heavens(Box<Heavens>),
     Neon(Box<Neon>),
+    Saga(Box<Saga>),
 }
 
 struct Story {
@@ -68,7 +74,7 @@ struct Story {
 impl Story {
     /// `before` is what was told until now; the same song goes on with the same plates.
     fn begin(s: Start, before: Option<&Self>) -> Self {
-        let last = Beat { audio: BarAudio::default(), pos: s.pos };
+        let last = Beat { audio: BarAudio::default(), pos: s.pos, dt: DT };
         let tick = Tick { dt: DT, audio: &last.audio, chapters: &s.chapters, index: script::at(&s.chapters, s.pos), pos: s.pos };
         let plot = match s.theme {
             Theme::Voyage => Plot::Voyage(Box::new(Voyage::new(s.seed, s.frame, &tick))),
@@ -81,30 +87,36 @@ impl Story {
                 let library = before.and_then(|b| if let Plot::Neon(n) = &b.plot { Some(n.library()) } else { None });
                 Plot::Neon(Box::new(Neon::new(s.seed, s.frame, &tick, library)))
             }
+            Theme::Saga => {
+                let grain = before.and_then(|b| if let Plot::Saga(s) = &b.plot { Some(s.grain()) } else { None });
+                Plot::Saga(Box::new(Saga::new(s.seed, s.frame, &tick, grain)))
+            }
         };
         Self { plot, seed: s.seed, chapters: s.chapters, last }
     }
 
     fn step(&mut self, beat: &Beat) {
         self.last = *beat;
-        let tick = Tick { dt: DT, audio: &beat.audio, chapters: &self.chapters, index: script::at(&self.chapters, beat.pos), pos: beat.pos };
+        let tick = Tick { dt: beat.dt, audio: &beat.audio, chapters: &self.chapters, index: script::at(&self.chapters, beat.pos), pos: beat.pos };
         match &mut self.plot {
             Plot::Voyage(v) => v.step(&tick),
             Plot::Night(n) => n.step(&tick),
             Plot::Heavens(h) => h.step(&tick),
             Plot::Neon(n) => n.step(&tick),
+            Plot::Saga(s) => s.step(&tick),
         }
     }
 
     fn replan(&mut self, chapters: Arc<[Chapter]>) {
         self.chapters = chapters;
         let last = self.last;
-        let tick = Tick { dt: DT, audio: &last.audio, chapters: &self.chapters, index: script::at(&self.chapters, last.pos), pos: last.pos };
+        let tick = Tick { dt: last.dt, audio: &last.audio, chapters: &self.chapters, index: script::at(&self.chapters, last.pos), pos: last.pos };
         match &mut self.plot {
             Plot::Voyage(v) => v.replan(&tick, self.seed),
             Plot::Night(n) => n.replan(&tick, self.seed),
             Plot::Heavens(h) => h.replan(&tick, self.seed),
             Plot::Neon(n) => n.replan(&tick, self.seed),
+            Plot::Saga(s) => s.replan(&tick, self.seed),
         }
     }
 
@@ -112,7 +124,7 @@ impl Story {
         match &mut self.plot {
             Plot::Voyage(v) => v.draw(c),
             Plot::Night(n) => n.draw(c),
-            Plot::Heavens(_) | Plot::Neon(_) => {}
+            Plot::Heavens(_) | Plot::Neon(_) | Plot::Saga(_) => {}
         }
     }
 }
@@ -132,9 +144,11 @@ fn tell(orders: &Receiver<Order>, pictures: &Sender<Page>) {
     // The same for films.
     let mut film: Option<Arc<Film>> = None;
     let mut old_film: Option<Arc<Film>> = None;
+    let mut stage: Option<Arc<Stage>> = None;
+    let mut old_stage: Option<Arc<Stage>> = None;
     while let Ok(order) = orders.recv() {
         if let Some(start) = order.start {
-            let print = matches!(start.theme, Theme::Stars | Theme::Neon);
+            let print = matches!(start.theme, Theme::Stars | Theme::Neon | Theme::Saga);
             old_page = page.take().filter(|_| print).map(|p| (p, 0.0));
             let mut old = std::mem::take(&mut canvas);
             before = None;
@@ -151,6 +165,9 @@ fn tell(orders: &Receiver<Order>, pictures: &Sender<Page>) {
         let Some(story) = &mut story else { continue };
         if let Some(chapters) = order.chapters {
             story.replan(chapters);
+        }
+        if let Plot::Saga(s) = &mut story.plot {
+            s.covered(order.title.is_some());
         }
         for beat in &order.beats {
             story.step(beat);
@@ -171,7 +188,24 @@ fn tell(orders: &Receiver<Order>, pictures: &Sender<Page>) {
             }
             continue;
         }
-        let passed = order.beats.len().max(1) as f32 * DT / DISSOLVE;
+        if let Plot::Saga(s) = &mut story.plot {
+            page = None;
+            if let Some(old) = std::mem::replace(&mut old_stage, stage.take()).and_then(|f| Arc::try_unwrap(f).ok()) {
+                s.give_back(old);
+            }
+            let mut fresh = s.draw();
+            fresh.grain.texels();
+            serial += 1;
+            fresh.serial = serial;
+            fresh.title = order.title.map_or([0.0; 4], |[m, half]| [m.x, 1.0 - m.y, half.x, half.y]);
+            let fresh = Arc::new(fresh);
+            stage = Some(Arc::clone(&fresh));
+            if pictures.send(Page::Stage(fresh)).is_err() {
+                return;
+            }
+            continue;
+        }
+        let passed = order.beats.iter().map(|b| b.dt).sum::<f32>().max(DT) / DISSOLVE;
         if let Plot::Heavens(h) = &mut story.plot {
             if let Some((_, k)) = &mut old_page {
                 *k += passed;
@@ -307,7 +341,7 @@ mod tests {
         let mut rng = Rng::new(seed, 0x70_41);
         for n in 0..songs {
             let view = egui::vec2(rng.range(120.0, 3800.0), rng.range(120.0, 2200.0));
-            let pixels = !matches!(theme, Theme::Stars | Theme::Neon);
+            let pixels = !matches!(theme, Theme::Stars | Theme::Neon | Theme::Saga);
             let frame = if pixels { Frame::fit(view, 1.0).1 } else { Frame::print(view) };
             let secs = rng.range(8.0, 420.0);
             let mut chapters: Arc<[Chapter]> = script::guess(secs, rng.unit()).into();
@@ -321,9 +355,11 @@ mod tests {
             }
             let mut old: Option<Sheet> = None;
             let wild = rng.unit();
+            // Some take longer steps on a slow machine.
+            let dt = if theme.can_slow_down() && n % 2 == 1 { super::super::LONG_DT } else { DT };
             for i in 0..steps {
                 let audio = noise(&mut rng, wild);
-                story.step(&Beat { audio, pos });
+                story.step(&Beat { audio, pos, dt });
                 if i % every == 0 {
                     if let Plot::Heavens(h) = &mut story.plot {
                         // Now and then over a picture of another story.
@@ -337,9 +373,14 @@ mod tests {
                         film.check("torture");
                         n.give_back(film);
                     }
+                    if let Plot::Saga(s) = &mut story.plot {
+                        let film = s.draw();
+                        film.check("torture");
+                        s.give_back(film);
+                    }
                     story.draw(&mut c);
                 }
-                pos += DT;
+                pos += dt;
                 if rng.chance(0.0015) {
                     let old = script::at(&chapters, pos);
                     pos = rng.range(0.0, secs + 4.0);
@@ -379,6 +420,11 @@ mod tests {
         torture(Theme::Neon, 0.63, 14, 45, 15);
     }
 
+    #[test]
+    fn the_paper_saga_survives_any_song_window_and_jump() {
+        torture(Theme::Saga, 0.77, 14, 45, 15);
+    }
+
     /// The thorough versions, for optimised builds:
     /// `TORTURE=0.3 cargo test --release -p ui-app torture -- --ignored`
     fn seed() -> f32 {
@@ -407,5 +453,11 @@ mod tests {
     #[ignore = "takes a minute even in an optimised build"]
     fn torture_the_neon_quarter() {
         torture(Theme::Neon, seed(), 16, 9000, 30);
+    }
+
+    #[test]
+    #[ignore = "takes a minute even in an optimised build"]
+    fn torture_the_paper_saga() {
+        torture(Theme::Saga, seed(), 16, 9000, 30);
     }
 }

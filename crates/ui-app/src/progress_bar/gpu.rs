@@ -1,4 +1,4 @@
-//! OpenGL side of the custom progress bars: uploads one [`Picture`] and draws it.
+//! OpenGL side of the animated progress bars: uploads one [`Picture`] and draws it.
 //!
 //! Works with desktop GL 3.1 and GLES 3.0. A style's shader is compiled the first time it is shown.
 
@@ -15,22 +15,20 @@ const COMMON: &str = include_str!("shaders/common.glsl");
 const SPRITE_VERT: &str = include_str!("shaders/sprite.vert");
 const SPRITE_FRAG: &str = include_str!("shaders/sprite.frag");
 
-/// One shader per style, in the order of [`ProgressGenre::ALL`].
-const BODIES: [&str; ProgressGenre::ALL.len()] = [
-    include_str!("shaders/01_vine.frag"),
-    include_str!("shaders/02_piano.frag"),
-    include_str!("shaders/03_lava.frag"),
-    include_str!("shaders/04_electric.frag"),
-    include_str!("shaders/05_water.frag"),
-    include_str!("shaders/06_tube.frag"),
-    include_str!("shaders/07_bass.frag"),
-    include_str!("shaders/08_laser.frag"),
-    include_str!("shaders/09_meadow.frag"),
-    include_str!("shaders/10_stars.frag"),
-    include_str!("shaders/11_pixel.frag"),
-    include_str!("shaders/12_goth.frag"),
-    include_str!("shaders/13_candy.frag"),
+const BARS: usize = ProgressGenre::BARS.len();
+
+/// One shader per bar, in the order of [`ProgressGenre::BARS`].
+const BODIES: [&str; BARS] = [
+    include_str!("shaders/paper.frag"),
+    include_str!("shaders/neon.frag"),
+    include_str!("shaders/stars.frag"),
+    include_str!("shaders/pixel.frag"),
+    include_str!("shaders/goth.frag"),
 ];
+
+/// The sheets of cut-outs of those bars that have one.
+const SHEETS: [Option<&str>; BARS] =
+    [Some(super::scene::sheet::PAPER.0), Some(super::scene::sheet::NEON.0), Some(super::scene::sheet::STARS.0), None, None];
 
 /// Covers the whole viewport and hands the position in points to the style's shader.
 const BODY_VERT: &str = r"
@@ -81,9 +79,12 @@ struct Resources {
     sprites: glow::Texture,
     field: Canvas,
     pixels: Canvas,
+    /// Cut-outs of the bar that is shown.
+    sheet: glow::Texture,
+    sheet_of: Option<usize>,
     sprite_program: Program,
     /// `None`: not needed yet. `Some(None)`: does not compile on this machine.
-    bodies: [Option<Option<Program>>; BODIES.len()],
+    bodies: [Option<Option<Program>>; BARS],
     uploaded: u64,
     instances: Vec<Sprite>,
     halves: Vec<u16>,
@@ -132,7 +133,7 @@ impl Gpu {
                 for p in res.bodies.into_iter().flatten().flatten().chain([res.sprite_program]) {
                     gl.delete_program(p.id);
                 }
-                for t in [res.rows, res.sprites, res.field.id, res.pixels.id] {
+                for t in [res.rows, res.sprites, res.field.id, res.pixels.id, res.sheet] {
                     gl.delete_texture(t);
                 }
                 gl.delete_vertex_array(res.vao);
@@ -192,6 +193,8 @@ impl Resources {
             sprites,
             field: Canvas { id: texture(gl, glow::LINEAR)?, size: [0, 0] },
             pixels: Canvas { id: texture(gl, glow::NEAREST)?, size: [0, 0] },
+            sheet: texture(gl, glow::LINEAR)?,
+            sheet_of: None,
             sprite_program,
             bodies: Default::default(),
             uploaded: u64::MAX,
@@ -234,10 +237,47 @@ impl Resources {
         }
     }
 
+    /// Brings the cut-outs of a bar to the graphics card. Only one bar is on the screen at a time.
+    unsafe fn lay_out(&mut self, gl: &glow::Context, bar: usize) {
+        if self.sheet_of == Some(bar) {
+            return;
+        }
+        self.sheet_of = Some(bar);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.sheet));
+        let Some(file) = SHEETS[bar] else {
+            allocate(gl, glow::RGBA8, glow::UNSIGNED_BYTE, [1, 1]);
+            return;
+        };
+        match crate::style_files::read(file).and_then(|f| image::load_from_memory(&f).map_err(|e| e.to_string())) {
+            Ok(picture) => {
+                let mut picture = picture.into_rgba8();
+                // Premultiplied, so nothing bleeds out of the invisible parts.
+                for p in picture.pixels_mut() {
+                    let a = u32::from(p.0[3]);
+                    for c in &mut p.0[..3] {
+                        *c = ((u32::from(*c) * a + 127) / 255) as u8;
+                    }
+                }
+                let size = [picture.width() as usize, picture.height() as usize];
+                allocate(gl, glow::RGBA8, glow::UNSIGNED_BYTE, size);
+                write(gl, glow::UNSIGNED_BYTE, size, picture.as_raw());
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                // Deeper than this, neighbours would run into each other.
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 2);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
+            Err(err) => {
+                tracing::error!("the cut-outs of a progress bar cannot be read: {err}");
+                self.sheet_of = None;
+            }
+        }
+    }
+
     unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame) {
-        let slot = &mut self.bodies[frame.genre.index()];
+        let Some(bar) = frame.genre.bar() else { return };
+        let slot = &mut self.bodies[bar];
         if slot.is_none() {
-            let source = BODIES[frame.genre.index()];
+            let source = BODIES[bar];
             *slot = Some(match compile(gl, self.header, BODY_VERT, source) {
                 Ok(p) => Some(p),
                 Err(err) => {
@@ -247,6 +287,7 @@ impl Resources {
             });
         }
         gl.active_texture(glow::TEXTURE0);
+        self.lay_out(gl, bar);
         self.upload(gl, frame);
 
         // Premultiplied alpha: solid things cover what is behind them, light only adds.
@@ -256,7 +297,7 @@ impl Resources {
         gl.disable(glow::DEPTH_TEST);
         gl.disable(glow::CULL_FACE);
         gl.bind_vertex_array(Some(self.vao));
-        for (unit, tex) in [self.rows, self.field.id, self.pixels.id, self.sprites].into_iter().enumerate() {
+        for (unit, tex) in [self.rows, self.field.id, self.pixels.id, self.sprites, self.sheet].into_iter().enumerate() {
             gl.active_texture(glow::TEXTURE0 + unit as u32);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
         }
@@ -273,14 +314,14 @@ impl Resources {
             }
         };
         sprites(0, back);
-        if let Some(Some(body)) = &self.bodies[frame.genre.index()] {
+        if let Some(Some(body)) = &self.bodies[bar] {
             gl.use_program(Some(body.id));
             gl.uniform_4_f32_slice(body.uniforms.as_ref(), uniforms);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
         sprites(back, front + frame.over.len());
 
-        for unit in (0..4).rev() {
+        for unit in (0..5).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
@@ -354,7 +395,7 @@ unsafe fn compile(gl: &glow::Context, header: &str, vert: &str, frag: &str) -> R
         return Err(log);
     }
     gl.use_program(Some(id));
-    for (unit, name) in ["u_rows", "u_field", "u_pixels", "u_sprites"].into_iter().enumerate() {
+    for (unit, name) in ["u_rows", "u_field", "u_pixels", "u_sprites", "u_sheet"].into_iter().enumerate() {
         gl.uniform_1_i32(gl.get_uniform_location(id, name).as_ref(), unit as i32);
     }
     gl.use_program(None);

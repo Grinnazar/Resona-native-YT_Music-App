@@ -1,35 +1,45 @@
 //! Stories for the full-screen artwork view: a voyage for chiptunes and a night in the graveyard for
 //! goth, both in pixels, a journey with a fallen star for cinematic music, in ink, and a night in a
-//! neon quarter for synthwave, in 3D. Every play of a song gives another story: [`script`] cuts the
-//! song into chapters by its loudness, [`voyage`], [`night`], [`heavens`] and [`neon`] choose a scene
-//! for each of them and act it out, and [`teller`] does the work on its own thread.
+//! neon quarter for synthwave, in 3D, and a warrior on his way up a mountain for rock and metal, cut
+//! from paper. Every play of a song gives another story: [`script`] cuts the song into chapters by its
+//! loudness, [`voyage`], [`night`], [`heavens`], [`neon`] and [`saga`] choose a scene for each of them
+//! and act it out, and [`teller`] does the work on its own thread.
 //!
 //! Nothing here runs, and no memory is held, unless that view is open.
 
 pub mod canvas;
+pub mod climax;
 pub mod cloth;
 pub mod heavens;
 pub mod neon;
 pub mod night;
+pub mod pace;
+pub mod saga;
 pub mod script;
 pub mod teller;
 pub mod voyage;
 
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audio_engine::{AudioSpectrum, AudioTelemetrySnapshot, SongLoudnessStatus};
 use egui::{Color32, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 
 use crate::progress_bar::ProgressGenre;
 use crate::progress_bar::audio::{BarAudio, Listener};
+use crate::theme::SceneResolution;
 use heavens::{gpu::Gpu, pen::Sheet};
 use neon::{film::Film, model::Library};
+use pace::Pace;
 use script::Chapter;
 use teller::{Beat, Order, Page, Start, Teller};
 
 /// Length of one step of the story in seconds.
 pub const DT: f32 = 1.0 / 60.0;
+/// The same for a machine that cannot draw 60 pictures per second.
+const LONG_DT: f32 = 1.0 / pace::SLOW;
+/// Frames that come this fast show most steps of a story more than once.
+const QUICK: f32 = 0.0105;
 /// Longest time one frame may stand for; slower machines get slow motion.
 const MAX_DT: f32 = 0.1;
 /// Steps that may wait for the thread before the oldest ones are left out.
@@ -41,6 +51,7 @@ pub enum Theme {
     Night,
     Stars,
     Neon,
+    Saga,
 }
 
 impl Theme {
@@ -50,8 +61,14 @@ impl Theme {
             ProgressGenre::GothDarkwave => Some(Theme::Night),
             ProgressGenre::CinematicScore => Some(Theme::Stars),
             ProgressGenre::SynthwaveRetro => Some(Theme::Neon),
+            ProgressGenre::MetalHardRock => Some(Theme::Saga),
             _ => None,
         }
+    }
+
+    /// The 3D stories are a lot of work for the graphics card, and may move in longer steps.
+    pub fn can_slow_down(self) -> bool {
+        matches!(self, Theme::Neon | Theme::Saga)
     }
 }
 
@@ -133,6 +150,7 @@ pub struct TaleInput<'a> {
     /// Size of the view in points.
     pub view: Vec2,
     pub pixels_per_point: f32,
+    pub resolution: SceneResolution,
     /// Pictures per second; without a rate there is only one when [`Tale::finish`] asks for it.
     pub rate: Option<f32>,
 }
@@ -170,6 +188,13 @@ pub struct Tale {
     owed: f32,
     /// Eases to a freeze-frame when paused and back to full speed on play.
     speed: f32,
+    /// How fast and how sharp this machine can show a 3D story.
+    pace: Pace,
+    /// Length of the steps right now.
+    step: f32,
+    /// Share of the frames that come faster than a story needs them, from 0 to 1.
+    quick: f32,
+    resolution: SceneResolution,
     last: Option<Instant>,
     fresh: Option<Page>,
     /// The page the graphics card prints, for stories in ink.
@@ -178,11 +203,25 @@ pub struct Tale {
     /// The film the graphics card shows, for the story in the neon quarter.
     film: Option<(Arc<Film>, Arc<Library>)>,
     projector: Arc<neon::gpu::Gpu>,
+    /// The stage of the paper theatre, for the story of the warrior.
+    stage: Option<Arc<saga::film::Film>>,
+    lantern: Arc<saga::gpu::Gpu>,
     /// Cover of the song, for scenes in which it hangs on a wall.
     pub cover: Option<egui::TextureId>,
     texture: Option<TextureHandle>,
     title: Option<Rect>,
     failed: bool,
+}
+
+/// As wide as the view, or cut off at the sides until the next picture fits.
+fn cover(rect: Rect, aspect: f32) -> Rect {
+    let wide = rect.width().max(rect.height() * aspect);
+    Rect::from_center_size(rect.center(), vec2(wide, wide / aspect.max(0.01)))
+}
+
+/// Where a place lies in the page, from 0 to 1.
+fn part(r: Rect, page: Rect) -> Rect {
+    Rect::from_min_max(((r.min - page.min) / page.size()).to_pos2(), ((r.max - page.min) / page.size()).to_pos2())
 }
 
 /// Another number for every play.
@@ -198,12 +237,14 @@ impl Tale {
         if self.failed {
             return;
         }
-        let dt = self.last.map_or(DT, |l| input.now.saturating_duration_since(l).as_secs_f32()).min(MAX_DT);
+        let real = self.last.map_or(DT, |l| input.now.saturating_duration_since(l).as_secs_f32());
+        let dt = real.min(MAX_DT);
+        self.resolution = input.resolution;
         if self.last.replace(input.now).is_none() {
             self.speed = f32::from(u8::from(input.playing));
         }
         let (cell, frame) = match theme {
-            Theme::Stars | Theme::Neon => (1, Frame::print(input.view)),
+            Theme::Stars | Theme::Neon | Theme::Saga => (1, Frame::print(input.view)),
             _ => Frame::fit(input.view, input.pixels_per_point),
         };
         let mut start = self.keep_time(input);
@@ -223,6 +264,8 @@ impl Tale {
             self.now = Some((theme, frame));
             self.cell = cell;
             self.resized = 0.0;
+            // The window may be on another screen now.
+            self.quick = 0.0;
             self.queue.clear();
             self.order = Order { start: Some(Start { theme, seed: play.seed, frame, chapters: Arc::clone(&play.chapters), pos: input.position_secs }), ..Order::default() };
         }
@@ -232,14 +275,27 @@ impl Tale {
         if self.speed < 0.01 {
             self.speed = 0.0;
         }
-        self.owed += dt * self.speed;
-        let steps = ((self.owed + 1e-4) / DT) as usize;
-        self.owed = (self.owed - steps as f32 * DT).max(0.0);
-        for i in (0..steps).rev() {
-            self.ear.step(DT, input.live, input.playing, &input.snap, input.spectrum);
-            self.queue.push(Beat { audio: self.ear.now, pos: (input.position_secs - i as f32 * DT).max(0.0) });
+        let paced = input.rate.filter(|_| theme.can_slow_down());
+        if let Some(rate) = paced {
+            // The neon story chooses the size of its pictures itself.
+            self.pace.ask(rate, theme == Theme::Saga && input.resolution == SceneResolution::Auto);
         }
-        let Some(rate) = input.rate else { return };
+        let step = if paced.is_some() && self.pace.slow() { LONG_DT } else { DT };
+        self.step = step;
+        let waits = self.due().is_some();
+        if !waits {
+            self.quick += (f32::from(u8::from(real < QUICK)) - self.quick) * 0.05;
+        }
+        // A screen is never quite on time. If it shows about one picture per step, each of them gets one.
+        let even = !waits && (dt / step - 1.0).abs() < 0.12;
+        self.owed += self.speed * if even { step } else { dt };
+        let steps = ((self.owed + 1e-4) / step) as usize;
+        self.owed = (self.owed - steps as f32 * step).max(0.0);
+        for i in (0..steps).rev() {
+            self.ear.step(step, input.live, input.playing, &input.snap, input.spectrum);
+            self.queue.push(Beat { audio: self.ear.now, pos: (input.position_secs - i as f32 * step).max(0.0), dt: step });
+        }
+        let Some(mut rate) = input.rate else { return };
         while self.queue.len() > MAX_QUEUE {
             // Too slow: leave out a step, but never a beat.
             let lost = self.queue.remove(0).audio;
@@ -249,8 +305,16 @@ impl Tale {
             next.snare |= lost.snare;
             next.drop = next.drop.max(lost.drop);
         }
-        self.collect(false);
-        let every = (1.0 / (rate.max(1.0) * DT)).round().max(1.0) as usize;
+        let fresh = self.collect(false);
+        if paced.is_some() {
+            if start || self.speed < 0.99 {
+                self.pace.settle();
+            } else {
+                self.pace.step(real, fresh);
+            }
+            rate = self.pace.rate();
+        }
+        let every = (1.0 / (rate.max(1.0) * step)).round().max(1.0) as usize;
         if self.order.start.is_some() || self.queue.len() >= every {
             self.send();
         }
@@ -302,10 +366,18 @@ impl Tale {
         teller.order(order);
     }
 
-    fn collect(&mut self, wait: bool) {
-        if let Some(image) = self.teller.as_mut().and_then(|t| t.collect(wait)) {
-            self.fresh = Some(image);
-        }
+    /// Takes the finished picture, if there is a new one.
+    fn collect(&mut self, wait: bool) -> bool {
+        let Some(page) = self.teller.as_mut().and_then(|t| t.collect(wait)) else { return false };
+        self.fresh = Some(page);
+        true
+    }
+
+    /// When the next step is due, on a fast screen or a slow machine. The same picture once more would
+    /// only delay the next one. Other screens show every step at once and set the rhythm themselves.
+    pub fn due(&self) -> Option<Instant> {
+        let waits = self.speed > 0.99 && (self.quick > 0.3 || self.step > DT);
+        self.last.filter(|_| waits).map(|l| l + Duration::from_secs_f32((self.step - self.owed).max(0.0)))
     }
 
     /// Waits until everything that was heard so far is in the picture.
@@ -319,6 +391,7 @@ impl Tale {
 
     /// Shows the newest picture. `title` is the area that needs a calm background, if there is one.
     pub fn paint(&mut self, painter: &egui::Painter, rect: Rect, title: Option<Rect>) {
+        let resolution = self.resolution;
         if let Some(page) = &self.fresh {
             // Another kind of story: the graphics card can forget the one before.
             if !matches!(page, Page::Print(_)) && self.sheet.take().is_some() {
@@ -326,6 +399,9 @@ impl Tale {
             }
             if !matches!(page, Page::Film(..)) && self.film.take().is_some() {
                 painter.add(self.projector.retire(rect));
+            }
+            if !matches!(page, Page::Stage(_)) && self.stage.take().is_some() {
+                painter.add(self.lantern.retire(rect));
             }
         }
         match self.fresh.take() {
@@ -343,14 +419,22 @@ impl Tale {
                 self.film = Some((film, library));
                 self.texture = None;
             }
+            Some(Page::Stage(stage)) => {
+                self.stage = Some(stage);
+                self.texture = None;
+            }
             None => {}
         }
+        if let Some(stage) = &self.stage {
+            let page = cover(rect, stage.aspect);
+            self.title = title.map(|r| part(r, page));
+            painter.with_clip_rect(rect).add(self.lantern.callback(page, Arc::clone(stage), resolution, self.pace.size()));
+            return;
+        }
         if let Some((film, library)) = &self.film {
-            // As wide as the view, or cut off at the sides until the next picture fits.
-            let wide = rect.width().max(rect.height() * film.aspect);
-            let page = Rect::from_center_size(rect.center(), vec2(wide, wide / film.aspect.max(0.01)));
-            self.title = title.map(|r| Rect::from_min_max(((r.min - page.min) / page.size()).to_pos2(), ((r.max - page.min) / page.size()).to_pos2()));
-            painter.with_clip_rect(rect).add(self.projector.callback(page, Arc::clone(film), Arc::clone(library), self.cover));
+            let page = cover(rect, film.aspect);
+            self.title = title.map(|r| part(r, page));
+            painter.with_clip_rect(rect).add(self.projector.callback(page, Arc::clone(film), Arc::clone(library), self.cover, resolution));
             return;
         }
         if let Some(sheet) = &self.sheet {
@@ -358,7 +442,7 @@ impl Tale {
             let k = (rect.width() / sheet.w).max(rect.height() / heavens::pen::TALL);
             let page = Rect::from_center_size(rect.center(), vec2(sheet.w, heavens::pen::TALL) * k);
             self.title = title.map(|r| Rect::from_min_max(((r.min - page.min) / k).to_pos2(), ((r.max - page.min) / k).to_pos2()));
-            painter.with_clip_rect(rect).add(self.press.callback(page, Arc::clone(sheet)));
+            painter.with_clip_rect(rect).add(self.press.callback(page, Arc::clone(sheet), resolution));
             return;
         }
         let ppp = painter.ctx().pixels_per_point();
@@ -381,6 +465,7 @@ impl Tale {
             && match theme {
                 Theme::Stars => !self.press.failed(),
                 Theme::Neon => !self.projector.failed(),
+                Theme::Saga => !self.lantern.failed(),
                 _ => true,
             }
     }
@@ -394,6 +479,7 @@ impl Tale {
     pub fn destroy_gl(&self, gl: &eframe::glow::Context) {
         self.press.destroy(gl);
         self.projector.destroy(gl);
+        self.lantern.destroy(gl);
     }
 
     /// Ends the story and frees everything it needed. Opened again, it goes on where the song is.
@@ -410,12 +496,17 @@ impl Tale {
         if self.film.is_some() {
             last.add(self.projector.retire(corner));
         }
+        if self.stage.is_some() {
+            last.add(self.lantern.retire(corner));
+        }
         *self = Self {
             play: self.play.take(),
             fixed_seed: self.fixed_seed,
             failed: self.failed,
+            pace: std::mem::take(&mut self.pace),
             press: Arc::clone(&self.press),
             projector: Arc::clone(&self.projector),
+            lantern: Arc::clone(&self.lantern),
             ..Self::default()
         };
     }
@@ -438,6 +529,7 @@ mod tests {
             loudness: SongLoudnessStatus::Unavailable,
             view: vec2(420.0, 280.0),
             pixels_per_point: 1.0,
+            resolution: SceneResolution::Auto,
             rate: Some(30.0),
         }
     }
@@ -480,7 +572,7 @@ mod tests {
     #[test]
     fn a_resized_window_gets_a_new_picture_and_a_jump_a_new_scene() {
         let spectrum = AudioSpectrum::default();
-        for theme in [Theme::Voyage, Theme::Night, Theme::Stars, Theme::Neon] {
+        for theme in [Theme::Voyage, Theme::Night, Theme::Stars, Theme::Neon, Theme::Saga] {
             let mut tale = Tale::default();
             let t0 = Instant::now();
             for i in 0..80u64 {
@@ -490,12 +582,13 @@ mod tests {
                 now.view = vec2(420.0 + 8.0 * (i as f32 - 10.0).clamp(0.0, 20.0), 280.0);
                 tale.update(theme, &now);
                 tale.finish();
-                let frame = if matches!(theme, Theme::Stars | Theme::Neon) { Frame::print(now.view) } else { Frame::fit(now.view, 1.0).1 };
+                let frame = if matches!(theme, Theme::Stars | Theme::Neon | Theme::Saga) { Frame::print(now.view) } else { Frame::fit(now.view, 1.0).1 };
                 if i == 0 || i == 79 {
                     let size = match &tale.fresh {
                         Some(Page::Pixels(p)) => [p.size[0] as i32, p.size[1] as i32],
                         Some(Page::Print(s)) => [s.w as i32, 1000],
                         Some(Page::Film(f, _)) => [(f.aspect * 1000.0).round() as i32, 1000],
+                        Some(Page::Stage(f)) => [(f.aspect * 1000.0).round() as i32, 1000],
                         None => [0, 0],
                     };
                     assert_eq!(size, [frame.w, frame.h], "{theme:?} {i}");

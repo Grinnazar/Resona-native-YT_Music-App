@@ -124,6 +124,7 @@ pub struct PlaylistDetail {
 pub enum HomeItem {
     Track(Track),
     Playlist(PlaylistSummary),
+    Artist(ArtistSummary),
 }
 
 /// A titled horizontal shelf on the Home or Explore page.

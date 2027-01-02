@@ -48,7 +48,6 @@ pub enum Icon {
     Expand,
     ChevronDown,
     ChevronUp,
-    ChevronRight,
     Check,
     Download,
     Settings,
@@ -467,10 +466,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 stroke,
             ));
-        }
-        Icon::ChevronRight => {
-            let (dx, dy) = (s * 0.14, s * 0.27);
-            painter.add(Shape::line(vec![pos2(c.x - dx, c.y - dy), pos2(c.x + dx, c.y), pos2(c.x - dx, c.y + dy)], Stroke::new(stroke_w * 1.35, color)));
         }
         Icon::ChevronDown => {
             let dx = s * 0.25;

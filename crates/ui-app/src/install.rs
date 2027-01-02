@@ -40,7 +40,16 @@ pub fn install_app() -> Result<String, String> {
 
 /// Removes Resona's desktop registration, shortcuts/desktop entry, icons, registry key, and installed binary.
 pub fn uninstall_app() -> Result<String, String> {
-    platform::uninstall_app()
+    let done = platform::uninstall_app()?;
+    crate::style_files::uninstall();
+    Ok(done)
+}
+
+/// Other copies of Resona on this computer that may be older than this one.
+pub fn older_programs() -> Vec<PathBuf> {
+    let current = std::env::current_exe().ok();
+    let installed = platform::installed_programs().into_iter().filter(|p| current.as_ref() != Some(p));
+    crate::updater::old_program().into_iter().chain(installed).collect()
 }
 
 /// Enables or disables automatic launch of Resona at OS user login.
@@ -83,7 +92,7 @@ fn format_desktop_entry(exec_path: &Path) -> String {
          Type=Application\n\
          Name=Resona\n\
          GenericName=Music Player\n\
-         Comment=Native YouTube Music Studio\n\
+         Comment=Fast player for YouTube Music\n\
          Exec={exec_field}\n\
          Icon=resona\n\
          StartupWMClass=resona\n\
@@ -103,7 +112,7 @@ fn format_autostart_desktop_entry(exec_path: &Path) -> String {
          Type=Application\n\
          Name=Resona\n\
          GenericName=Music Player\n\
-         Comment=Native YouTube Music Studio\n\
+         Comment=Fast player for YouTube Music\n\
          Exec={exec_field}\n\
          Icon=resona\n\
          Terminal=false\n\
@@ -205,6 +214,10 @@ mod platform {
             (Ok(ca), Ok(cb)) => ca == cb,
             _ => false,
         }
+    }
+
+    pub(super) fn installed_programs() -> Vec<PathBuf> {
+        home_dir().map(|h| vec![h.join(".local/bin/resona"), h.join(".local/bin/resona.old")]).unwrap_or_default()
     }
 
     pub(super) fn desktop_integration_status() -> DesktopIntegrationStatus {
@@ -391,6 +404,10 @@ mod platform {
         Ok(PathBuf::from(local_app_data).join("Resona"))
     }
 
+    pub(super) fn installed_programs() -> Vec<PathBuf> {
+        install_dir().map(|d| vec![d.join("resona.exe"), d.join("resona.exe.old")]).unwrap_or_default()
+    }
+
     pub(super) fn desktop_integration_status() -> DesktopIntegrationStatus {
         if is_installed_as_app() {
             DesktopIntegrationStatus::InstalledUser
@@ -515,7 +532,7 @@ $scStart = $wsh.CreateShortcut((Join-Path $startMenu 'Resona.lnk'))
 $scStart.TargetPath = $exe
 $scStart.WorkingDirectory = $dir
 $scStart.IconLocation = "$exe,0"
-$scStart.Description = 'Resona - Native YouTube Music Studio'
+$scStart.Description = 'Resona, a fast player for YouTube Music'
 $scStart.Save()
 
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -525,7 +542,7 @@ if (Test-Path $desktop) {
     $scDesk.TargetPath = $exe
     $scDesk.WorkingDirectory = $dir
     $scDesk.IconLocation = "$exe,0"
-    $scDesk.Description = 'Resona - Native YouTube Music Studio'
+    $scDesk.Description = 'Resona, a fast player for YouTube Music'
     $scDesk.Save()
 }
 
@@ -641,6 +658,10 @@ mod platform {
     use std::path::Path;
 
     use super::DesktopIntegrationStatus;
+
+    pub(super) fn installed_programs() -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 
     pub(super) fn desktop_integration_status() -> DesktopIntegrationStatus {
         DesktopIntegrationStatus::Portable

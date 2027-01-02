@@ -50,6 +50,10 @@ fi
 echo "SHA-256 checksum verified."
 
 mkdir -p "${INSTALL_DIR}"
+if [[ -f "${TARGET_BIN}" ]]; then
+    # The new version takes what it can still use out of the old one, then deletes it.
+    mv -f "${TARGET_BIN}" "${TARGET_BIN}.old"
+fi
 install -m 0755 "${TMP_DIR}/${ASSET}" "${TARGET_BIN}"
 
 echo "Registering Resona desktop entry and icons..."

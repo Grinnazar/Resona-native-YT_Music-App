@@ -5,6 +5,8 @@
 
 pub mod acts;
 pub mod beasts;
+#[cfg(feature = "workbench")]
+pub mod bench;
 pub mod canal;
 pub mod court;
 pub mod deep;

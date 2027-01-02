@@ -49,6 +49,9 @@ pub struct Recorder {
     encoder: Option<Child>,
     frame_pending: bool,
     pub finished: bool,
+    /// Size of the window, and for how many frames it has been the same.
+    view: egui::Vec2,
+    same: u8,
 }
 
 fn parse_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
@@ -90,6 +93,8 @@ impl Recorder {
             encoder: None,
             frame_pending: false,
             finished: false,
+            view: egui::Vec2::ZERO,
+            same: 0,
         })
     }
 
@@ -161,6 +166,13 @@ impl Recorder {
     /// Marks that the frame being drawn now has to be captured.
     pub fn expect_frame(&mut self) {
         self.frame_pending = true;
+    }
+
+    /// True once the window has found its size; a story would begin anew when that changes.
+    pub fn settled(&mut self, view: egui::Vec2) -> bool {
+        self.same = if self.view == view { self.same.saturating_add(1) } else { 0 };
+        self.view = view;
+        self.same >= 4
     }
 
     pub fn is_waiting_for_frame(&self) -> bool {

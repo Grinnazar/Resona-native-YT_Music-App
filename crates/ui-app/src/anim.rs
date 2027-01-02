@@ -994,6 +994,33 @@ impl SmoothProgress {
     }
 }
 
+/// Blinks for something that must not be missed, `0.0..=1.0`: some flashes when it comes up and again
+/// `every` so many seconds, but only in the window you look at. A resting interface gets the first ones.
+pub fn attention(ctx: &egui::Context, id: Id, flashes: u32, every: f64) -> f32 {
+    /// Slower than three a second, which is safe for everybody.
+    const FLASH: f64 = 0.6;
+    if is_screenshot_mode(ctx) {
+        return 1.0;
+    }
+    if !is_window_visible(ctx) || !is_window_focused(ctx) {
+        return 0.0;
+    }
+    let now = ctx.input(|i| i.time);
+    let first = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+    let at = (now - first).rem_euclid(every);
+    if !animations_enabled(ctx) && now - first >= every {
+        return 0.0;
+    }
+    if at < FLASH * f64::from(flashes) {
+        ctx.request_repaint_after(TRANSITION_REPAINT_INTERVAL);
+        return (std::f64::consts::PI * at / FLASH).sin().powi(2) as f32;
+    }
+    if animations_enabled(ctx) {
+        ctx.request_repaint_after(Duration::from_secs_f64((every - at).max(0.02)));
+    }
+    0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

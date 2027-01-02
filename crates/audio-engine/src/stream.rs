@@ -122,11 +122,12 @@ impl StreamShared {
     }
 
     fn cancel(&self) {
-        if !self.cancelled.swap(true, Ordering::AcqRel) {
-            self.cancel_notify.notify_waiters();
-            self.prefetch_notify.notify_waiters();
-            self.condvar.notify_all();
-        }
+        // The engine may have raised the flag already. Everybody still has to hear about it, or the
+        // prefetcher sleeps on and keeps the whole song in memory.
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
+        self.prefetch_notify.notify_one();
+        self.condvar.notify_all();
     }
 
     fn total_chunks(&self, total_len: u64) -> u64 {
@@ -1433,5 +1434,21 @@ pub(crate) mod tests {
             first_read_elapsed
         );
         assert_eq!(full_bytes, *payload);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_skipped_song_leaves_memory() {
+        let server = spawn_mock_range_server(Arc::new(build_deterministic_payload(CHUNK_SIZE * 2))).await;
+        let info = AudioStreamInfo { url: format!("{}/song", server.base_url), ..AudioStreamInfo::default() };
+        let resolver = Arc::new(MockResolver { refreshed_url: String::new(), refreshed_ua: String::new(), content_length: 0, refresh_calls: Arc::default() });
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let source = ChunkedHttpSource::new(Handle::current(), build_stream_http_client(), resolver, "song".into(), info, Arc::default(), Arc::clone(&cancelled));
+        let shared = Arc::downgrade(&source.shared);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The engine raises the flag first and lets go of the source afterwards.
+        cancelled.store(true, Ordering::Release);
+        drop(source);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(shared.upgrade().is_none(), "the prefetcher still holds the song");
     }
 }

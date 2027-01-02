@@ -71,6 +71,10 @@ pub fn pool(ch: &Chapter) -> &'static [Kind] {
 }
 
 pub fn begin(kind: Kind, w: &mut World, t: &Tick) -> Box<dyn Act> {
+    #[cfg(feature = "workbench")]
+    if let Some(table) = super::bench::Table::new(w) {
+        return Box::new(table);
+    }
     match kind {
         Kind::Fall => Box::new(fall::Fall::new(w, t)),
         Kind::Snow => Box::new(snow::Snow::new(w, t)),

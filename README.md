@@ -4,7 +4,7 @@
 
 # Resona
 
-**Resona** is a pure-Rust native YouTube Music desktop studio (`eframe`/`egui` + `symphonia` + `reqwest`/`rustls`) built for **Windows 10/11** and **Linux / Fedora**. Designed for instant startup, low RAM footprint, and **0.00% idle/minimized CPU overhead while gaming (e.g., CS2)** — with zero Electron, Chromium, WebView2, or C media library bloat.
+**Resona** is a pure-Rust native desktop player for YouTube Music (`eframe`/`egui` + `symphonia` + `reqwest`/`rustls`) built for **Windows 10/11** and **Linux / Fedora**. Designed for instant startup, low RAM footprint, and **0.00% idle/minimized CPU overhead while gaming (e.g., CS2)** — with zero Electron, Chromium, WebView2, or C media library bloat.
 
 ---
 
@@ -16,7 +16,7 @@
 2. Double-click it. It is the whole app in one file, nothing has to be installed first.
 3. If Windows shows a blue "Windows protected your PC" box, click **More info → Run anyway**. The file is not signed with a paid certificate.
 
-For a Start Menu and Desktop shortcut, click **Install on this computer** in the sidebar.
+For a Start Menu and Desktop shortcut, press **Install** in **Settings → App** (the card of the first start offers it too).
 
 ### Windows 10/11 (One-Line App Install)
 
@@ -55,8 +55,9 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
 
 ### Updating & Uninstalling
 
-- **1-Click In-App Updates:** Resona quietly checks GitHub Releases on startup and whenever you click the **Update** button in the bottom-left sidebar. When a new version is available, click the highlighted **`Update vX.Y.Z`** pill to stream-download with live progress, verify the SHA-256 checksum, atomically replace the binary, and relaunch automatically. (If installed system-wide via `.rpm`, Resona detects the read-only system directory and points you to the release page / package manager.)
-- **Portable Binary -> App Registration:** If you launch a standalone downloaded binary directly, Resona shows an **Install on this computer** key in the sidebar (or run `resona --install`) to register it into your OS app launcher.
+- **1-Click In-App Updates:** Resona quietly checks GitHub Releases on startup and whenever you press **Check for updates** in **Settings → About**. When a new version is available, click the blinking **`Update to X.Y.Z`** key (larger for bigger updates) to stream-download with live progress, verify the SHA-256 checksum, atomically replace the binary, and relaunch automatically. (If installed system-wide via `.rpm`, Resona detects the read-only system directory and points you to the release page / package manager.)
+- **Updating from 1.2.2 or older:** the files of the Neon style used to be inside the program. The new version takes them out of the old one before it deletes it, so nothing has to be downloaded again and nothing is left behind.
+- **Portable Binary -> App Registration:** If you launch a standalone downloaded binary directly, Resona offers to install itself at the first start and in **Settings → App** (or run `resona --install`) to register it into your OS app launcher.
 - **Uninstalling:** Run `resona --uninstall` on Linux or Windows (or remove **Resona** from Windows **Settings → Apps → Installed apps**).
 
 ---
@@ -66,11 +67,11 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
 - **Zero Browser Engine Overhead**: Native GPU-accelerated `eframe`/`egui` UI instead of Electron/Chromium (~120 MiB PSS live on Fedora 45 vs. 300–600 MiB for Electron clients, and **0.00% settled idle/minimized CPU**).
 - **Dynamic Album-Art Colors + 10 Theme Styles**:
   - 36-bin HSL album-art extraction adapts canvas, surfaces, ambient glows, buttons, and scrub/karaoke accents to the playing cover — including true **Pitch Black** monochrome palettes for black/dark covers and **Graphite Platinum** for light/silver covers, all WCAG-contrast checked.
-  - **Paint the room**: the paint roller in the sidebar and **Settings → Look** offer **10 room colours**: `Match the cover`, `Blackout` (real black for OLED), `Graphite`, `Cherry`, `Blueberry`, `Mint`, `Honey`, `Grape`, `Bubblegum` and `Lagoon` (saved to `settings.json`; choices made in older versions carry over).
+  - **Paint the room**: **Settings → Look** offers **10 room colours**: `Match the cover`, `Blackout` (real black for OLED), `Graphite`, `Cherry`, `Blueberry`, `Mint`, `Honey`, `Grape`, `Bubblegum` and `Lagoon` (saved to `settings.json`; choices made in older versions carry over).
   - Smooth 400 ms ease-out transitions that halt repaints completely once settled or minimized.
 - **Settings (`Ctrl+,`) in six tabs**:
-  - **Look** starts with one big knob: `Saver` (nothing moves, the default), `Balanced` (records turn, full-screen shows) and `Beautiful` (everything on). Below it: the room colour, a switch for each effect, and the size of the interface from `85%` to `150%` (also `Ctrl++` / `Ctrl+-` / `Ctrl+0`).
-  - **Sound**: quality (`Auto` / `High` / `Normal`), output device, similar songs after the list ends, remembered volume. **App**: tray, start with the computer, Explore country, limit for liked songs, install. **Account**: sign-in, cover memory, settings folder. **Shortcuts** and **About** (updates, versions, fonts).
+  - **Look** starts with one big knob: `Saver` (nothing moves, the default), `Balanced` (everything on except the style) and `Beautiful` (everything on). The same thing is a fader in the sidebar. Below it: the **style**, the room colour, a switch for each effect, the **resolution** (`Auto`, `540p` to `1440p`, `Full`) and the **most pictures per second** (`Auto`, `20`, `30`, `60`) of the 3D scenes, and the size of the interface from `85%` to `150%` (also `Ctrl++` / `Ctrl+-` / `Ctrl+0`).
+  - **Sound**: quality (`Auto` / `High` / `Normal`), output device, similar songs after the list ends, remembered volume. **App**: tray, start with the computer, Explore country, limit for liked songs, install. **Account**: sign-in, cover memory, style files, settings folder. **Shortcuts** and **About** (updates, versions, fonts).
   - All preferences persist cleanly to `settings.json` with automatic backward compatibility.
 - **On-Demand System Tray, Single-Instance Wakeup & Background Playback**:
   - Pure-Rust D-Bus `StatusNotifierItem` (`ksni`) on Linux and native Win32 notification area (`tray-icon`) on Windows — zero GTK or C system library requirements.
@@ -86,22 +87,34 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - Powered by runtime `libpulse.so.0` on Linux (PipeWire / PulseAudio) and `cpal` WASAPI on Windows. Remembered across restarts, with automatic fallback to **System Default** if a device disconnects (keeping your saved preference intact so wireless headsets reconnect when available).
 - **Full-Screen Song Artwork Overlay**:
   - Click the bottom player-bar artwork or Karaoke focus-card cover to open an opaque full-window artwork showcase with on-demand high-resolution cover art (2-slot `1024×1024` LRU cache with instant cached-thumbnail preview), tinted glows, minimal title/clickable artists/album, compact scrub bar, and transport/like controls. Dismiss with `Esc`, the top-right close button, or a backdrop click.
-  - **Hide controls** (top right, or `H`) gives the whole window to the show: only a slim bar with the song, the keys and the progress comes back when you move the mouse. Resona remembers the choice.
+  - The whole window belongs to the show: only a slim bar with the song, the keys, the progress and the sound is there. **Show controls** (top right, or `H`) brings back the large cover, title and keys. Resona remembers the choice.
 - **Focused Playing, QoL & Music-Reactive Animations**:
   - **Interface animations**: live 3-bar organic playing equalizer, smooth sub-millisecond scrub-bar interpolation, subtle artwork & karaoke breathing accents, smooth album-art fade-ins, tactile hover/press feedback, like pulse, and crisp view/toast transitions.
   - **Opt-in Music-Reactive Animations**: **Settings → Look → Dance with the music** (off by default) with **Subtle**, **Dynamic**, and **Vivid** intensity levels driven by a lock-free, zero-allocation PCM analyzer — powering live reactive EQ bars, pulsing artwork aura/scale, ambient canvas wash, expanding peak/drop ripple rings, and an elevated symmetric spectrum + orbiting sparks in the full-screen artwork and Karaoke views (`Dynamic` / `Vivid`).
   - **Strictly focus-gated**: continuous playback and reactive repaints pause immediately to zero continuous repaints whenever unfocused, minimized/hidden in tray, paused, muted, or disabled in Settings.
-- **Custom Music Progress Bar (13 styles, picked by genre)**:
-  - Every style is a small living scene with its own kind of physics instead of a looping animation, so it never plays the same way twice: molten lava and a koi pond in the rain (particle liquids), real smoke above a glowing tube, a garden that grows with the song, a piano that presses the keys you hear, lightning with roots, 808 hydraulics with gold chains, a neon laser road, guitar strings over a firefly meadow, constellations with star dust, wobbling jelly candy, and two styles in real pixel art: a ship on a stormy sea and a foggy graveyard.
+- **Styles (Paper, Neon, Stars, Pixel, Goth)**:
+  - One choice in **Settings → Look → Style**, or with the **Style** key in the corner of the full screen (`S`): `Plain`, `Fits the song`, or one style for every song. It sets what the full screen shows and, with **On the progress bar too**, the slider at the bottom. Plain by default.
+  - The large files of Neon (17 MB) and the progress bars of Paper and Stars (1.4 MB together) are not part of the program. They come from the [`styles`](https://github.com/Grinnazar/yt-music-fast/releases/tag/styles) release of this repository the first time you choose such a style, are checked with SHA-256 and kept on the computer. **Settings → Account** shows their size and deletes them. See [`tools/styles`](tools/styles/README.md).
+- **Animated Progress Bar (5 styles, one for every full-screen story)**:
+  - Each bar is a small piece of its story, and the song's progress is the way through it:
+    - **Paper** (rock, metal): the warrior runs through a village, a forest, snow and burning land to the temple at the end. The road ahead lies folded flat and jumps up to the beat as he runs past. He gets better gear on the way and fights when it gets loud.
+    - **Neon** (synthwave, electronic): a car drives down a wet street at night. Behind it the signs of the town flicker on, each one plays its own part of the music, and the road mirrors them.
+    - **Stars** (film music, orchestra): the wanderer gallops on the star horse along five shining lines. Behind them a printed night comes through, and the star animals in the sky light up one after the other.
+    - **Pixel** (chiptune, games): a ship sails from a pink morning through a red evening into the night, to the lighthouse at the end of the song.
+    - **Goth** (goth, darkwave): the girl with the lantern walks through the foggy graveyard.
+  - Every song gets its own mix of places, people and events. Songs of other families keep the plain slider, unless you choose one bar for everything.
   - It listens closely while it is on screen: 32 frequency bands, the 88 piano notes, the waveform, kicks, snares and drops.
-  - It answers the mouse. Seeking back pushes the lava together until it spills over the playhead, seeking forward sends a flood wave after it, and on a pause time slows down to a standstill.
-  - A frame costs at most about half a millisecond of CPU time, most styles far less. Nothing is computed while the window is in the background, minimized or the song is paused, and the `Subtle` animation level draws a third fewer frames.
-  - The scenes (`crates/ui-app/src/progress_bar/scene` and `styles`) work at any size and know nothing about the bar around them. Toggle and style: **Settings → Look → Animated progress bar** (off by default).
-- **Metal Stage (full-screen artwork, rock & metal only)**:
-  - A live concert on lava behind the artwork: guitarist, singer, a skeleton drummer who really hits what you hear, a pit full of fans (pogo, circle pit, wall of death, crowd surfing), a lava golem, a dragon and a volcano, all choreographed from the song itself (beat tracking, spectral flux, loudness, noise-vs-tone). The volcano erupts once per song, sometimes twice: the loudness of the *whole* song is measured in the background from the stream that is playing anyway (no second download for normal songs), and its hardest moments are picked before they are reached. Lava runs further down the slopes the louder the song gets, and the thin cracks around it are pitch black when it is quiet and glow exactly as bright as the song is loud. A small volcano on the horizon puffs along with loud drops, and has a full eruption of its own in every climax.
-  - The two leads play with power. The guitarist's strings glow and crackle with the riffs; in the eruption the guitar goes up and calls the lightning that sets off the small volcano. The singer's voice leaves the microphone as waves and runs down the cable; the scream of the eruption shatters the lava raining on the stage. Nothing of it shows when the music is quiet.
-  - Their hair is simulated with the [Rapier](https://rapier.rs) physics engine: every painted lock is a chain of small bodies with inertia, weight, wind and springs, so it swings, whips and settles with each move.
-  - Cut-out puppets animated on the GPU (`crates/ui-app/src/stage`), with nothing but 1.5 MB of painted art shipped. It draws only while the overlay is open and focused, draws a third fewer frames on the `Subtle` animation level and frees its GPU memory when closed. The people are painted and rigged by a script (`tools/stage-art`). Toggle: **Settings → Look → Stage for rock and metal** (off by default).
+  - A frame costs well under a millisecond of CPU time. Nothing is computed while the window is in the background, minimized or the song is paused, and the `Subtle` animation level draws a third fewer frames.
+  - The scenes (`crates/ui-app/src/progress_bar/scene` and `styles`) work at any size and know nothing about the bar around them. Their pictures are made by scripts (`tools/bars`).
+- **Paper Story (full-screen artwork, for rock & metal)**:
+  - A warrior wakes up on a lost battlefield with nothing left, and sets out for the top of a mountain. The whole world is a pop-up book: layers of cut, torn and folded paper, lit by one large lamp, with real soft shadows between them.
+  - Every play of a song tells another tale. He can be a knight, a berserker, an assassin, a ranger, or a mage of fire, ice or storm. There are 45 events, 15 kinds of country, nine colour schemes, four seasons, day and night, rain and thunder. The first people he meets are villagers. After that it can be wolves, bandits, a blacksmith, a rope bridge, a mine with or without a torch, a giant spider, a golem, a griffin, a job as a carpenter, or a quiet meal by the fire.
+  - Whatever he gets through makes him stronger: boots, legs, sleeves, chest, shoulders, helmet, cape and weapon, each in several qualities and made for what he is.
+  - He may find companions. Some go with him to the end, some leave, and one may betray him. Sometimes he stays alone.
+  - On the top waits a dragon, a treasure, a princess, a riddle, a rival, a throne, his peace of mind, or nothing at all. About every tenth song is not quite so serious.
+  - The song is the clock. Fights belong to the loud parts and the deciding blow lands on the loudest second, he rests when it is quiet, and kicks, snares, bass and drops move flames, steps, shock waves, lightning and the layers of the frame.
+  - It is one long road. He runs every step of it, and the next country grows out of the ground in front of him, so he is never suddenly somewhere else.
+  - It ships nothing but code (`crates/ui-app/src/tale/saga`). It needs OpenGL 3.1 or OpenGL ES 3 and runs only while the overlay is open and focused. When a computer cannot keep up with 60 pictures per second, it runs at an even 45 instead.
 - **Neon, Pixel, Goth & Star Stories (full-screen artwork, for synthwave, chiptune, goth and film music)**:
   - Every play of a song tells another story, in the world of its progress bar. The song's loudness is measured first and cut into chapters, so calm parts, wild parts and the biggest moment each get a scene that fits, and the big moment of the scene lands on the big moment of the song.
   - **Pixel, the voyage**: a captain and his cat bring a flame across the sea to a dark lighthouse. On the way they fish, sail through storms, meet pirates, mermaids, a kraken, whales, ghost ships, icebergs and glowing jellyfish. The lights they win on the way hang on the ship and light the lighthouse in the end.
@@ -111,7 +124,7 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
     - It is real 3D: the places and animals were modelled and lit in Blender. Every lamp group of a place was lit on its own, so the music really plays the lamps: the walls, the wet asphalt and the fur of the cats change with them. Bands, single notes, kicks, snares and drops move signs, water, loudspeakers, straps, umbrellas and fish.
     - One place becomes the next in seven ways, and both go on living while it happens: through a shop window, a puddle or an umbrella, as rings of a record, as neon outlines, drawn by a laser, in the dark, or as a broken picture.
   - Things that happen stay for the rest of the song and are new in the next one. Guests, weather, order and camera change every time.
-  - Told on a thread of their own, only while the overlay is open and focused, and gone from memory when it closes (`crates/ui-app/src/tale`). Pixel and Goth are drawn in software at about 270 lines; Stars writes a list of ink marks that the graphics card prints as sharp as the screen is (`tale/heavens`). These three ship nothing but code. The neon quarter (`tale/neon`) brings 16 MB of models and baked light, needs OpenGL 3.1 or OpenGL ES 3, measures how long the graphics card takes and draws fewer pixels when that is too long. Its art is made by scripts (`tools/neon-art`), with surfaces from [Poly Haven](https://polyhaven.com) (CC0). 60 pictures per second on `Vivid`, 30 on `Dynamic`, 20 on `Subtle`. Toggle: **Settings → Look → Stories for synth, pixel, goth and film music** (off by default).
+  - Told on a thread of their own, only while the overlay is open and focused, and gone from memory when it closes (`crates/ui-app/src/tale`). Pixel and Goth are drawn in software at about 270 lines; Stars writes a list of ink marks that the graphics card prints as sharp as the screen is (`tale/heavens`). These three ship nothing but code. The neon quarter (`tale/neon`) has 16 MB of models and baked light that are downloaded once, needs OpenGL 3.1 or OpenGL ES 3, measures how long the graphics card takes and draws fewer pixels when that is too long. Its art is made by scripts (`tools/neon-art`), with surfaces from [Poly Haven](https://polyhaven.com) (CC0). 60 pictures per second on `Vivid`, 30 on `Dynamic`, 20 on `Subtle`.
 - **Clickable Artist Pages**:
   - Click any artist link (Player Bar, Karaoke stage, Discover, Search, Liked Songs, Playlists/Albums, Queue) to open full YouTube Music Artist pages with hero banners, subscriber counts, expandable bio, **Top Songs** (*See all songs*), **Albums**, **Singles & EPs**, and **Fans Might Also Like**.
 - **Interactive UI Polish**:
@@ -124,7 +137,7 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
   - Dual-source zero-API-key pipeline: YouTube Music timed lyrics (`ANDROID_MUSIC`) with automatic fallback to [LRCLIB](https://lrclib.net) synced LRC lyrics and plain-text fallback. Names of video uploads are cleaned up first, a busy source is asked again, and found lyrics are kept on disk (`~/.cache/resona/lyrics` on Linux).
   - Full-stage Karaoke view and side panel with smooth intra-line progress fill, auto-centering scroll, click-to-seek, and `±0.25s` timing offset controls.
 - **Native OS Media Controls**: Pure-Rust MPRIS (`zbus`) on Linux and native Windows SMTC (`HWND`) on Windows 10/11 for hardware media keys and OS now-playing overlays.
-- **Modular 4-Crate Workspace**:
+- **Modular 5-Crate Workspace**:
   - `crates/ytm-core`: Shared domain models, errors, and `StreamResolver` trait.
   - `crates/ytm-api`: InnerTube API client, one-click isolated-browser Google sign-in + manual Cookie/cURL fallback + `SAPISIDHASH`, stream resolver, and dual-source lyrics.
   - `crates/audio-engine`: Bounded 8 MiB HTTP source, `symphonia` decoder, lock-free `rtrb` audio ring buffer, Linux/Windows audio output, and OS media controls.
@@ -136,7 +149,7 @@ Installs `/usr/bin/resona`, `/usr/share/applications/resona.desktop`, and `hicol
 
 Guest mode works immediately out of the box for **Discover / Explore**, **Search**, **Artist Pages**, **Radio Queue**, **Playback**, and **Live Karaoke Lyrics**.
 
-To access **Liked Songs**, **Library Playlists**, and **Like / Dislike** ratings, click **Sign in with Google** in the sidebar:
+To access **Liked Songs**, **Library Playlists**, and **Like / Dislike** ratings, press **Sign in with Google** at the first start, or **Sign in** in **Settings → Account** later:
 
 1. **One-Click Browser Sign-In (Recommended):** Click **Continue in Chrome / Edge / Firefox** — Resona opens a clean, isolated temporary login window (supporting native & Flatpak Chrome/Edge/Brave/Chromium and Firefox on Linux and Windows). Sign in to your Google account as normal, and the window automatically closes, wipes its temporary profile, and connects your library.
 2. **Manual Paste Fallback (Advanced):** Press **Sign in by hand** in the sign-in dialog if you prefer pasting a DevTools `Copy as cURL`, `Copy as fetch`, or `Cookie` header.
@@ -144,8 +157,8 @@ To access **Liked Songs**, **Library Playlists**, and **Like / Dislike** ratings
 **Zero spyware / zero browser snooping guarantee:**
 - Resona **never** accesses your personal browser profiles, saved passwords, browsing history, DPAPI blobs, or OS keyrings — one-click sign-in strictly uses a brand-new temporary directory created for that login and deleted immediately afterward.
 - Your session is verified against `music.youtube.com/youtubei/v1/account/account_menu` and stored locally at your OS config directory (`session.json`, restricted to `0o700` dir / `0o600` file permissions on Unix; automatically migrates existing legacy `yt-music-fast` sessions).
-- Network traffic is strictly limited to `music.youtube.com`, `www.youtube.com`, `googlevideo.com`, `lrclib.net`, YouTube thumbnail hosts, and `api.github.com` / `github.com` for release checks and updates (plus loopback `127.0.0.1` CDP only while a Chromium login popup is open).
-- Click **Sign Out** in the sidebar at any time to immediately clear memory and delete `session.json` from disk.
+- Network traffic is strictly limited to `music.youtube.com`, `www.youtube.com`, `googlevideo.com`, `lrclib.net`, YouTube thumbnail hosts, and `api.github.com` / `github.com` for release checks, updates and style files (plus loopback `127.0.0.1` CDP only while a Chromium login popup is open).
+- Click **Sign out** in **Settings → Account** at any time to immediately clear memory and delete `session.json` from disk.
 
 ---
 
@@ -180,7 +193,11 @@ cargo build --release --target x86_64-pc-windows-gnullvm
 # Output: target/x86_64-pc-windows-gnullvm/release/resona.exe (with embedded resona.ico & VERSIONINFO)
 ```
 
-### Live API Smoke Test (Optional)
+### Files for a Release
+
+`cargo build --profile dist` makes the smallest program (about 3 MB less than `--release`, but it takes longer). When a style file has changed, run `tools/styles/publish.sh` **before** the release, see [`tools/styles`](tools/styles/README.md).
+
+### Live API Smoke Tests (Optional)
 
 ```bash
 cargo test -p ytm-api -- --ignored --nocapture
@@ -201,6 +218,7 @@ Active whenever no text field is focused:
 | `M` | Mute / Unmute |
 | `L` | Toggle Live Karaoke Lyrics view |
 | `H` | Hide or show the controls in full screen |
+| `S` | Change the style in full screen |
 | `Q` | Toggle Up Next Queue drawer |
 | `Alt+Left` / `Alt+Right` | Navigate Back / Forward through page history |
 | `Tab` | Hide or show the menu |
@@ -220,7 +238,7 @@ OPTIONS:
     --install                                                                       Register Resona as a native desktop app
     --uninstall                                                                     Remove desktop registration, shortcuts, and installed binary
     --screenshot <path>                                                             Render, save PNG screenshot, and exit
-    --demo-view <home|explore|liked|playlists|playlist|guest|search|karaoke|artwork|watch|watch-idle|artist|auth|style|queue|lyrics-panel|settings|settings-<sound|app|account|keys|about>|bars>
+    --demo-view <home|explore|liked|playlists|playlist|guest|search|karaoke|artwork|watch|watch-idle|artist|auth|queue|lyrics-panel|settings|settings-<sound|app|account|keys|about>|bars>
                                                                                     Seed deterministic demo data for UI preview
                                                                                     (bars: every progress bar style on one page, for recordings)
     --demo-cover <indigo|emerald|amber|crimson|magenta|cyan|violet|black|silver|teal>
@@ -228,14 +246,18 @@ OPTIONS:
     --demo-scrub-hover                                                              Show hovered scrub knob & timestamp pill in demo mode
     --demo-reactive                                                                 Preview with the music-reactive visuals switched on
     --demo-scale <0.85..1.50>                                                       Override UI scale factor for screenshots & previews
-    --demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|stars|pixel|goth|pop>
-                                                                                    Select the custom progress bar style
+    --demo-progress <paper|neon|stars|pixel|goth>
+                                                                                    Select the style
+    --demo-live <home|explore|liked|playlists|search=…|artist=…|list=…>
+                                                                                    Screenshot of a real page instead of demo data
     --demo-record <out.mp4|out/%03d.png>                                            Render the artwork overlay to a video or stills (needs ffmpeg)
     --demo-audio <file.wav>                                                         16-bit WAV that drives the recording
     --demo-from <secs> / --demo-to <secs> / --demo-fps <n>                          Range and frame rate of the recording
     --demo-seek <0..1>                                                              Where in a longer song the recording pretends to start
     --demo-size <WxH>                                                               Window size for demos & recordings
-    --demo-seed <0..1>                                                              Always tell the same story (Laser, Pixel, Goth, Stars)
+    --demo-resolution <540p|720p|1080p|1440p|full>                                  Resolution of the 3D scenes in recordings
+    --demo-update <version>                                                         Preview the update key as if this version was out
+    --demo-seed <0..1>                                                              Always tell the same story (Paper, Neon, Stars, Pixel, Goth)
     -V, --version                                                                   Print version information
     -h, --help                                                                      Print help message
 ```

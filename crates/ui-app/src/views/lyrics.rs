@@ -76,7 +76,7 @@ fn render_record_column(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalett
     let side = 198.0;
     ui.add_space(8.0);
     let (rect, response) = ui.allocate_exact_size(vec2(side * 1.33, side), Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open full screen");
+    let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open full view");
     let hover_t = anim::hover_t(ui.ctx(), response.id.with("h"), response.hovered());
     let cover = Rect::from_min_size(rect.min, Vec2::splat(side));
     let reactive = anim::reactive_frame(ui.ctx());

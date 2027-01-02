@@ -7,6 +7,7 @@ mod anim;
 mod app;
 mod art_cache;
 mod demo;
+mod easel;
 mod icons;
 mod install;
 mod kit;
@@ -14,7 +15,7 @@ mod media;
 mod progress_bar;
 mod recorder;
 mod single_instance;
-mod stage;
+mod style_files;
 mod tale;
 mod theme;
 mod tray;
@@ -26,15 +27,17 @@ use std::sync::Arc;
 
 use audio_engine::AudioEngineHandle;
 use raw_window_handle::HasWindowHandle;
-use tracing_subscriber::EnvFilter;
 use ytm_api::YtmClient;
+use tracing_subscriber::EnvFilter;
 use ytm_core::StreamResolver;
 
 use crate::app::{CliOptions, YtMusicApp};
 use crate::demo::{DemoCover, DemoView};
 use crate::progress_bar::ProgressGenre;
 use crate::single_instance::{AcquireOutcome, SingleInstanceGuard};
+use crate::theme::SceneResolution;
 
+#[allow(clippy::large_enum_variant)] // There is only ever one of them.
 enum ParseOutcome {
     Run(CliOptions),
     Install,
@@ -91,14 +94,14 @@ where
                 .ok_or_else(|| "missing view name after --demo-view".to_owned())?;
             let view = DemoView::parse(&val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, playlist, guest, search, karaoke, artwork, watch, watch-idle, artist, auth, style, queue, lyrics-panel, settings, settings-<sound|app|account|keys|about>, or bars"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, playlist, guest, search, karaoke, artwork, watch, watch-idle, styles, artist, auth, welcome, queue, lyrics-panel, settings, settings-<sound|app|account|keys|about>, or bars"
                 )
             })?;
             opts.demo_view = Some(view);
         } else if let Some(val) = arg.strip_prefix("--demo-view=") {
             let view = DemoView::parse(val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, playlist, guest, search, karaoke, artwork, watch, watch-idle, artist, auth, style, queue, lyrics-panel, settings, settings-<sound|app|account|keys|about>, or bars"
+                    "unknown --demo-view '{val}'; expected home, explore, liked, playlists, playlist, guest, search, karaoke, artwork, watch, watch-idle, styles, artist, auth, welcome, queue, lyrics-panel, settings, settings-<sound|app|account|keys|about>, or bars"
                 )
             })?;
             opts.demo_view = Some(view);
@@ -126,7 +129,7 @@ where
             opts.demo_scale = Some(parse_demo_scale(&val)?);
         } else if let Some(val) = arg.strip_prefix("--demo-scale=") {
             opts.demo_scale = Some(parse_demo_scale(val)?);
-        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-seek" | "--demo-seed" | "--demo-fps" | "--demo-size")) =
+        } else if let Some(name @ ("--demo-record" | "--demo-audio" | "--demo-from" | "--demo-to" | "--demo-seek" | "--demo-seed" | "--demo-fps" | "--demo-size" | "--demo-resolution" | "--demo-update" | "--demo-live")) =
             Some(arg.split('=').next().unwrap_or_default())
         {
             let val = match arg.split_once('=') {
@@ -148,6 +151,19 @@ where
                 opts.demo_size = Some([f32::from(w), f32::from(h)]);
                 continue;
             }
+            if name == "--demo-resolution" {
+                let known = SceneResolution::ALL.iter().copied().find(|r| r.display_name().eq_ignore_ascii_case(&val));
+                opts.demo_resolution = Some(known.ok_or_else(|| format!("invalid --demo-resolution '{val}'; expected e.g. 720p"))?);
+                continue;
+            }
+            if name == "--demo-update" {
+                opts.demo_update = Some(val);
+                continue;
+            }
+            if name == "--demo-live" {
+                opts.demo_live = Some(val);
+                continue;
+            }
             let rec = opts.record.get_or_insert_with(Default::default);
             match name {
                 "--demo-record" => rec.out = PathBuf::from(&val),
@@ -164,14 +180,14 @@ where
                 .ok_or_else(|| "missing style after --demo-progress".to_owned())?;
             let genre = ProgressGenre::parse_cli(&val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, stars, pixel, goth, or pop"
+                    "unknown --demo-progress '{val}'; expected {}", progress_bar::CLI_NAMES
                 )
             })?;
             opts.demo_progress = Some(genre);
         } else if let Some(val) = arg.strip_prefix("--demo-progress=") {
             let genre = ProgressGenre::parse_cli(val).ok_or_else(|| {
                 format!(
-                    "unknown --demo-progress '{val}'; expected vine, piano, lava, spark, water, tube, eq, laser, firefly, stars, pixel, goth, or pop"
+                    "unknown --demo-progress '{val}'; expected {}", progress_bar::CLI_NAMES
                 )
             })?;
             opts.demo_progress = Some(genre);
@@ -192,35 +208,42 @@ where
 
 fn print_usage() {
     println!(
-        "Resona v{} — Native YouTube Music Studio\n\n\
+        "Resona v{}, a player for YouTube Music\n\n\
          USAGE:\n\
          \tresona [OPTIONS]\n\n\
          OPTIONS:\n\
          \t--install                                                  Install desktop entry, icons & shortcuts\n\
          \t--uninstall                                                Remove desktop entry, icons & shortcuts\n\
          \t--screenshot <path>                                        Render, save PNG screenshot, and exit\n\
-         \t--demo-view <home|explore|liked|playlists|playlist|guest|search|karaoke|artwork|watch|watch-idle|artist|auth|style|queue|lyrics-panel|settings|bars>\n\
+         \t--demo-view <home|explore|liked|playlists|playlist|guest|search|karaoke|artwork|watch|watch-idle|styles|artist|auth|welcome|queue|lyrics-panel|settings|bars>\n\
          \t                                                           Seed deterministic demo data for UI preview\n\
          \t--demo-cover <indigo|emerald|amber|crimson|magenta|cyan|teal|violet|black|silver>\n\
          \t                                                           Override active demo album cover color\n\
          \t--demo-scrub-hover                                         Force scrub-bar hover preview for screenshots\n\
          \t--demo-reactive                                            Preview with music-reactive visuals switched on\n\
+         \t--demo-update <version>                                    Preview with this update waiting\n\
+         \t--demo-resolution <540p|720p|1080p|1440p|full>             Pixels of the full-screen scenes in previews\n\
+         \t--demo-live <home|explore|liked|playlists|search=…|artist=…|list=…>\n\
+         \t                                                           Screenshot of a real page instead of demo data\n\
          \t--demo-size <WxH>                                          Window size for screenshots and videos\n\
          \t--demo-scale <0.85..1.50>                                  Override UI scale factor for screenshots & previews\n\
-         \t--demo-progress <vine|piano|lava|spark|water|tube|eq|laser|firefly|stars|pixel|goth|pop>\n\
-         \t                                                           Override adaptive progress bar concept for previews\n\
+         \t--demo-progress <{}>\n\
+         \t                                                           Which animated progress bar and story to preview\n\
          \t--demo-record <video.mp4> --demo-audio <song.wav>          Render the artwork view for a song into a video (needs ffmpeg)\n\
          \t--demo-from <s> --demo-to <s> --demo-fps <n>\n\
          \t                                                           Part and frame rate of that video\n\
          \t--demo-seek <0..1>                                         Where in a longer song that video pretends to start\n\
-         \t--demo-seed <0..1>                                         Which of the many stories that video tells\n\
+         \t--demo-seed <0..1>                                         Which of the many stories, and which bar, that video shows\n\
          \t-V, --version                                              Print version information\n\
          \t-h, --help                                                 Print this help message",
-        updater::CURRENT_VERSION
+        updater::CURRENT_VERSION,
+        progress_bar::CLI_NAMES
     );
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The version before this one is about to close, and the files of the styles may still be in it.
+    let predecessor = updater::open_predecessor();
     let cli = match parse_cli_args(std::env::args()) {
         Ok(ParseOutcome::Run(opts)) => opts,
         Ok(ParseOutcome::Install) => match install::install_app() {
@@ -278,8 +301,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SingleInstanceGuard::disabled()
     };
 
-    updater::cleanup_old_binary_on_startup();
-
     // Compact 2-worker Tokio runtime for minimal idle footprint during gaming.
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -287,9 +308,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let rt_handle = rt.handle().clone();
+    if !is_ephemeral {
+        style_files::start(rt_handle.clone(), predecessor);
+    }
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Resona — Native YouTube Music")
+        .with_title("Resona")
         .with_app_id("resona")
         .with_inner_size(cli.demo_size.unwrap_or([1280.0, 760.0]))
         .with_min_inner_size(cli.demo_size.map_or([960.0, 620.0], |[w, h]| [w.min(960.0), h.min(620.0)]))
@@ -306,6 +330,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         native_options,
         Box::new(move |cc| {
             theme::configure_context(&cc.egui_ctx);
+            style_files::watch(&cc.egui_ctx);
 
             let window_handle = cc.window_handle().ok().map(|h| h.as_raw());
             let client = Arc::new(YtmClient::new()?);
@@ -364,14 +389,14 @@ mod tests {
     fn parses_equals_syntax_install_flags_and_rejects_invalid_demo_view() {
         let out = parse_cli_args([
             "resona".into(),
-            "--demo-view=style".into(),
+            "--demo-view=queue".into(),
             "--demo-cover=silver".into(),
             "--screenshot=/tmp/a.png".into(),
         ])
         .expect("parse = syntax");
         match out {
             ParseOutcome::Run(opts) => {
-                assert_eq!(opts.demo_view, Some(DemoView::Style));
+                assert_eq!(opts.demo_view, Some(DemoView::Queue));
                 assert_eq!(opts.demo_cover, Some(DemoCover::Silver));
                 assert_eq!(opts.screenshot, Some(PathBuf::from("/tmp/a.png")));
                 assert!(!opts.demo_scrub_hover);

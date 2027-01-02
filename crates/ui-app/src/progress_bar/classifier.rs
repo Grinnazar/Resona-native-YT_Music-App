@@ -3,35 +3,28 @@ use serde::{Deserialize, Serialize};
 use ytm_api::TrackMetaHints;
 use ytm_core::Track;
 
-/// The looks of the custom progress bar, one per family of music.
+/// The family of music a song belongs to. Five of them tell a story in full screen, and the same five
+/// have an animated progress bar in the style of that story.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ProgressGenre {
-    /// 01 · Calm / Ambient — a garden that grows with the song
     CalmAmbient,
-    /// 02 · Classical / Piano — a keyboard playing the real notes
     ClassicalPiano,
-    /// 03 · Metal / Hard Rock — molten rock
+    /// Rock and metal: a warrior cut from paper
     MetalHardRock,
-    /// 04 · Electronic / EDM — lightning
     ElectronicEdm,
-    /// 05 · Lo-Fi / Chillhop — a pond in the rain
     LofiChillhop,
-    /// 06 · Jazz / Soul — a glowing tube and smoke
     JazzSoul,
-    /// 07 · Hip-Hop / Rap / Trap — chrome pistons on 808 hydraulics
     HipHopTrap,
-    /// 08 · Synthwave / Retro — laser over a neon landscape
-    #[default]
+    /// Synthwave: a town of neon signs at night
     SynthwaveRetro,
-    /// 09 · Acoustic / Folk — strings, grass and fireflies
     AcousticFolk,
-    /// 10 · Cinematic / Score — constellations and star dust
+    /// Film music: the star carrier, printed with ink
     CinematicScore,
-    /// 11 · Chiptune / 8-bit — a ship on a pixel sea
+    /// Chiptunes: a ship on a pixel sea
     ChiptunePixel,
-    /// 12 · Goth / Darkwave / Emo — candles in graveyard fog
+    /// Goth and darkwave: a girl with a lantern in a foggy graveyard
     GothDarkwave,
-    /// 13 · Pop / K-Pop / Latin — jelly, bubbles and confetti
+    #[default]
     PopDance,
 }
 
@@ -52,14 +45,18 @@ impl ProgressGenre {
         Self::PopDance,
     ];
 
+    /// Those with an animated progress bar, in the order of the settings.
+    pub const BARS: [Self; 5] =
+        [Self::MetalHardRock, Self::SynthwaveRetro, Self::CinematicScore, Self::ChiptunePixel, Self::GothDarkwave];
+
     /// Position in [`Self::ALL`].
     pub const fn index(self) -> usize {
         self as usize
     }
 
-    /// Styles with a strong flavour of their own are only used when something speaks for them.
-    const fn suits_unknown_songs(self) -> bool {
-        !matches!(self, Self::ChiptunePixel | Self::GothDarkwave)
+    /// Position in [`Self::BARS`]. Songs of all other families get the plain slider.
+    pub fn bar(self) -> Option<usize> {
+        Self::BARS.iter().position(|b| *b == self)
     }
 
     pub const fn from_index(idx: usize) -> Self {
@@ -68,81 +65,54 @@ impl ProgressGenre {
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::CalmAmbient => "Garden",
-            Self::ClassicalPiano => "Piano",
-            Self::MetalHardRock => "Lava",
-            Self::ElectronicEdm => "Electric",
-            Self::LofiChillhop => "Water",
-            Self::JazzSoul => "Smoke",
-            Self::HipHopTrap => "808",
-            Self::SynthwaveRetro => "Laser",
-            Self::AcousticFolk => "Firefly",
+            Self::MetalHardRock => "Paper",
+            Self::SynthwaveRetro => "Neon",
             Self::CinematicScore => "Stars",
             Self::ChiptunePixel => "Pixel",
             Self::GothDarkwave => "Goth",
-            Self::PopDance => "Candy",
+            _ => "Plain",
         }
     }
 
-    pub const fn display_name(self) -> &'static str {
+    /// What happens in the full-screen story.
+    pub const fn story(self) -> &'static str {
         match self {
-            Self::CalmAmbient => "01 · Calm / Ambient — Growing Garden",
-            Self::ClassicalPiano => "02 · Classical / Piano — Playing Keys",
-            Self::MetalHardRock => "03 · Metal / Hard Rock — Molten Lava",
-            Self::ElectronicEdm => "04 · Electronic / EDM — Lightning",
-            Self::LofiChillhop => "05 · Lo-Fi / Chillhop — Pond in the Rain",
-            Self::JazzSoul => "06 · Jazz / Soul — Tube Glow & Smoke",
-            Self::HipHopTrap => "07 · Hip-Hop / Rap / Trap — 808 Hydraulics",
-            Self::SynthwaveRetro => "08 · Synthwave / Retro — Neon Laser Drive",
-            Self::AcousticFolk => "09 · Acoustic / Folk — Firefly Meadow",
-            Self::CinematicScore => "10 · Cinematic / Score — Constellation",
-            Self::ChiptunePixel => "11 · Chiptune / 8-Bit — Pixel Sea",
-            Self::GothDarkwave => "12 · Goth / Darkwave / Emo — Candle Fog",
-            Self::PopDance => "13 · Pop / K-Pop / Latin — Jelly Candy",
+            Self::MetalHardRock => "A warrior cut from paper climbs a mountain.",
+            Self::SynthwaveRetro => "A night in a town of neon signs.",
+            Self::CinematicScore => "A journey with a fallen star, painted in ink.",
+            Self::ChiptunePixel => "A ship on a sea of big pixels.",
+            Self::GothDarkwave => "A graveyard at night, in pixels.",
+            _ => "The cover with its record and a plain slider.",
         }
     }
 
     /// Colour of the light around the playhead.
     pub const fn playhead_glow(self) -> Color32 {
         match self {
-            Self::CalmAmbient => Color32::from_rgb(0x4A, 0xDE, 0x80),
-            Self::ClassicalPiano => Color32::from_rgb(0xFB, 0xBF, 0x24),
-            Self::MetalHardRock => Color32::from_rgb(0xFF, 0x6A, 0x22),
-            Self::ElectronicEdm => Color32::from_rgb(0x38, 0xBD, 0xF8),
-            Self::LofiChillhop => Color32::from_rgb(0x2D, 0xD4, 0xBF),
-            Self::JazzSoul => Color32::from_rgb(0xFB, 0xBF, 0x24),
-            Self::HipHopTrap => Color32::from_rgb(0xFF, 0x3B, 0x5C),
-            Self::SynthwaveRetro => Color32::from_rgb(0x06, 0xB6, 0xD4),
-            Self::AcousticFolk => Color32::from_rgb(0xFB, 0xBF, 0x24),
-            Self::CinematicScore => Color32::from_rgb(0xA7, 0x8B, 0xFA),
+            Self::MetalHardRock => Color32::from_rgb(0xE8, 0x4A, 0x2A),
+            Self::SynthwaveRetro => Color32::from_rgb(0xFF, 0x4F, 0xB4),
+            Self::CinematicScore => Color32::from_rgb(0xFF, 0xE0, 0x94),
             Self::ChiptunePixel => Color32::from_rgb(0xFF, 0x9D, 0x3C),
             Self::GothDarkwave => Color32::from_rgb(0xE8, 0x79, 0xB9),
-            Self::PopDance => Color32::from_rgb(0xFF, 0x6F, 0xB5),
+            _ => Color32::from_rgb(0xFF, 0xF8, 0xEC),
         }
     }
 
     /// Parses CLI `--demo-progress` values cleanly.
     pub fn parse_cli(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "1" | "01" | "vine" | "garden" | "calm" | "ambient" => Some(Self::CalmAmbient),
-            "2" | "02" | "piano" | "classical" | "keys" => Some(Self::ClassicalPiano),
-            "3" | "03" | "lava" | "metal" | "rock" | "magma" => Some(Self::MetalHardRock),
-            "4" | "04" | "spark" | "electric" | "edm" | "electronic" => Some(Self::ElectronicEdm),
-            "5" | "05" | "water" | "lofi" | "lo-fi" | "chillhop" => Some(Self::LofiChillhop),
-            "6" | "06" | "tube" | "smoke" | "jazz" | "soul" => Some(Self::JazzSoul),
-            "7" | "07" | "eq" | "808" | "bass" | "hiphop" | "hip-hop" | "rap" | "trap" => Some(Self::HipHopTrap),
-            "8" | "08" | "laser" | "synthwave" | "retro" | "neon" => Some(Self::SynthwaveRetro),
-            "9" | "09" | "firefly" | "meadow" | "acoustic" | "folk" => Some(Self::AcousticFolk),
-            "10" | "constellation" | "stars" | "space" | "cinematic" | "score" => {
-                Some(Self::CinematicScore)
-            }
-            "11" | "pixel" | "chiptune" | "8bit" | "8-bit" => Some(Self::ChiptunePixel),
-            "12" | "goth" | "darkwave" | "emo" | "fog" => Some(Self::GothDarkwave),
-            "13" | "pop" | "candy" | "jelly" | "k-pop" | "kpop" => Some(Self::PopDance),
+            "paper" | "saga" | "lava" | "metal" | "rock" => Some(Self::MetalHardRock),
+            "neon" | "laser" | "synthwave" | "retro" => Some(Self::SynthwaveRetro),
+            "stars" | "space" | "cinematic" | "score" => Some(Self::CinematicScore),
+            "pixel" | "chiptune" | "8bit" | "8-bit" => Some(Self::ChiptunePixel),
+            "goth" | "darkwave" | "emo" | "fog" => Some(Self::GothDarkwave),
             _ => None,
         }
     }
 }
+
+/// What `--demo-progress` understands.
+pub const CLI_NAMES: &str = "paper|neon|stars|pixel|goth";
 
 /// User preference for custom progress bar style (`Auto` classifies every song at start).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -153,11 +123,11 @@ pub enum ProgressBarStyle {
 }
 
 impl ProgressBarStyle {
-    #[allow(dead_code)]
-    pub const fn short_label(self) -> &'static str {
+    /// Some looks are gone. Whoever had chosen one of them gets the one that fits the song.
+    pub fn known(self) -> Self {
         match self {
-            Self::Auto => "Auto",
-            Self::Fixed(g) => g.short_label(),
+            Self::Fixed(g) if g.bar().is_none() => Self::Auto,
+            _ => self,
         }
     }
 }
@@ -847,19 +817,13 @@ pub fn classify_track(
             seed,
         }
     } else {
-        // Ambiguous metadata: start with a varied but deterministic style, so unknown tracks do not
-        // all look the same, and let the first seconds of audio decide.
-        let general: Vec<ProgressGenre> = ProgressGenre::ALL.iter().copied().filter(|g| g.suits_unknown_songs()).collect();
-        ClassificationOutcome {
-            genre: general[(seed_hash as usize) % general.len()],
-            confident: false,
-            seed,
-        }
+        // Nothing speaks for one of them yet: the first seconds of audio decide.
+        ClassificationOutcome { genre: ProgressGenre::default(), confident: false, seed }
     }
 }
 
 /// Accumulated real-time audio features collected during the first ~2.5s of an unconfident track
-/// so songs with minimal/opaque metadata still receive an acoustically matched progress style.
+/// so songs with minimal/opaque metadata still find the family they sound like.
 #[derive(Debug, Clone, Default)]
 pub struct EarlyAudioAccumulator {
     pub samples: u32,
@@ -1066,20 +1030,30 @@ mod tests {
     }
 
     #[test]
-    fn unknown_songs_never_start_as_pixel_art_or_graveyard() {
-        for i in 0..400 {
+    fn unknown_songs_start_with_the_plain_slider() {
+        for i in 0..40 {
             let out = classify_track(&mk_track(&format!("Xyz {i}"), "Qrst", None), None, None);
-            assert!(!out.confident && out.genre.suits_unknown_songs(), "{:?}", out.genre);
+            assert!(!out.confident && out.genre.bar().is_none(), "{:?}", out.genre);
         }
     }
 
     #[test]
-    fn every_style_has_its_own_index_and_command_line_name() {
+    fn exactly_the_families_with_a_story_have_a_bar_and_a_command_line_name() {
         for (i, g) in ProgressGenre::ALL.iter().enumerate() {
             assert_eq!(g.index(), i);
-            assert_eq!(ProgressGenre::parse_cli(&(i + 1).to_string()), Some(*g));
-            assert!(g.display_name().starts_with(&format!("{:02} · ", i + 1)));
+            assert_eq!(g.bar().is_some(), crate::tale::Theme::of(*g).is_some(), "{g:?}");
         }
+        for (name, g) in CLI_NAMES.split('|').zip(ProgressGenre::BARS) {
+            assert_eq!(ProgressGenre::parse_cli(name), Some(g));
+        }
+    }
+
+    #[test]
+    fn a_chosen_look_that_is_gone_becomes_the_one_that_fits_the_song() {
+        let read = |s: &str| serde_json::from_str::<ProgressBarStyle>(s).expect("still readable").known();
+        assert_eq!(read(r#"{"Fixed":"LofiChillhop"}"#), ProgressBarStyle::Auto);
+        assert_eq!(read(r#"{"Fixed":"MetalHardRock"}"#), ProgressBarStyle::Fixed(ProgressGenre::MetalHardRock));
+        assert_eq!(read(r#""Auto""#), ProgressBarStyle::Auto);
     }
 
     #[test]

@@ -2,6 +2,7 @@ pub mod artist;
 pub mod artwork_overlay;
 pub mod auth_modal;
 pub mod bar_gallery;
+mod boxes;
 pub mod explore;
 pub mod home;
 pub mod liked;
@@ -13,6 +14,8 @@ pub mod queue;
 pub mod search;
 pub mod settings;
 pub mod sidebar;
+pub mod style_picker;
+pub mod welcome;
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText,
@@ -21,7 +24,7 @@ use egui::{
 use ytm_core::{ArtistRef, ArtistSummary, LikeStatus, PlaybackStatus, PlaylistSummary, Track};
 
 use crate::anim;
-use crate::app::{NavTab, UiAction, YtMusicApp};
+use crate::app::{NavTab, UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::kit::{self, Label, Tone, Weight, ink};
 use crate::media;
@@ -37,8 +40,17 @@ pub const SCROLLBAR_ROOM: f32 = 8.0;
 pub fn render_nav_history_buttons(app: &YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
     ui.spacing_mut().item_spacing.x = 5.0;
-    if app.settings.sidebar_collapsed && kit::icon_key(ui, &palette, Icon::PanelOpen, 34.0, 16.0, false, "Show menu (Tab)").clicked() {
-        actions.push(UiAction::ToggleSidebar);
+    if app.settings.sidebar_collapsed {
+        let menu = kit::icon_key(ui, &palette, Icon::PanelOpen, 34.0, 16.0, false, "Show menu (Tab)");
+        if let UpdateUiStatus::Available(release) = &app.update_status {
+            // The key that brings the update is behind this one.
+            let flash = anim::attention(ui.ctx(), egui::Id::new(("update_dot", &release.version)), 2, 30.0);
+            let at = menu.rect.right_top() + vec2(-3.0, 3.0);
+            ui.painter().circle_filled(at, 6.0 + 2.5 * flash, theme::blend_rgb(palette.primary, kit::ink::CREAM, 0.4 * flash));
+        }
+        if menu.clicked() {
+            actions.push(UiAction::ToggleSidebar);
+        }
     }
     ui.add_enabled_ui(app.can_go_back(), |ui| {
         if kit::icon_key(ui, &palette, Icon::Back, 34.0, 15.0, false, "Back (Alt+Left)").clicked() {
@@ -242,9 +254,9 @@ pub fn render_track_context_menu(ui: &mut Ui, track: &Track, actions: &mut Vec<U
 // Covers on the wall
 // ============================================================================
 
-/// One place on a shelf: a cover plus room for the record behind it.
-pub const CARD_W: f32 = 178.0;
-pub const CARD_GAP: f32 = 12.0;
+/// One place on a shelf: a cover plus room for the carrier looking out behind it.
+pub const CARD_W: f32 = 196.0;
+pub const CARD_GAP: f32 = 14.0;
 pub const CARD_H: f32 = 214.0;
 const COVER: f32 = 158.0;
 
@@ -487,9 +499,9 @@ fn paint_hero_art(app: &mut YtMusicApp, ui: &Ui, rect: Rect, palette: &AlbumPale
             kit::paint_record(ui.painter(), disc, side * 0.475, label, kit::record_turn(ui.ctx(), playing));
             paint_sleeve(app, ui, cover, url, seed, 0.4);
         }
-        HeroArt::Mixtape { url, seed, playing } => media::paint_mixtape(app, ui, cover, url, seed, palette, 0.0, kit::record_turn(ui.ctx(), playing)),
+        HeroArt::Mixtape { url, seed, playing } => media::paint_mixtape(app, ui, cover, url, seed, palette, 0.35, kit::record_turn(ui.ctx(), playing)),
         HeroArt::Album { url, seed } => media::paint_album(app, ui, cover, url, seed, 0.4, 1.6),
-        HeroArt::Liked { playing } => media::paint_liked(ui.painter(), cover, 0.0, kit::record_turn(ui.ctx(), playing)),
+        HeroArt::Liked { playing } => media::paint_liked(ui.painter(), cover, 0.35, kit::record_turn(ui.ctx(), playing)),
     }
 }
 
@@ -526,7 +538,7 @@ pub fn hero(
         * match art {
             HeroArt::Record { .. } => 0.38,
             HeroArt::Album { .. } => 0.28,
-            HeroArt::Mixtape { .. } | HeroArt::Liked { .. } => 0.10,
+            HeroArt::Mixtape { .. } | HeroArt::Liked { .. } => media::TAPE_OUT + 0.025,
         };
     let out = kit::poster_frame(ui, palette, Margin::same(22), None, |ui| {
         ui.set_width(width - 44.0);
@@ -663,37 +675,27 @@ pub fn play_from(tracks: &[Track], index: usize) -> UiAction {
     UiAction::PlayTrack { track: tracks[index].clone(), queue: tracks.to_vec(), index }
 }
 
-/// How far the corner of a pass leaves its card in the widest swing.
-const SWING_ROOM: f32 = 26.0;
-
-/// An artist: a backstage pass that swings when the pointer brushes it.
+/// An artist: a round portrait in a dark record rim, with name and detail centred below.
 pub fn render_artist_card(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, actions: &mut Vec<UiAction>) {
     let palette = app.palette();
-    let width = 138.0;
     let (rect, response) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Artist: {}", artist.name)));
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let hovered = response.hovered() || response.has_focus();
-        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_h"), hovered, 0.18);
+        let hovered = ui.rect_contains_pointer(rect) || response.has_focus();
+        let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_h"), hovered, 0.20);
+        let light_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_light"), hovered, 0.55);
         let push = if response.is_pointer_button_down_on() { 2.0 } else { 0.0 };
-        let pass = Rect::from_min_size(rect.min + vec2(12.0, 6.0 + width * media::PASS_STRAP + push), vec2(width, media::pass_height(width, true)));
-        let touched = ui.rect_contains_pointer(pass);
-        let angle = media::swing(ui.ctx(), response.id.with("swing"), touched);
+        let radius = COVER * 0.5;
+        let center = pos2(rect.center().x, rect.min.y + 6.0 - 2.0 * hover_t + push + radius);
+        media::paint_artist(app, ui, center, radius, artist.thumbnail_url.as_deref(), &artist.browse_id, &palette, hover_t, light_t);
+
+        let text_w = rect.width() - 8.0;
+        let title_top = rect.min.y + COVER + 14.0;
+        let title_rect = kit::paint_line(ui, pos2(rect.center().x, title_top), egui::Align2::CENTER_TOP, &artist.name, kit::bold(14.5), theme::TEXT_PRIMARY, text_w);
         let about = if artist.subtitle.is_empty() { "Artist".to_owned() } else { plain_facts(&artist.subtitle) };
-        // A pass that hangs fully in view may swing out over the end of its shelf.
-        let clip = ui.clip_rect();
-        let mut room = clip;
-        if rect.min.x >= clip.min.x {
-            room.min.x -= SWING_ROOM;
-        }
-        if rect.max.x <= clip.max.x {
-            room.max.x += SWING_ROOM;
-        }
-        ui.set_clip_rect(room);
-        media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, Some((&artist.name, &about)), &palette, hover_t, angle);
-        ui.set_clip_rect(clip);
+        kit::paint_line(ui, pos2(rect.center().x, title_rect.max.y + 2.0), egui::Align2::CENTER_TOP, &about, FontId::proportional(13.0), theme::TEXT_SECONDARY, text_w);
     }
 
     if response.clicked() {

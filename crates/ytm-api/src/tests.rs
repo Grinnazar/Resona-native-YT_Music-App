@@ -395,6 +395,33 @@ fn parses_home_feed_fixture_with_two_row_and_list_items() {
 }
 
 #[test]
+fn an_artist_on_a_home_shelf_is_not_a_playlist() {
+    let card = |id: &str, page: &str, title: &str, about: &str| {
+        json!({ "musicTwoRowItemRenderer": {
+            "title": { "runs": [{ "text": title }] },
+            "subtitle": { "runs": [{ "text": about }] },
+            "navigationEndpoint": { "browseEndpoint": {
+                "browseId": id,
+                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": page } }
+            } }
+        } })
+    };
+    let payload = json!({ "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+        "sectionListRenderer": { "contents": [{ "musicCarouselShelfRenderer": {
+            "contents": [
+                card("UCfoxes", "MUSIC_PAGE_TYPE_ARTIST", "The Foxes", "10.1K subscribers"),
+                card("UCsomebody", "MUSIC_PAGE_TYPE_USER_CHANNEL", "Somebody", "12 subscribers"),
+                card("VLPL1", "MUSIC_PAGE_TYPE_PLAYLIST", "Road trip", "A Label • 9.2M views"),
+            ]
+        } }] }
+    } } }] } } });
+    let items = parse_home_feed_response(&payload).sections.remove(0).items;
+    assert!(matches!(&items[0], HomeItem::Artist(a) if a.browse_id == "UCfoxes" && a.name == "The Foxes" && a.subtitle == "10.1K subscribers"));
+    assert!(matches!(&items[1], HomeItem::Artist(a) if a.browse_id == "UCsomebody"));
+    assert!(matches!(&items[2], HomeItem::Playlist(p) if p.browse_id == "VLPL1"));
+}
+
+#[test]
 fn parses_library_playlists_and_skips_new_playlist_tile() {
     let payload = json!({
         "contents": {

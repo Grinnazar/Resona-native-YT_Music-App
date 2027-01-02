@@ -6,6 +6,7 @@ out vec4 frag;
 uniform sampler2D u_rows;    // lines of numbers, 256 per row
 uniform sampler2D u_field;   // smooth grid (liquid, smoke)
 uniform sampler2D u_pixels;  // pixel art
+uniform sampler2D u_sheet;   // cut-outs of the story
 uniform vec4 u[12];
 
 #define BAR_W   u[0].x
@@ -78,8 +79,6 @@ vec4 row(int line, float t) {
     return mix(texelFetch(u_rows, ivec2(i, line), 0), texelFetch(u_rows, ivec2(min(i + 1, 255), line), 0), fract(f));
 }
 
-vec4 row_at(int line, int i) { return texelFetch(u_rows, ivec2(i, line), 0); }
-
 // Field value at a point, smoother than plain linear filtering.
 vec4 field(vec2 p) {
     vec2 size = vec2(textureSize(u_field, 0));
@@ -103,26 +102,8 @@ float box(vec2 p, vec2 b, float r) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
-float segment(vec2 p, vec2 a, vec2 b) {
-    vec2 pa = p - a, ba = b - a;
-    return length(pa - ba * sat(dot(pa, ba) / max(dot(ba, ba), 1e-6)));
-}
-
 // 1 inside of a shape, 0 outside, with a clean edge at any screen resolution.
 float cover(float distance) { return sat(0.5 - distance / PX); }
-
-vec3 hue(float h) {
-    return sat3(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
-}
-
-// Glow of hot things: dark red, orange, yellow, white.
-vec3 blackbody(float t) {
-    t = clamp(t, 0.0, 1.4);
-    if (t < 0.25) return mix(vec3(0.14, 0.03, 0.02), vec3(0.75, 0.12, 0.03), t / 0.25);
-    if (t < 0.55) return mix(vec3(0.75, 0.12, 0.03), vec3(1.0, 0.42, 0.06), (t - 0.25) / 0.30);
-    if (t < 0.88) return mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.78, 0.24), (t - 0.55) / 0.33);
-    return mix(vec3(1.0, 0.78, 0.24), vec3(1.0, 0.97, 0.82), sat((t - 0.88) / 0.32));
-}
 
 // Fades out towards the border of the drawing area, so nothing ever ends in a straight cut.
 float border_fade() {

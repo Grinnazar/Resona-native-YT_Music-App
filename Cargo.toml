@@ -19,6 +19,73 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# For the files on the release page: 3 MB smaller, but slow to build.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+
+# These run now and then, never once per frame or sample: small matters more than fast.
+[profile.release.package.boa_engine]
+opt-level = "s"
+[profile.release.package.boa_parser]
+opt-level = "s"
+[profile.release.package.boa_ast]
+opt-level = "s"
+[profile.release.package.boa_interner]
+opt-level = "s"
+[profile.release.package.boa_string]
+opt-level = "s"
+[profile.release.package.boa_gc]
+opt-level = "s"
+[profile.release.package.regress]
+opt-level = "s"
+[profile.release.package.zbus]
+opt-level = "s"
+[profile.release.package.zbus_names]
+opt-level = "s"
+[profile.release.package.zvariant]
+opt-level = "s"
+[profile.release.package.ksni]
+opt-level = "s"
+[profile.release.package.ron]
+opt-level = "s"
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "s"
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+[profile.release.package.accesskit_winit]
+opt-level = "s"
+[profile.release.package.winit]
+opt-level = "s"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "s"
+[profile.release.package.wayland-client]
+opt-level = "s"
+[profile.release.package.wayland-protocols]
+opt-level = "s"
+[profile.release.package.reqwest]
+opt-level = "s"
+[profile.release.package.hyper]
+opt-level = "s"
+[profile.release.package.hyper-util]
+opt-level = "s"
+[profile.release.package.h2]
+opt-level = "s"
+[profile.release.package.rustls]
+opt-level = "s"
+[profile.release.package.regex-automata]
+opt-level = "s"
+[profile.release.package.regex-syntax]
+opt-level = "s"
+[profile.release.package.rusqlite]
+opt-level = "s"
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+
 [workspace.dependencies]
 ytm-core = { path = "crates/ytm-core" }
 ytm-api = { path = "crates/ytm-api" }
@@ -55,11 +122,10 @@ eframe = { version = "0.33", default-features = false, features = ["accesskit", 
 egui = "0.33"
 # Places and creatures of the neon story are packed
 flate2 = "1"
+# Finds the files of the styles in an older version of the app
+memchr = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
-
-# Hair physics of the metal stage (pure Rust; no SIMD, threads or collision extras needed)
-rapier2d = { version = "0.36", default-features = false, features = ["dim2", "f32", "std"] }
 
 # System tray (pure-Rust D-Bus SNI on Linux via ksni; pure Win32 on Windows via tray-icon)
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }

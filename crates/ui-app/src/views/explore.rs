@@ -117,6 +117,7 @@ fn render_spotlight(app: &mut YtMusicApp, ui: &mut Ui, item: &HomeItem, label: &
     let width = ui.available_width() - 8.0;
     match item {
         HomeItem::Track(track) => views::render_song_poster(app, ui, track, width, label, actions),
+        HomeItem::Artist(artist) => views::search::render_top_artist(app, ui, artist, width, label, actions),
         HomeItem::Playlist(list) => {
             let room = app.palette();
             let palette = list.thumbnail_url.as_deref().and_then(|u| app.art_cache.ensure_palette(ui.ctx(), u)).unwrap_or(room);

@@ -1,5 +1,5 @@
 //! What was built in Blender: places with their baked light, and creatures with bones and movements.
-//! The files are written by the scripts in `tools/neon-art`.
+//! The files are written by the scripts in `tools/neon-art`, and [`crate::style_files`] has them.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -10,6 +10,7 @@ use serde::Deserialize;
 use super::film::GROUPS;
 use super::signs::{self, Signs};
 use super::space::{v3, Place, Quat, V3};
+use crate::style_files;
 
 /// Size of one corner in every file.
 pub const CORNER: usize = 32;
@@ -385,8 +386,8 @@ macro_rules! art {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Who { $($name),* }
         impl Who {
-            fn file(self) -> &'static [u8] {
-                match self { $(Who::$name => include_bytes!(concat!("../../../../../assets/neon/", $file, ".nm"))),* }
+            fn file(self) -> &'static str {
+                match self { $(Who::$name => concat!("neon/", $file, ".nm")),* }
             }
             #[cfg(test)]
             pub const ALL: &'static [Who] = &[$(Who::$name),*];
@@ -399,11 +400,8 @@ macro_rules! places {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Set { $($name),* }
         impl Set {
-            fn files(self) -> [&'static [u8]; 2] {
-                match self { $(Set::$name => [
-                    include_bytes!(concat!("../../../../../assets/neon/", $file, ".set")),
-                    include_bytes!(concat!("../../../../../assets/neon/", $file, ".light.webp")),
-                ]),* }
+            fn files(self) -> [&'static str; 2] {
+                match self { $(Set::$name => [concat!("neon/", $file, ".set"), concat!("neon/", $file, ".light.webp")]),* }
             }
             #[cfg(test)]
             pub const ALL: &'static [Set] = &[$(Set::$name),*];
@@ -448,14 +446,14 @@ pub const TILES: usize = 12;
 pub const PRINT: usize = 2048;
 
 fn paper() -> Result<Paper, String> {
-    let open = |b: &[u8]| image::load_from_memory(b).map_err(|e| e.to_string());
-    let sheet = open(include_bytes!("../../../../../assets/neon/tiles.webp"))?.into_luma8();
+    let open = |name| image::load_from_memory(&style_files::read(name)?).map_err(|e| e.to_string());
+    let sheet = open("neon/tiles.webp")?.into_luma8();
     if (sheet.width() as usize, sheet.height() as usize) != (TILE * 4, TILE * TILES) {
         return Err("tiles have the wrong size".into());
     }
     let px = sheet.as_raw();
     let tiles = (0..TILE * TILE * TILES * 4).map(|i| px[(i / 4 / TILE) * TILE * 4 + (i % 4) * TILE + (i / 4) % TILE]).collect();
-    let print = open(include_bytes!("../../../../../assets/neon/print.webp"))?.into_rgba8();
+    let print = open("neon/print.webp")?.into_rgba8();
     if (print.width() as usize, print.height() as usize) != (PRINT, PRINT) {
         return Err("prints have the wrong size".into());
     }
@@ -488,19 +486,20 @@ impl Library {
         let slot = Arc::clone(self.stages.lock().unwrap_or_else(|e| e.into_inner()).entry(set).or_default());
         slot.get_or_init(|| {
             let [file, light] = set.files();
-            known("place", Stage::read(file, light)).map(Arc::new)
+            let read = || Stage::read(&style_files::read(file)?, &style_files::read(light)?);
+            known("place", read()).map(Arc::new)
         })
         .clone()
     }
 
     pub fn model(&self, who: Who) -> Option<Arc<Model>> {
         let slot = Arc::clone(self.models.lock().unwrap_or_else(|e| e.into_inner()).entry(who).or_default());
-        slot.get_or_init(|| known("figure", Model::read(who.file())).map(Arc::new)).clone()
+        slot.get_or_init(|| known("figure", style_files::read(who.file()).and_then(|f| Model::read(&f))).map(Arc::new)).clone()
     }
 
     pub fn signs(&self) -> Option<Arc<Signs>> {
         let read = || {
-            let (index, raw) = unpack(include_bytes!("../../../../../assets/neon/signs.nm"))?;
+            let (index, raw) = unpack(&style_files::read("neon/signs.nm")?)?;
             signs::read(index, &raw)
         };
         self.signs.get_or_init(|| known("signs", read()).map(Arc::new)).clone()

@@ -8,6 +8,10 @@ license.workspace = true
 name = "resona"
 path = "src/main.rs"
 
+[features]
+# Looks at single parts of a story, for whoever builds it: see `tale/saga/bench.rs`.
+workbench = []
+
 [dependencies]
 ytm-core.workspace = true
 ytm-api.workspace = true
@@ -24,7 +28,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 raw-window-handle.workspace = true
 directories.workspace = true
-rapier2d.workspace = true
+memchr.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true

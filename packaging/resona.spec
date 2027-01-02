@@ -3,7 +3,7 @@
 Name:           resona
 Version:        1.2.2
 Release:        1%{?dist}
-Summary:        Native YouTube Music Studio
+Summary:        Fast native player for YouTube Music
 License:        MIT
 URL:            https://github.com/Grinnazar/yt-music-fast
 ExclusiveArch:  x86_64
@@ -17,9 +17,9 @@ Source4:        resona-64.png
 Requires:       hicolor-icon-theme
 
 %description
-Resona is an ultra-low-overhead, pure-Rust native YouTube Music desktop client
-with dynamic album theming, karaoke-synced lyrics, and native MPRIS media
-controls — zero Electron, Chromium, or WebView overhead.
+Resona is a small and fast desktop player for YouTube Music,
+written in Rust, with colours taken from the cover, lyrics that follow the song,
+and media keys. It uses no Electron, Chromium or WebView.
 
 %prep
 # Prebuilt release binary and assets are supplied directly via _sourcedir.

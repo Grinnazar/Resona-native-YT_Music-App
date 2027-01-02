@@ -251,13 +251,6 @@ impl Smoke {
         (a[c] * (1.0 - tx) + a[c + 1] * tx) * (1.0 - ty) + (a[c + nx] * (1.0 - tx) + a[c + nx + 1] * tx) * ty
     }
 
-    /// Wind at a point of the bar.
-    #[inline]
-    pub fn wind(&self, x: f32, y: f32) -> (f32, f32) {
-        let (gx, gy) = ((x - self.x0) / self.cell, (y - self.nature.floor) / self.cell);
-        (Self::sample(&self.u, self.nx, self.ny, gx, gy - 0.5), Self::sample(&self.v, self.nx, self.ny, gx - 0.5, gy))
-    }
-
     fn carry_wind(&mut self, dt: f32) {
         let (nx, ny, k) = (self.nx, self.ny, dt / self.cell);
         self.curl.copy_from_slice(&self.u);

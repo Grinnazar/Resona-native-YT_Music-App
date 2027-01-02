@@ -186,15 +186,6 @@ pub fn scale_rgb(c: Rgb, k: f32) -> Rgb {
     [c[0] * k, c[1] * k, c[2] * k]
 }
 
-/// Hue in turns, saturation and value in `[0, 1]`.
-pub fn hsv(h: f32, s: f32, v: f32) -> Rgb {
-    let channel = |shift: f32| {
-        let k = ((h + shift).rem_euclid(1.0) * 6.0 - 3.0).abs() - 1.0;
-        v * (1.0 - s + s * k.clamp(0.0, 1.0))
-    };
-    [channel(0.0), channel(2.0 / 3.0), channel(1.0 / 3.0)]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

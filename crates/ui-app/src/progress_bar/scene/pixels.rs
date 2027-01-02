@@ -68,18 +68,23 @@ impl PixelImage {
     /// `tilt` leans it by that many pixels per pixel, the way old games rotated things. `ink` gives
     /// the colour of a character at a place on the canvas or nothing.
     pub fn stamp(&mut self, x: i32, y: i32, art: &Art, tilt: f32, ink: impl Fn(u8, i32, i32) -> Option<[u8; 3]>) {
-        for (row, line) in art.rows.iter().enumerate() {
-            let line = line.as_bytes();
-            for (col, &ch) in line.iter().enumerate() {
-                if ch == b'.' {
+        // Looking up the art for every place on the canvas leaves no holes in something that leans.
+        let (w, h) = (art.rows.iter().map(|r| r.len()).max().unwrap_or(0) as i32, art.rows.len() as i32);
+        let (left, top) = (-art.pivot.0, -art.pivot.1);
+        let slack = (w.max(h) as f32 * tilt.abs()).ceil() as i32;
+        let full = 1.0 + tilt * tilt;
+        for dy in top - slack..top + h + slack {
+            for dx in left - slack..left + w + slack {
+                let col = ((dx as f32 + dy as f32 * tilt) / full).round() as i32 - left;
+                let row = ((dy as f32 - dx as f32 * tilt) / full).round() as i32 - top;
+                if row < 0 || row >= h || col < 0 {
                     continue;
                 }
-                let col = if art.flip { line.len() - 1 - col } else { col };
-                let (cx, cy) = (col as i32 - art.pivot.0, row as i32 - art.pivot.1);
-                let px = x + cx - (cy as f32 * tilt).round() as i32;
-                let py = y + cy + (cx as f32 * tilt).round() as i32;
-                if let Some(rgb) = ink(ch, px, py) {
-                    self.put(px, py, rgb);
+                let line = art.rows[row as usize].as_bytes();
+                let col = if art.flip { line.len() as i32 - 1 - col } else { col };
+                let Some(&ch) = usize::try_from(col).ok().and_then(|c| line.get(c)).filter(|c| **c != b'.') else { continue };
+                if let Some(rgb) = ink(ch, x + dx, y + dy) {
+                    self.put(x + dx, y + dy, rgb);
                 }
             }
         }

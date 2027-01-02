@@ -7,10 +7,10 @@ use crate::app::{UiAction, UpdateUiStatus, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::install::DesktopIntegrationStatus;
 use crate::kit::{self, Tone, Weight, ink};
-use crate::progress_bar::{ProgressBarStyle, ProgressGenre};
-use crate::theme::{self, AlbumPalette, Power, ReactiveLevel, ThemeStyle};
+use crate::style_files;
+use crate::theme::{self, AlbumPalette, Power, ReactiveLevel, SceneFps, SceneResolution, ThemeStyle};
 use crate::updater;
-use crate::views::{self, place};
+use crate::views::{self, place, style_picker};
 
 /// The home of the project, opened from "About".
 pub const REPO_URL: &str = "https://github.com/Grinnazar/yt-music-fast";
@@ -27,7 +27,8 @@ const KEYBOARD_SHORTCUTS: &[(&str, &[&[&str]])] = &[
     ("Search", &[&["Ctrl", "F"]]),
     ("Page back or forward", &[&["Alt", "Left"], &["Alt", "Right"]]),
     ("Hide or show the menu", &[&["Tab"]]),
-    ("Hide or show the controls in full screen", &[&["H"]]),
+    ("Hide or show the controls in full view", &[&["H"]]),
+    ("Change the style in full view", &[&["S"]]),
     ("Walk over the buttons", &[&["Shift", "Tab"]]),
     ("Settings", &[&["Ctrl", ","]]),
     ("Bigger or smaller", &[&["Ctrl", "+"], &["Ctrl", "-"]]),
@@ -117,7 +118,21 @@ fn look(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut
         actions.push(UiAction::SetPower(power));
     }
     ui.add_space(26.0);
+    style(app, ui, palette, actions);
     two_sides(app, ui, palette, actions, [colour_and_size, motion]);
+}
+
+/// The look of the full view and the progress bar: one choice for both.
+fn style(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    group(ui, palette, "Style", |ui| {
+        Frame::new().inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 6 }).show(ui, |ui| {
+            ui.label(RichText::new("What full view shows, and what the progress bar looks like.").size(13.5).color(theme::TEXT_SECONDARY));
+            ui.add_space(6.0);
+            let columns = if ui.available_width() > 800.0 { 7 } else { 4 };
+            style_picker::choices(app, ui, palette, columns, actions);
+        });
+        style_picker::bar_switch(app, ui, palette, actions);
+    });
 }
 
 fn colour_and_size(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
@@ -148,26 +163,40 @@ fn colour_and_size(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, ac
     });
 }
 
+/// How much work the graphics card gets from the shows behind full-screen covers.
+fn scenes(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
+    let (resolution, fps) = (app.settings.scene_resolution, app.settings.scene_fps);
+    group(ui, palette, "3D scenes", |ui| {
+        let note = match resolution {
+            SceneResolution::Auto => "As sharp as this computer can do smoothly. The pixel stories always keep their big pixels.",
+            SceneResolution::Full => "Every pixel of the window. Needs a strong graphics card on a large screen.",
+            _ => "Fewer lines are less work for the graphics card. Never more than the window has.",
+        };
+        let choices: Vec<_> = SceneResolution::ALL.iter().map(|&r| (r, None, r.display_name())).collect();
+        control_row(ui, "Resolution", note, vec2(366.0, 32.0), |ui| {
+            if let Some(next) = kit::deck(ui, palette, &choices, resolution, 32.0) {
+                actions.push(UiAction::SetSceneResolution(next));
+            }
+        });
+        let note = match fps {
+            SceneFps::Auto => "20 to 60, by how strongly Resona dances.",
+            SceneFps::F60 => "As smooth as it gets. If that is too much, the 3D stories run at an even 45.",
+            _ => "Less smooth, and less work for the whole computer.",
+        };
+        let choices: Vec<_> = SceneFps::ALL.iter().map(|&f| (f, None, f.display_name())).collect();
+        control_row(ui, "Most pictures per second (FPS)", note, vec2(190.0, 32.0), |ui| {
+            if let Some(next) = kit::deck(ui, palette, &choices, fps, 32.0) {
+                actions.push(UiAction::SetSceneFps(next));
+            }
+        });
+    });
+}
+
 fn motion(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
     let s = app.settings.clone();
     group(ui, palette, "What moves and shines", |ui| {
         if toggle_row(ui, palette, "Moving interface", "Records turn and pages slide. Rests while Resona is in the background.", s.animations_enabled) {
             actions.push(UiAction::SetAnimationsEnabled(!s.animations_enabled));
-        }
-        let genre = app.active_progress_genre();
-        if toggle_row(ui, palette, "Animated progress bar", "A small moving scene that fits the song takes the place of the plain slider.", s.custom_progress_bar_enabled) {
-            actions.push(UiAction::SetCustomProgressBarEnabled(!s.custom_progress_bar_enabled));
-        }
-        if s.custom_progress_bar_enabled {
-            if let Some(next) = scene_picker(ui, palette, s.progress_bar_style, genre) {
-                actions.push(UiAction::SetProgressBarStyle(next));
-            }
-        }
-        if toggle_row(ui, palette, "Stage for rock and metal", "A band plays behind the full-screen cover, with a crowd and a volcano.", s.metal_stage_enabled) {
-            actions.push(UiAction::SetMetalStageEnabled(!s.metal_stage_enabled));
-        }
-        if toggle_row(ui, palette, "Stories for synth, pixel, goth and film music", "Every play tells a new one behind the full-screen cover.", s.story_scenes_enabled) {
-            actions.push(UiAction::SetStoryScenesEnabled(!s.story_scenes_enabled));
         }
         if toggle_row(ui, palette, "Dance with the music", "The wall, the covers and the bars follow the beat.", s.music_reactive_enabled) {
             actions.push(UiAction::SetMusicReactiveEnabled(!s.music_reactive_enabled));
@@ -184,6 +213,7 @@ fn motion(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &m
             actions.push(UiAction::SetAlwaysHighResImages(!s.always_high_res_images));
         }
     });
+    scenes(app, ui, palette, actions);
 }
 
 fn style_note(style: ThemeStyle) -> &'static str {
@@ -218,10 +248,10 @@ fn power_poster(ui: &mut Ui, palette: &AlbumPalette, settings: &theme::AppSettin
         ui.set_width(width - 40.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 26.0;
-            picked = knob(ui, palette, current, Power::share_on(settings));
+            picked = knob(ui, palette, current, Power::place(settings));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
-                ui.add_space(9.0);
+                ui.add_space(38.0);
                 let (title, note) = match current {
                     Some(p) => (p.display_name(), p.note()),
                     None => ("Your own mix", "You changed something below. Turn the knob to go back to a ready-made setting."),
@@ -231,11 +261,6 @@ fn power_poster(ui: &mut Ui, palette: &AlbumPalette, settings: &theme::AppSettin
                     ui.set_max_width(ui.available_width().min(600.0));
                     ui.add(egui::Label::new(RichText::new(note).size(14.5).color(theme::TEXT_SECONDARY)).wrap());
                 });
-                ui.add_space(8.0);
-                let marks: Vec<_> = Power::ALL.iter().map(|&p| (Some(p), None, p.display_name())).collect();
-                if let Some(Some(p)) = kit::deck(ui, palette, &marks, current, 37.0) {
-                    picked = Some(p);
-                }
             });
         });
     });
@@ -244,17 +269,17 @@ fn power_poster(ui: &mut Ui, palette: &AlbumPalette, settings: &theme::AppSettin
 
 /// Where the knob stands on its way to `target`. It also turns when it has just switched the
 /// animations off: that is the end of a movement somebody asked for, and nothing moves after it.
-fn turned(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
+pub(super) fn turned(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
     if anim::is_screenshot_mode(ctx) || !anim::is_window_visible(ctx) {
         return target;
     }
     ctx.animate_value_with_time(id, target, KNOB_SECS)
 }
 
-fn knob(ui: &mut Ui, palette: &AlbumPalette, current: Option<Power>, share: f32) -> Option<Power> {
-    let (rect, response) = ui.allocate_exact_size(vec2(164.0, 158.0), Sense::click_and_drag());
-    let response = response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Turn or click");
-    let center = rect.center() + vec2(0.0, 11.0);
+fn knob(ui: &mut Ui, palette: &AlbumPalette, current: Option<Power>, place: f32) -> Option<Power> {
+    let (rect, response) = ui.allocate_exact_size(vec2(248.0, 176.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Turn it, or press a name");
+    let center = rect.center() + vec2(0.0, 10.0);
     let r = 47.0;
     let mark = |i: usize| (i as f32 - 1.0) * KNOB_SWING;
     let at = |angle: f32, dist: f32| center + Vec2::angled(angle - std::f32::consts::FRAC_PI_2) * dist;
@@ -270,10 +295,22 @@ fn knob(ui: &mut Ui, palette: &AlbumPalette, current: Option<Power>, share: f32)
     }
 
     if ui.is_rect_visible(rect) {
-        let target = current.map_or((share * 2.0 - 1.0) * KNOB_SWING, |p| mark(p as usize));
+        let target = (place * 2.0 - 1.0) * KNOB_SWING;
         let ctx = ui.ctx();
         let angle = turned(ctx, response.id.with("angle"), target);
         let painter = ui.painter();
+        // The names stand where the knob points to. All of this is one thing to press.
+        for (i, p) in Power::ALL.iter().enumerate() {
+            let (spot, side) = match i {
+                0 => (at(mark(0), r + 29.0), Align2::RIGHT_CENTER),
+                1 => (at(0.0, r + 29.0), Align2::CENTER_CENTER),
+                _ => (at(mark(2), r + 29.0), Align2::LEFT_CENTER),
+            };
+            // The outer ones begin below their last dot.
+            let spot = if i == 1 { spot } else { spot + vec2(if i == 0 { 34.0 } else { -34.0 }, 15.0) };
+            let color = if current == Some(*p) { theme::TEXT_PRIMARY } else { theme::with_alpha(theme::TEXT_PRIMARY, 150) };
+            painter.text(spot, side, p.display_name(), kit::bold(14.0), color);
+        }
         // The dial: dots that grow with the power, lit up to where the knob points.
         for i in 0..KNOB_DOTS {
             let color = if dot_is_lit(i, angle) { palette.pop } else { theme::with_alpha(theme::TEXT_PRIMARY, 60) };
@@ -294,28 +331,6 @@ fn knob(ui: &mut Ui, palette: &AlbumPalette, current: Option<Power>, share: f32)
         icons::paint_icon(painter, bolt, Icon::Bolt, theme::with_alpha(theme::TEXT_PRIMARY, 120));
     }
     picked
-}
-
-/// One key per moving scene, with the colour of its light.
-fn scene_picker(ui: &mut Ui, palette: &AlbumPalette, current: ProgressBarStyle, playing: ProgressGenre) -> Option<ProgressBarStyle> {
-    let mut picked = None;
-    indented(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
-            let auto = views::striped_key(ui, palette, "Fits the song", None, current == ProgressBarStyle::Auto);
-            if auto.on_hover_text(format!("Right now: {}", playing.display_name())).clicked() {
-                picked = Some(ProgressBarStyle::Auto);
-            }
-            for &genre in ProgressGenre::ALL {
-                let style = ProgressBarStyle::Fixed(genre);
-                let key = views::striped_key(ui, palette, genre.short_label(), Some(genre.playhead_glow()), current == style);
-                if key.on_hover_text(format!("Always {}", genre.display_name())).clicked() {
-                    picked = Some(style);
-                }
-            }
-        });
-    });
-    picked.filter(|&p| p != current)
 }
 
 // ============================================================================
@@ -457,26 +472,31 @@ fn account(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &
     two_sides(app, ui, palette, actions, [who_you_are, kept_here]);
 }
 
+/// Picture, name and a line about somebody. Returns the place for a key at the end.
+fn account_row(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, user: Option<&ytm_core::AccountInfo>, note: &str) -> Ui {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
+    let avatar = Rect::from_center_size(pos2(rect.min.x + 38.0, rect.center().y), Vec2::splat(48.0));
+    let name = user.map_or("You are not signed in", |a| a.name.as_str());
+    match user.and_then(|a| a.avatar_url.as_deref()) {
+        Some(url) => app.art_cache.paint_thumbnail(ui, avatar, Some(url), CornerRadius::same(24), name),
+        None if user.is_some() => icons::paint_artist_placeholder(ui.painter(), avatar, name),
+        None => kit::paint_icon_sticker(ui.painter(), avatar.shrink(3.0), palette.key_hover, Icon::User, -0.06),
+    }
+    let x = avatar.max.x + 16.0;
+    let room = rect.max.x - x - 130.0;
+    kit::paint_line(ui, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, name, kit::bold(16.0), theme::TEXT_PRIMARY, room);
+    kit::paint_line(ui, pos2(x, rect.center().y + 12.0), Align2::LEFT_CENTER, note, FontId::proportional(13.5), theme::TEXT_SECONDARY, room);
+    right_side(ui, rect)
+}
+
 fn who_you_are(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mut Vec<UiAction>) {
-    group(ui, palette, "YouTube Music", |ui| {
+    group(ui, palette, "Your YouTube Music account", |ui| {
         let user = app.account.clone();
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
-        let avatar = Rect::from_center_size(pos2(rect.min.x + 38.0, rect.center().y), Vec2::splat(48.0));
-        let name = user.as_ref().map_or("You are not signed in", |a| a.name.as_str());
-        match user.as_ref().and_then(|a| a.avatar_url.as_deref()) {
-            Some(url) => app.art_cache.paint_thumbnail(ui, avatar, Some(url), CornerRadius::same(24), name),
-            None if user.is_some() => icons::paint_artist_placeholder(ui.painter(), avatar, name),
-            None => kit::paint_icon_sticker(ui.painter(), avatar.shrink(3.0), palette.key_hover, Icon::User, -0.06),
-        }
         let note = match &user {
             Some(a) => a.handle.as_deref().unwrap_or("Signed in"),
             None => "Sign in for your liked songs, your playlists and better sound.",
         };
-        let x = avatar.max.x + 16.0;
-        let room = rect.max.x - x - 130.0;
-        kit::paint_line(ui, pos2(x, rect.center().y - 11.0), Align2::LEFT_CENTER, name, kit::bold(16.0), theme::TEXT_PRIMARY, room);
-        kit::paint_line(ui, pos2(x, rect.center().y + 12.0), Align2::LEFT_CENTER, note, FontId::proportional(13.5), theme::TEXT_SECONDARY, room);
-        let mut end = right_side(ui, rect);
+        let mut end = account_row(app, ui, palette, user.as_ref(), note);
         if user.is_some() {
             if kit::small_key(&mut end, palette, Some(Icon::SignOut), "Sign out", Tone::Plain).clicked() {
                 actions.push(UiAction::SignOut);
@@ -496,6 +516,15 @@ fn kept_here(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions:
                 actions.push(UiAction::ClearArtworkCache);
             }
         });
+        let kept = style_files::kept();
+        if kept > 0 {
+            let note = format!("{} from GitHub, for the styles you have used. Deleting them takes you back to the plain look.", style_files::megabytes(kept));
+            control_row(ui, "Style files", &note, vec2(96.0, 32.0), |ui| {
+                if kit::small_key(ui, palette, Some(Icon::Trash), "Delete", Tone::Plain).clicked() {
+                    actions.push(UiAction::ForgetStyleFiles);
+                }
+            });
+        }
         control_row(ui, "Settings and sign-in", &formatted_config_dir(), vec2(130.0, 32.0), |ui| {
             if kit::small_key(ui, palette, Some(Icon::Folder), "Open folder", Tone::Plain).clicked() {
                 actions.push(UiAction::OpenConfigFolder);
@@ -568,8 +597,11 @@ fn about(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette, actions: &mu
         ui.set_width(width - 48.0);
         ui.horizontal(|ui| {
             let (logo, _) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::hover());
-            if let Some(tex) = &app.brand_icon_texture {
-                Image::from_texture(SizedTexture::new(tex.id(), logo.size())).corner_radius(CornerRadius::same(24)).paint_at(ui, logo);
+            if let Some(tex) = theme::logo(ui.ctx(), "about", logo.width()) {
+                // On whole pixels, so none of them is smeared over two.
+                let ppp = ui.ctx().pixels_per_point();
+                let logo = Rect::from_min_size((logo.min.to_vec2() * ppp).round().to_pos2() / ppp, tex.size_vec2() / ppp);
+                Image::from_texture(SizedTexture::new(tex.id(), logo.size())).paint_at(ui, logo);
             } else {
                 kit::paint_icon_sticker(ui.painter(), logo, theme::ACCENT, Icon::Play, 0.0);
             }
@@ -698,7 +730,7 @@ fn control_row(ui: &mut Ui, title: &str, note: &str, control: Vec2, add: impl Fn
 }
 
 /// The whole row is the switch, not only the switch.
-fn toggle_row(ui: &mut Ui, palette: &AlbumPalette, title: &str, note: &str, on: bool) -> bool {
+pub(super) fn toggle_row(ui: &mut Ui, palette: &AlbumPalette, title: &str, note: &str, on: bool) -> bool {
     let (rect, response, spot, paint) = row(ui, title, note, vec2(50.0, 28.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover_t = anim::hover_t(ui.ctx(), response.id.with("row"), ui.rect_contains_pointer(rect));

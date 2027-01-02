@@ -2,8 +2,8 @@
 
 use audio_engine::SongLoudness;
 
+use super::climax::{self, Curve};
 use crate::progress_bar::scene::rng::Rng;
-use crate::stage::climax::{self, Curve};
 
 /// What a part of the song feels like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

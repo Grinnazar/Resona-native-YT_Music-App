@@ -1012,13 +1012,22 @@ fn parse_home_section(entry: &Value) -> Option<HomeSection> {
 }
 
 fn parse_shelf_item(raw: &Value) -> Option<HomeItem> {
-    if let Some(two_row) = raw.get("musicTwoRowItemRenderer") {
-        return parse_two_row_item(two_row);
-    }
-    if let Some(list_item) = raw.get("musicResponsiveListItemRenderer") {
-        return parse_responsive_list_item(list_item, None);
-    }
-    None
+    let item = if let Some(two_row) = raw.get("musicTwoRowItemRenderer") {
+        parse_two_row_item(two_row)?
+    } else {
+        parse_responsive_list_item(raw.get("musicResponsiveListItemRenderer")?, None)?
+    };
+    // YouTube puts artists on the same shelves and in the same boxes as playlists. Only the id of
+    // their channel tells them apart.
+    Some(match item {
+        HomeItem::Playlist(p) if p.browse_id.starts_with("UC") => HomeItem::Artist(ArtistSummary {
+            browse_id: p.browse_id,
+            name: p.title,
+            subtitle: p.subtitle,
+            thumbnail_url: p.thumbnail_url,
+        }),
+        other => other,
+    })
 }
 
 /// Parses `FEmusic_liked_playlists` response, skipping the "New playlist" creation tile.

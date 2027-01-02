@@ -26,11 +26,17 @@ pub struct BarGallery {
 }
 
 impl BarGallery {
-    pub fn new(only: Option<ProgressGenre>, scripted: bool, size: Option<[f32; 2]>) -> Self {
-        let bars = ProgressGenre::ALL
-            .iter()
-            .filter(|g| only.is_none_or(|o| o == **g))
-            .map(|&genre| Bar { genre, controller: ProgressBarController::default() })
+    pub fn new(only: Option<ProgressGenre>, scripted: bool, size: Option<[f32; 2]>, seed: Option<f32>) -> Self {
+        let bars = ProgressGenre::BARS
+            .into_iter()
+            .filter(|g| only.is_none_or(|o| o == *g))
+            .map(|genre| {
+                let mut controller = ProgressBarController::default();
+                if let Some(seed) = seed {
+                    controller.set_seed(seed);
+                }
+                Bar { genre, controller }
+            })
             .collect();
         Self { bars, scripted, size, progress: 0.5, touch: BarTouch::default() }
     }
@@ -85,7 +91,7 @@ impl BarGallery {
         let cell = vec2(screen.width() / columns as f32, ROW_H.max(screen.height() / rows as f32).min(ROW_H + 30.0));
         for (i, bar) in self.bars.iter().enumerate() {
             let min = screen.min + vec2((i / rows) as f32 * cell.x, (i % rows) as f32 * cell.y);
-            painter.text(min + vec2(8.0, 3.0), Align2::LEFT_TOP, bar.genre.display_name(), FontId::proportional(9.0), theme::TEXT_MUTED);
+            painter.text(min + vec2(8.0, 3.0), Align2::LEFT_TOP, bar.genre.short_label(), FontId::proportional(9.0), theme::TEXT_MUTED);
             let rail = min.y + cell.y - BAR_DOWN - 2.0;
             let rect = Rect::from_min_max(pos2(min.x + 26.0, rail - 10.0), pos2(min.x + cell.x - 26.0, rail + 10.0));
             bar.controller.paint(

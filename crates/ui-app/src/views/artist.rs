@@ -1,6 +1,7 @@
-use egui::{Align, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, vec2};
+use egui::{Align, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui, Vec2};
 use ytm_core::{ArtistDetail, PlaylistSummary};
 
+use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::Icon;
 use crate::kit::{self, Tone};
@@ -92,12 +93,12 @@ fn render_poster(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistDetail, palet
         ui.set_width(width - 48.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let (space, response) = ui.allocate_exact_size(vec2(side * 0.86, side), Sense::hover());
-            let width = side * 0.86;
-            let pass = Rect::from_min_size(space.min + vec2(0.0, side - media::pass_height(width, false) + 8.0), vec2(width, side));
-            let angle = media::swing(ui.ctx(), response.id.with("swing"), response.hovered());
-            media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, None, palette, 0.0, angle);
-            ui.add_space(30.0);
+            let (space, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let hovered = response.hovered();
+            let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_h"), hovered, 0.22);
+            let light_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_light"), hovered, 0.55);
+            media::paint_artist(app, ui, space.center(), side * 0.5, artist.thumbnail_url.as_deref(), &artist.browse_id, palette, hover_t, light_t);
+            ui.add_space(28.0);
             views::beside_cover(ui, side, |ui| {
                 let room = ui.available_width();
                 let size = if room > 900.0 { 50.0 } else if room > 560.0 { 42.0 } else if room > 330.0 { 32.0 } else { 23.0 };

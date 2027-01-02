@@ -10,6 +10,7 @@ use super::film::{Block, Figure, Film, Glow, Shot, GROUPS, HEAD, LIGHTS};
 use super::model::{Library, Mesh, Model, Stage, CORNER, PRINT, TILE, TILES};
 use super::space::V3;
 use crate::tale::heavens::press;
+use crate::theme::SceneResolution;
 
 const COMMON: &str = include_str!("shaders/common.glsl");
 const LIGHTING: &str = include_str!("shaders/light.glsl");
@@ -61,7 +62,7 @@ const ROW: usize = 256;
 const MOST_ROWS: usize = 384;
 /// Steps of the glow, each half as large.
 const STEPS: usize = 6;
-/// The scene is painted with at most this many pixels and then enlarged.
+/// The scene is painted with at most this many pixels and then enlarged, unless somebody asks for more.
 const MOST_PIXELS: f32 = 1_640_000.0;
 /// The graphics card may take this long for one picture, in milliseconds.
 const BUDGET: f32 = 10.5;
@@ -168,7 +169,7 @@ enum State {
 pub struct Gpu(Mutex<State>);
 
 impl Gpu {
-    fn paint(&self, painter: &egui_glow::Painter, film: &Film, library: &Library, cover: Option<glow::Texture>, size: [i32; 2]) {
+    fn paint(&self, painter: &egui_glow::Painter, film: &Film, library: &Library, cover: Option<glow::Texture>, size: [i32; 2], resolution: SceneResolution) {
         let gl: &glow::Context = painter.gl();
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*state, State::Fresh) {
@@ -181,7 +182,7 @@ impl Gpu {
             };
         }
         if let State::Ready(res) = &mut *state {
-            if let Err(err) = unsafe { res.show(gl, film, cover, size) } {
+            if let Err(err) = unsafe { res.show(gl, film, cover, size, resolution) } {
                 tracing::error!("the neon story stops: {err}");
                 if let State::Ready(res) = std::mem::replace(&mut *state, State::Failed) {
                     unsafe { res.destroy(gl) };
@@ -204,14 +205,14 @@ impl Gpu {
         }
     }
 
-    pub fn callback(self: &Arc<Self>, rect: egui::Rect, film: Arc<Film>, library: Arc<Library>, cover: Option<egui::TextureId>) -> egui::PaintCallback {
+    pub fn callback(self: &Arc<Self>, rect: egui::Rect, film: Arc<Film>, library: Arc<Library>, cover: Option<egui::TextureId>, resolution: SceneResolution) -> egui::PaintCallback {
         let gpu = Arc::clone(self);
         egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
                 let cover = cover.and_then(|id| painter.texture(id));
                 let v = info.viewport_in_pixels();
-                gpu.paint(painter, &film, &library, cover, [v.width_px, v.height_px]);
+                gpu.paint(painter, &film, &library, cover, [v.width_px, v.height_px], resolution);
             })),
         }
     }
@@ -512,7 +513,7 @@ impl Resources {
     }
 
     /// Paints the film, unless it is the same as last time, and puts it on the screen.
-    unsafe fn show(&mut self, gl: &glow::Context, film: &Film, cover: Option<glow::Texture>, size: [i32; 2]) -> Result<(), String> {
+    unsafe fn show(&mut self, gl: &glow::Context, film: &Film, cover: Option<glow::Texture>, size: [i32; 2], resolution: SceneResolution) -> Result<(), String> {
         let mut box_ = [0; 4];
         let mut view = [0; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut box_);
@@ -529,7 +530,7 @@ impl Resources {
             None => false,
         };
         if film.serial != self.shown {
-            self.fit(gl, size)?;
+            self.fit(gl, size, resolution)?;
             self.upload(gl, film)?;
             if self.shown == u64::MAX || film.serial != self.shown {
                 self.shown = film.serial;
@@ -572,10 +573,11 @@ impl Resources {
         Ok(())
     }
 
-    /// Chooses how many pixels are painted: as many as this machine can do in time.
-    unsafe fn fit(&mut self, gl: &glow::Context, size: [i32; 2]) -> Result<(), String> {
+    /// Chooses how many pixels are painted: what was asked for, or as many as this machine can do in time.
+    unsafe fn fit(&mut self, gl: &glow::Context, size: [i32; 2], resolution: SceneResolution) -> Result<(), String> {
+        let asked = resolution.share(size[1] as f32);
         let most = (MOST_PIXELS / (size[0] as f32 * size[1] as f32)).sqrt().min(1.0);
-        if let Some(w) = &self.watch {
+        if let Some(w) = self.watch.as_ref().filter(|_| asked.is_none()) {
             self.slow = if w.ms > BUDGET && self.scale > 0.5 { self.slow + 1 } else { 0 };
             if self.slow > 45 {
                 self.scale = (self.scale * (BUDGET / w.ms).sqrt().clamp(0.8, 0.95)).max(0.5);
@@ -583,7 +585,7 @@ impl Resources {
                 tracing::debug!(ms = w.ms, scale = self.scale, "fewer pixels for the neon story");
             }
         }
-        let k = most * self.scale;
+        let k = asked.unwrap_or(most * self.scale);
         let want = [((size[0] as f32 * k) as i32).max(8), ((size[1] as f32 * k) as i32).max(8)];
         if !self.room.as_ref().is_some_and(|r| r.w == want[0] && r.h == want[1]) {
             if let Some(old) = self.room.take() {

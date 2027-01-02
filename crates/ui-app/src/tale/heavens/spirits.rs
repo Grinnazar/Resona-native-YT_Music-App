@@ -20,12 +20,12 @@ pub enum Spirit {
     Hunter,
 }
 
-type Points = &'static [(f32, f32)];
-type Links = &'static [(usize, usize)];
+pub type Points = &'static [(f32, f32)];
+pub type Links = &'static [(usize, usize)];
 
 impl Spirit {
     /// Stars (x to the right, y up, both about -1 to 1) and the lines between them.
-    fn chart(self) -> (Points, Links) {
+    pub fn chart(self) -> (Points, Links) {
         match self {
             Spirit::Fox => (
                 &[(0.95, 0.20), (0.62, 0.45), (0.58, 0.85), (0.35, 0.20), (-0.40, 0.15), (-0.75, 0.32), (-1.0, 0.75), (0.32, -0.60), (-0.45, -0.60)],

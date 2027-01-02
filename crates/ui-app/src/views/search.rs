@@ -1,6 +1,7 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, vec2};
 use ytm_core::{ArtistSummary, HomeItem, SearchFilter};
 
+use crate::anim;
 use crate::app::{NavTab, UiAction, YtMusicApp};
 use crate::icons::{self, Icon};
 use crate::kit::{self, Tone};
@@ -48,7 +49,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         ScrollArea::vertical().id_salt("search_results_scroll").auto_shrink([false, false]).show(ui, |ui| {
             let width = (ui.available_width() - 8.0).min(900.0);
             if let Some(artist) = &results.top_artist {
-                render_top_artist(app, ui, artist, width, actions);
+                render_top_artist(app, ui, artist, width, "Best match", actions);
                 ui.add_space(24.0);
             } else if let Some(top) = &results.top_result {
                 match top {
@@ -73,6 +74,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
                             actions,
                         );
                     }
+                    HomeItem::Artist(artist) => render_top_artist(app, ui, artist, width, "Best match", actions),
                 }
                 ui.add_space(24.0);
             }
@@ -102,6 +104,7 @@ pub fn render(app: &mut YtMusicApp, ui: &mut Ui, actions: &mut Vec<UiAction>) {
 /// The search field. Returns `true` when the search should start.
 fn render_field(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette) -> bool {
     let mut go = false;
+    let hint = "Songs, artists, albums, playlists";
     let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - 8.0).min(760.0), 52.0), Sense::hover());
     kit::paint_tray(ui.painter(), rect, 13.0, palette);
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 7.0))).layout(Layout::left_to_right(Align::Center)));
@@ -122,7 +125,7 @@ fn render_field(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette) -> bo
             TextEdit::singleline(&mut app.search_query)
                 .frame(false)
                 .vertical_align(Align::Center)
-                .hint_text(RichText::new("Songs, artists, albums, playlists").color(theme::TEXT_MUTED))
+                .hint_text(RichText::new(hint).color(theme::TEXT_MUTED))
                 .font(egui::FontId::proportional(18.0)),
         );
         if app.focus_search_input {
@@ -139,18 +142,21 @@ fn render_field(app: &mut YtMusicApp, ui: &mut Ui, palette: &AlbumPalette) -> bo
     go
 }
 
-fn render_top_artist(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, width: f32, actions: &mut Vec<UiAction>) {
+/// An artist on a poster, with `label` on a sticker.
+pub fn render_top_artist(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, width: f32, label: &str, actions: &mut Vec<UiAction>) {
     let room = app.palette();
     let palette = artist.thumbnail_url.as_deref().and_then(|u| app.art_cache.palette(u)).unwrap_or(room);
     let out = kit::poster_frame(ui, &palette, egui::Margin::same(20), None, |ui| {
         ui.set_width(width - 40.0);
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(134.0, 162.0), Sense::hover());
-            let pass = Rect::from_min_size(rect.min + vec2(2.0, 14.0), vec2(130.0, media::pass_height(130.0, false)));
-            media::paint_pass(app, ui, pass, artist.thumbnail_url.as_deref(), &artist.browse_id, None, &palette, 0.0, 0.0);
-            ui.add_space(20.0);
-            ui.vertical(|ui| {
-                ui.add_space(12.0);
+            let side = 148.0;
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            let hovered = response.hovered();
+            let hover_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_h"), hovered, 0.22);
+            let light_t = anim::hover_t_with_duration(ui.ctx(), response.id.with("art_light"), hovered, 0.55);
+            media::paint_artist(app, ui, rect.center(), side * 0.5, artist.thumbnail_url.as_deref(), &artist.browse_id, &palette, hover_t, light_t);
+            ui.add_space(22.0);
+            views::beside_cover(ui, side, |ui| {
                 let galley = kit::layout_rows(ui, &artist.name, kit::display(34.0), theme::TEXT_PRIMARY, ui.available_width(), 1);
                 let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 ui.painter().galley(at.min, galley, theme::TEXT_PRIMARY);
@@ -167,6 +173,8 @@ fn render_top_artist(app: &mut YtMusicApp, ui: &mut Ui, artist: &ArtistSummary, 
             });
         });
     });
-    let half = ui.painter().layout_no_wrap("Best match".to_owned(), kit::bold(13.5), Color32::WHITE).size().x * 0.5;
-    kit::paint_word_sticker(ui.painter(), out.response.rect.right_top() + vec2(-(16.0 + half), 24.0), "Best match", palette.pop, 13.5, 0.07);
+    if !label.is_empty() {
+        let half = ui.painter().layout_no_wrap(label.to_owned(), kit::bold(13.5), Color32::WHITE).size().x * 0.5;
+        kit::paint_word_sticker(ui.painter(), out.response.rect.right_top() + vec2(-(16.0 + half), 24.0), label, palette.pop, 13.5, 0.07);
+    }
 }

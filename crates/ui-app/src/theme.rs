@@ -457,7 +457,7 @@ pub const UI_SCALE_DEFAULT: f32 = 1.0;
 pub const UI_SCALE_PRESETS: &[f32] = &[0.90, 1.00, 1.15, 1.25, 1.40, 1.50];
 
 /// Default maximum tracks loaded by "Fetch All" in Liked Songs.
-pub const LIKED_FETCH_LIMIT_DEFAULT: usize = 2000;
+pub const LIKED_FETCH_LIMIT_DEFAULT: usize = LIKED_FETCH_LIMIT_PRESETS[0];
 /// Preset limits offered in Advanced Settings for "Fetch All" Liked Songs.
 pub const LIKED_FETCH_LIMIT_PRESETS: &[usize] = &[500, 1000, 2000, 5000];
 
@@ -573,7 +573,7 @@ pub const EXPLORE_COUNTRIES: &[(&str, &str)] = &[
 
 pub fn explore_country_label(code: Option<&str>) -> String {
     let Some(raw) = code.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "Auto (YouTube Music)".to_owned();
+        return "Automatic".to_owned();
     };
     let upper = raw.to_ascii_uppercase();
     if let Some((_, name)) = EXPLORE_COUNTRIES.iter().find(|(c, _)| *c == upper) {
@@ -597,17 +597,19 @@ pub struct AppSettings {
     pub animations_enabled: bool,
     #[serde(default)]
     pub always_high_res_images: bool,
-    /// Animated progress bar in the style of the song's genre. An extra, so it is off until asked for.
+    /// Full view tells a story and the progress bar is a piece of it. An extra, so everything stays
+    /// plain until asked for. [`from_before_styles`] knows what this was made of.
     #[serde(default)]
-    pub custom_progress_bar_enabled: bool,
+    pub style_enabled: bool,
     #[serde(default)]
-    pub progress_bar_style: crate::progress_bar::ProgressBarStyle,
-    /// Animated volcano / band / crowd scene behind the full-screen artwork for rock & metal.
+    pub style: crate::progress_bar::ProgressBarStyle,
+    /// The progress bar wears the style as well, not only the full view.
+    #[serde(default = "default_true")]
+    pub style_on_bar: bool,
     #[serde(default)]
-    pub metal_stage_enabled: bool,
-    /// Pixel stories behind the full-screen artwork: a voyage for chiptunes, a graveyard for goth.
+    pub scene_resolution: SceneResolution,
     #[serde(default)]
-    pub story_scenes_enabled: bool,
+    pub scene_fps: SceneFps,
     #[serde(default)]
     pub music_reactive_enabled: bool,
     #[serde(default)]
@@ -632,11 +634,16 @@ pub struct AppSettings {
     pub audio_quality: ytm_core::AudioQuality,
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    /// Full screen shows only the scene, and a slim bar while the pointer moves.
+    /// Full screen starts with only the scene and a slim bar. Whoever asks for all controls keeps them.
     #[serde(default)]
-    pub overlay_controls_hidden: bool,
-    #[serde(default = "default_liked_fetch_limit")]
+    pub overlay_controls_shown: bool,
+    /// The name in the file is newer than the one here, see [`from_before_low_limit`].
+    #[serde(default = "default_liked_fetch_limit", rename = "liked_songs_at_most")]
     pub liked_fetch_limit: usize,
+    /// Whether the first start has been through [`crate::views::welcome`]. A file without this is from
+    /// somebody who has been here before.
+    #[serde(default = "default_true")]
+    pub welcomed: bool,
 }
 
 impl Default for AppSettings {
@@ -647,10 +654,11 @@ impl Default for AppSettings {
             close_to_tray: true,
             animations_enabled: false,
             always_high_res_images: false,
-            custom_progress_bar_enabled: false,
-            progress_bar_style: crate::progress_bar::ProgressBarStyle::Auto,
-            metal_stage_enabled: false,
-            story_scenes_enabled: false,
+            style_enabled: false,
+            style: crate::progress_bar::ProgressBarStyle::Auto,
+            style_on_bar: true,
+            scene_resolution: SceneResolution::Auto,
+            scene_fps: SceneFps::Auto,
             music_reactive_enabled: false,
             music_reactive_level: ReactiveLevel::default(),
             output_device: None,
@@ -663,8 +671,9 @@ impl Default for AppSettings {
             saved_muted: false,
             audio_quality: ytm_core::AudioQuality::Auto,
             sidebar_collapsed: false,
-            overlay_controls_hidden: false,
+            overlay_controls_shown: false,
             liked_fetch_limit: LIKED_FETCH_LIMIT_DEFAULT,
+            welcomed: false,
         }
     }
 }
@@ -679,9 +688,99 @@ impl AppSettings {
         }
     }
 
+    /// The chosen style, `None` for the plain look.
+    pub fn chosen_style(&self) -> Option<crate::progress_bar::ProgressBarStyle> {
+        self.style_enabled.then_some(self.style)
+    }
+
+    /// Whether the progress bar may be an animated one.
+    pub fn bar_in_style(&self) -> bool {
+        self.style_enabled && self.style_on_bar
+    }
+
     /// Returns a sanitized UI scale value in `[0.85, 1.50]`, falling back to `1.0` if non-finite.
     pub fn sanitized_ui_scale(&self) -> f32 {
         clamp_ui_scale(self.ui_scale)
+    }
+}
+
+/// How many pixels the scenes behind the full-screen cover are painted with. The graphics card enlarges
+/// them to the size of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneResolution {
+    /// As many as the machine can do in time.
+    #[default]
+    Auto,
+    P540,
+    P720,
+    P1080,
+    P1440,
+    /// Every pixel of the window.
+    Full,
+}
+
+impl SceneResolution {
+    pub const ALL: &'static [Self] = &[Self::Auto, Self::P540, Self::P720, Self::P1080, Self::P1440, Self::Full];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::P540 => "540p",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+            Self::P1440 => "1440p",
+            Self::Full => "Full",
+        }
+    }
+
+    /// Size of the picture along one side for a view that is `high` pixels high, `1.0` is sharp.
+    /// `None`: the scene decides.
+    pub fn share(self, high: f32) -> Option<f32> {
+        let lines = match self {
+            Self::Auto => return None,
+            Self::P540 => 540.0,
+            Self::P720 => 720.0,
+            Self::P1080 => 1080.0,
+            Self::P1440 => 1440.0,
+            Self::Full => return Some(1.0),
+        };
+        Some((lines / high.max(1.0)).min(1.0))
+    }
+}
+
+/// The most pictures per second of those scenes. They move in steps of a 60th of a second, so there is
+/// nothing to gain above that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneFps {
+    /// Follows the strength of "Dance with the music".
+    #[default]
+    Auto,
+    F20,
+    F30,
+    F60,
+}
+
+impl SceneFps {
+    pub const ALL: &'static [Self] = &[Self::Auto, Self::F20, Self::F30, Self::F60];
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::F20 => "20",
+            Self::F30 => "30",
+            Self::F60 => "60",
+        }
+    }
+
+    pub const fn limit(self) -> Option<f32> {
+        match self {
+            Self::Auto => None,
+            Self::F20 => Some(20.0),
+            Self::F30 => Some(30.0),
+            Self::F60 => Some(60.0),
+        }
     }
 }
 
@@ -708,29 +807,31 @@ impl Power {
     pub const fn note(self) -> &'static str {
         match self {
             Self::Saver => "Nothing moves and nothing is loaded that you do not need. For old computers and long train rides.",
-            Self::Balanced => "Records turn and full-screen covers get their shows. The rest stays quiet and light.",
-            Self::Beautiful => "Everything on: animated progress bars, sharp covers and a room that dances with the music.",
+            Self::Balanced => "Records turn, covers are sharp and the room dances with the music. Only the styles stay off.",
+            Self::Beautiful => "Everything on: full view tells stories, progress bars come alive and the whole room dances.",
         }
     }
 
-    /// Animations, stage, stories, progress bar, music-reactive visuals, large covers.
-    const fn switches(self) -> [bool; 6] {
+    /// The same in a few words.
+    pub const fn in_short(self) -> &'static str {
         match self {
-            Self::Saver => [false; 6],
-            Self::Balanced => [true, true, true, false, false, false],
-            Self::Beautiful => [true; 6],
+            Self::Saver => "Nothing moves, least work",
+            Self::Balanced => "Dances, without styles",
+            Self::Beautiful => "Everything on",
         }
     }
 
-    const fn read(s: &AppSettings) -> [bool; 6] {
-        [
-            s.animations_enabled,
-            s.metal_stage_enabled,
-            s.story_scenes_enabled,
-            s.custom_progress_bar_enabled,
-            s.music_reactive_enabled,
-            s.always_high_res_images,
-        ]
+    /// Animations, style, music-reactive visuals, large covers.
+    const fn switches(self) -> [bool; 4] {
+        match self {
+            Self::Saver => [false; 4],
+            Self::Balanced => [true, false, true, true],
+            Self::Beautiful => [true; 4],
+        }
+    }
+
+    const fn read(s: &AppSettings) -> [bool; 4] {
+        [s.animations_enabled, s.style_enabled, s.music_reactive_enabled, s.always_high_res_images]
     }
 
     /// The preset these settings match, or `None` for a mix of one's own.
@@ -738,20 +839,15 @@ impl Power {
         Self::ALL.iter().copied().find(|p| p.switches() == Self::read(s))
     }
 
-    /// Part of the show that is switched on, `0.0..=1.0`.
-    pub fn share_on(s: &AppSettings) -> f32 {
-        Self::read(s).iter().filter(|on| **on).count() as f32 / 6.0
+    /// Where these settings stand between the first preset (0) and the last one (1). A mix of one's own
+    /// is never on a mark, and further on the more of it is switched on.
+    pub fn place(s: &AppSettings) -> f32 {
+        let on = Self::read(s).iter().filter(|on| **on).count();
+        Self::of(s).map_or([0.0, 0.2, 0.35, 0.72, 1.0][on], |p| p as usize as f32 * 0.5)
     }
 
     pub fn apply(self, s: &mut AppSettings) {
-        [
-            s.animations_enabled,
-            s.metal_stage_enabled,
-            s.story_scenes_enabled,
-            s.custom_progress_bar_enabled,
-            s.music_reactive_enabled,
-            s.always_high_res_images,
-        ] = self.switches();
+        [s.animations_enabled, s.style_enabled, s.music_reactive_enabled, s.always_high_res_images] = self.switches();
     }
 }
 
@@ -773,11 +869,51 @@ pub fn load_settings() -> AppSettings {
 /// Loads `AppSettings` from an explicit path, returning defaults on error.
 pub fn load_settings_from_path(path: &Path) -> AppSettings {
     let mut settings: AppSettings = match std::fs::read_to_string(path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Ok(content) => read_settings(&content).unwrap_or_default(),
         Err(_) => AppSettings::default(),
     };
     settings.ui_scale = settings.sanitized_ui_scale();
+    settings.style = settings.style.known();
     settings
+}
+
+fn read_settings(content: &str) -> Option<AppSettings> {
+    let mut read: serde_json::Value = serde_json::from_str(content).ok()?;
+    if let Some(all) = read.as_object_mut() {
+        from_before_styles(all);
+        from_before_low_limit(all);
+    }
+    serde_json::from_value(read).ok()
+}
+
+/// Up to version 1.2.2 there were three switches: the animated progress bar, a story (at first a stage)
+/// for rock and metal, and stories for everything else. Whoever had one of them on gets the style, and
+/// keeps the plain slider if the bar was off.
+fn from_before_styles(all: &mut serde_json::Map<String, serde_json::Value>) {
+    if all.contains_key("style_enabled") {
+        return;
+    }
+    let on = |name: &str| all.get(name).and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let bar = on("custom_progress_bar_enabled");
+    if bar || ["metal_story_enabled", "metal_stage_enabled", "story_scenes_enabled"].into_iter().any(on) {
+        all.insert("style_enabled".into(), true.into());
+        all.insert("style_on_bar".into(), bar.into());
+    }
+    if let Some(style) = all.get("progress_bar_style").cloned() {
+        all.insert("style".into(), style);
+    }
+}
+
+/// "Load all" used to start at 2000 songs, and that number went into the file without anybody choosing
+/// it. Any other number was a choice and stays.
+fn from_before_low_limit(all: &mut serde_json::Map<String, serde_json::Value>) {
+    const NOBODY_CHOSE: u64 = 2000;
+    if all.contains_key("liked_songs_at_most") {
+        return;
+    }
+    if let Some(limit) = all.get("liked_fetch_limit").filter(|n| n.as_u64() != Some(NOBODY_CHOSE)).cloned() {
+        all.insert("liked_songs_at_most".into(), limit);
+    }
 }
 
 /// Saves `AppSettings` atomically to `<config_dir>/settings.json`.
@@ -1209,18 +1345,30 @@ pub fn load_app_icon() -> IconData {
     generate_app_icon()
 }
 
-/// Decodes the embedded Resona 64×64 PNG icon into an `egui::ColorImage` for UI rendering.
-pub fn load_brand_icon_color_image() -> Option<egui::ColorImage> {
-    let img = image::load_from_memory(RESONA_ICON_PNG).ok()?;
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
-        return None;
+/// The logo with exactly as many pixels as it gets on this screen, so it is sharp at every size.
+/// `place` tells the ones apart that are seen together.
+pub fn logo(ctx: &egui::Context, place: &str, side: f32) -> Option<egui::TextureHandle> {
+    const LARGE: &[u8] = include_bytes!("../../../assets/icons/resona-512.png");
+    let id = egui::Id::new(("logo", place));
+    let px = ((side * ctx.pixels_per_point()).round() as u32).clamp(16, 512);
+    if let Some((known, texture)) = ctx.data(|d| d.get_temp::<(u32, egui::TextureHandle)>(id)) {
+        if known == px {
+            return Some(texture);
+        }
     }
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        rgba.as_raw(),
-    ))
+    let mut picture = image::load_from_memory(LARGE).ok()?.into_rgba8();
+    // Its corners are invisible, and their colour must not bleed into the edge.
+    for p in picture.pixels_mut() {
+        let a = u16::from(p.0[3]);
+        for c in &mut p.0[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+    let fine = image::imageops::resize(&picture, px, px, image::imageops::FilterType::Lanczos3);
+    let pixels = egui::ColorImage::from_rgba_premultiplied([px as usize; 2], fine.as_raw());
+    let texture = ctx.load_texture(format!("logo_{place}"), pixels, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, (px, texture.clone())));
+    Some(texture)
 }
 
 /// Programmatically generates a crisp 32x32 crimson-coral rounded-square app icon
@@ -1311,8 +1459,15 @@ mod tests {
         assert_eq!(embedded.height, 64);
         assert_eq!(embedded.rgba.len(), 64 * 64 * 4);
 
-        let color_img = load_brand_icon_color_image().expect("decode embedded resona-64.png");
-        assert_eq!(color_img.size, [64, 64]);
+        // As many pixels as the screen shows, and the same texture as long as that does not change.
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let about = logo(&ctx, "about", 104.0).expect("decode embedded resona-512.png");
+        assert_eq!(about.size(), [104, 104]);
+        assert_eq!(logo(&ctx, "about", 104.0).map(|t| t.id()), Some(about.id()));
+        ctx.set_pixels_per_point(2.0);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        assert_eq!(logo(&ctx, "about", 104.0).expect("still there").size(), [208, 208]);
     }
 
     #[test]
@@ -1360,9 +1515,23 @@ mod tests {
             p.apply(&mut s);
             assert_eq!(Power::of(&s), Some(p));
         }
-        assert_eq!(Power::share_on(&s), 1.0);
+        assert_eq!(Power::place(&s), 1.0);
+        Power::Balanced.apply(&mut s);
+        assert!(s.animations_enabled && s.music_reactive_enabled && s.always_high_res_images);
+        assert!(!s.style_enabled);
+        assert_eq!(Power::place(&s), 0.5);
+        Power::Beautiful.apply(&mut s);
         s.always_high_res_images = false;
         assert_eq!(Power::of(&s), None);
+        assert!(Power::place(&s) > 0.5 && Power::place(&s) < 1.0);
+    }
+
+    #[test]
+    fn a_scene_never_gets_more_pixels_than_the_window_has() {
+        assert_eq!(SceneResolution::Auto.share(1080.0), None);
+        assert_eq!(SceneResolution::P540.share(1080.0), Some(0.5));
+        assert_eq!(SceneResolution::P1440.share(1080.0), Some(1.0));
+        assert_eq!(SceneResolution::Full.share(2160.0), Some(1.0));
     }
 
     #[test]
@@ -1446,12 +1615,11 @@ mod tests {
             close_to_tray: false,
             animations_enabled: false,
             always_high_res_images: true,
-            custom_progress_bar_enabled: false,
-            progress_bar_style: crate::progress_bar::ProgressBarStyle::Fixed(
-                crate::progress_bar::ProgressGenre::MetalHardRock,
-            ),
-            metal_stage_enabled: false,
-            story_scenes_enabled: false,
+            style_enabled: true,
+            style: crate::progress_bar::ProgressBarStyle::Fixed(crate::progress_bar::ProgressGenre::MetalHardRock),
+            style_on_bar: false,
+            scene_resolution: SceneResolution::P720,
+            scene_fps: SceneFps::F30,
             music_reactive_enabled: true,
             music_reactive_level: ReactiveLevel::Vivid,
             output_device: Some("sink-headset".to_owned()),
@@ -1464,8 +1632,9 @@ mod tests {
             saved_muted: true,
             audio_quality: ytm_core::AudioQuality::Normal,
             sidebar_collapsed: true,
-            overlay_controls_hidden: true,
+            overlay_controls_shown: true,
             liked_fetch_limit: 1000,
+            welcomed: true,
         };
         save_settings_to_path(&tmp, &saved).expect("save settings");
         let loaded = load_settings_from_path(&tmp);
@@ -1486,6 +1655,48 @@ mod tests {
     }
 
     #[test]
+    fn the_three_old_switches_become_one_style() {
+        use crate::progress_bar::{ProgressBarStyle, ProgressGenre};
+        let of = |json: &str| {
+            let s = read_settings(json).expect("still readable");
+            (s.style_enabled, s.style_on_bar, s.style)
+        };
+        let neon = ProgressBarStyle::Fixed(ProgressGenre::SynthwaveRetro);
+        // Version 1.2.2 with everything on, and with a look picked by hand.
+        let all = r#"{"animations_enabled":true,"custom_progress_bar_enabled":true,"progress_bar_style":"Auto","metal_stage_enabled":true,"story_scenes_enabled":true}"#;
+        assert_eq!(of(all), (true, true, ProgressBarStyle::Auto));
+        assert_eq!(of(r#"{"custom_progress_bar_enabled":true,"progress_bar_style":{"Fixed":"SynthwaveRetro"}}"#), (true, true, neon));
+        // Only a story: the slider stays plain.
+        assert_eq!(of(r#"{"metal_stage_enabled":true,"custom_progress_bar_enabled":false}"#), (true, false, ProgressBarStyle::Auto));
+        assert_eq!(of(r#"{"metal_story_enabled":true}"#), (true, false, ProgressBarStyle::Auto));
+        assert_eq!(of(r#"{"story_scenes_enabled":true}"#), (true, false, ProgressBarStyle::Auto));
+        // Nothing was on: the bar will follow if a style is ever chosen, and the look is remembered.
+        assert_eq!(of(r#"{"custom_progress_bar_enabled":false,"progress_bar_style":{"Fixed":"SynthwaveRetro"}}"#), (false, true, neon));
+        assert_eq!(of("{}"), (false, true, ProgressBarStyle::Auto));
+        // Saved once by this version, the old names no longer matter.
+        assert_eq!(of(r#"{"style_enabled":false,"custom_progress_bar_enabled":true}"#), (false, true, ProgressBarStyle::Auto));
+    }
+
+    #[test]
+    fn load_all_starts_at_the_lowest_limit_and_keeps_a_choice() {
+        let limit = |json: &str| read_settings(json).expect("still readable").liked_fetch_limit;
+        assert_eq!(AppSettings::default().liked_fetch_limit, 500);
+        assert_eq!(limit("{}"), 500);
+        // Version 1.2.2 wrote its default into the file.
+        assert_eq!(limit(r#"{"liked_fetch_limit":2000}"#), 500);
+        assert_eq!(limit(r#"{"liked_fetch_limit":5000}"#), 5000);
+        assert_eq!(limit(r#"{"liked_fetch_limit":1000}"#), 1000);
+        // Chosen in this version.
+        assert_eq!(limit(r#"{"liked_songs_at_most":2000,"liked_fetch_limit":500}"#), 2000);
+    }
+
+    #[test]
+    fn only_a_first_start_is_welcomed() {
+        assert!(!AppSettings::default().welcomed);
+        assert!(read_settings(r#"{"theme_style":"PitchBlack"}"#).expect("readable").welcomed);
+    }
+
+    #[test]
     fn v021_settings_json_deserializes_with_expected_defaults() {
         let legacy_json = r#"{ "theme_style": "PitchBlack" }"#;
         let parsed: AppSettings =
@@ -1494,13 +1705,8 @@ mod tests {
         assert!((parsed.ui_scale - 1.0).abs() < 1e-6);
         assert!(parsed.close_to_tray);
         assert!(!parsed.animations_enabled);
-        assert!(!parsed.custom_progress_bar_enabled);
-        assert!(!parsed.metal_stage_enabled);
-        assert!(!parsed.story_scenes_enabled);
-        assert_eq!(
-            parsed.progress_bar_style,
-            crate::progress_bar::ProgressBarStyle::Auto
-        );
+        assert!(!parsed.style_enabled && parsed.style_on_bar);
+        assert_eq!(parsed.style, crate::progress_bar::ProgressBarStyle::Auto);
         assert!(!parsed.music_reactive_enabled);
         assert_eq!(parsed.music_reactive_level, ReactiveLevel::Dynamic);
         assert_eq!(parsed.output_device, None);
@@ -1515,7 +1721,8 @@ mod tests {
 
         let empty_parsed: AppSettings =
             serde_json::from_str("{}").expect("empty object must deserialize to defaults");
-        assert_eq!(empty_parsed, AppSettings::default());
+        // Whoever has a file, has been here before.
+        assert_eq!(empty_parsed, AppSettings { welcomed: true, ..AppSettings::default() });
 
         let mut bad_vol = AppSettings {
             saved_volume: f32::NAN,

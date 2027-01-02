@@ -1,4 +1,4 @@
-//! 11 · Chiptune: a voyage in real pixel art. The playhead is a little ship on a sea that gets up as
+//! Chiptune: a voyage in real pixel art. The playhead is a little ship on a sea that gets up as
 //! the music does; it sails from a palm island to the lighthouse at the end of the song.
 
 use std::f32::consts::PI;
@@ -13,26 +13,93 @@ const CELL: f32 = 2.0;
 const LEVEL: f32 = -3.0;
 
 const SHIP: Art = Art::new(&[
-    ".......m.......",
-    ".......mrr.....",
-    ".......mrrr....",
-    "......smr......",
-    ".....ssms......",
-    "....sssmtt.....",
-    "...ssssmttt....",
-    "...ssssmtttt...",
-    "..sssssmttttt..",
-    ".......m.......",
-    "hh.....m.....lh",
-    "dhhhhhhhhhhhhhd",
-    ".dwwwwwwwwwwwd.",
-    "..ddddddddddd..",
-], (7, 12));
+    "...........mrrr...........",
+    "...........mrrrrr.........",
+    "...........mr.............",
+    ".......sssssssst..........",
+    "...m..sssssssssst..b......",
+    "...mr.ssssRRRssstt.sb.....",
+    "...m..sssRooRRsstt.ssb....",
+    ".sssst.ssRoooRssttt.ssb...",
+    ".sssst.ssRooRRssttt.sssb..",
+    ".sssst.sssRRRsssttt.ssstb.",
+    "..sst.ssssssssssstt.sssttb",
+    "...m...sssssssssstt.....bb",
+    "l..m.......m..........bb..",
+    "hyyyh......m........bbh...",
+    "hyhyh......m......hhhh....",
+    "dhhhhhhhhhhhhhhhhhhhhd....",
+    "dhwwhwwhhwwhhwwhhwwhd.....",
+    ".dhdkhhdkhhdkhhdkhhd......",
+    ".ddwwwwwwwwwwwwwwwd.......",
+    "..ddddddddddddddd.........",
+], (11, 18));
 const COINS: [Art; 3] = [
     Art::new(&[".ggg.", "gyggo", "gyggo", "gyggo", "gyggo", ".goo."], (2, 5)),
     Art::new(&["..g..", ".ygo.", ".ygo.", ".ygo.", ".ygo.", "..o.."], (2, 5)),
     Art::new(&["..o..", "..g..", "..g..", "..g..", "..g..", "..o.."], (2, 5)),
 ];
+const PILLAR: Art = Art::new(&[
+    "..gggggg..",
+    ".gGggGggg.",
+    "..oooccc..",
+    "..ookocc..",
+    ".oookccc..",
+    ".okoooccc.",
+    "..oookcc..",
+    "..oooccc..",
+    ".ookoockc.",
+    ".oooocccc.",
+    ".okoookcc.",
+    ".ooookccc.",
+    "ooookocccc",
+    "okooooockc",
+    "ooooookccc",
+], (5, 14));
+const ARCH: Art = Art::new(&[
+    "...ggggggggggg......",
+    "..gGgggGgggGggg.....",
+    ".oooookoooocccccg...",
+    ".okooooookocckccc...",
+    "oooooo.....oocccc...",
+    "oookoo......okccc...",
+    "ooooo........oocc...",
+    ".okoo........ookcc..",
+    ".oooo........ooccc..",
+    "oooko.......oookcc..",
+    "ookooo......ooocccc.",
+    "oooooo.....ookoocccc",
+], (9, 11));
+const PALMS: Art = Art::new(&[
+    "....ll..lll..",
+    "..lllLlLLll..",
+    ".l.lLLtLl..l.",
+    ".l..l.t.Ll.l.",
+    "......t......",
+    "..ll..t.lll..",
+    ".lLLltt.LtLl.",
+    "l.t.Ltt..t.l.",
+    "..t..t..t....",
+    "...t.t..t....",
+    ".xxxxxxxxxxx.",
+    "xxxXxxxXxxxxx",
+], (6, 11));
+const RIVAL: Art = Art::new(&[
+    ".........mrr...",
+    ".........mrrr..",
+    "......kkkkkm...",
+    "..m..kkkkkkm...",
+    "..m.kkkwwkkm...",
+    ".kkkkkwkwwkm.b.",
+    ".kkkkkwwwwkmkb.",
+    ".kkk.kkwkkkm.kb",
+    "..m..kkkkkkm..b",
+    "l.m......m....b",
+    "ddd......m..ddb",
+    "dddddddddddddd.",
+    ".dddrddrddrdd..",
+    "..ddddddddddd..",
+], (7, 12));
 const FISH: Art = Art::new(&["..aa.t", ".awaat", "aaaaat", "..ww.t"], (3, 2));
 const TAIL: Art = Art::new(&[
     "nn.........nn",
@@ -87,6 +154,14 @@ const ISLAND: Art = Art::new(&[
     "XxXXxxXXXxXXXX",
     "XXXXXXXXXXXXXX",
 ], (4, 10));
+
+/// Light of the sky near the water and what the rocks look like in it, from morning to night.
+const DAY: [([f32; 3], [f32; 3]); 4] = [
+    ([250.0, 200.0, 150.0], [1.00, 0.94, 0.92]),
+    ([255.0, 150.0, 90.0], [0.94, 0.72, 0.66]),
+    ([200.0, 80.0, 90.0], [0.66, 0.46, 0.60]),
+    ([60.0, 50.0, 110.0], [0.36, 0.38, 0.62]),
+];
 
 struct Coin {
     x: f32,
@@ -420,6 +495,18 @@ impl PixelSea {
     }
 }
 
+/// The colour of something in the distance at `x`: in the light of its hour, dark where the ship has not
+/// been yet.
+fn far_ink(rgb: [f32; 3], x: f32, m: &Moment) -> [u8; 3] {
+    let hour = (x / m.stage.w * 3.0).clamp(0.0, 2.999);
+    let (a, b, t) = (DAY[hour as usize], DAY[hour as usize + 1], hour.fract());
+    let shown = smoothstep(m.head + 6.0, m.head - 10.0, x);
+    std::array::from_fn(|i| {
+        let lit = lerp(rgb[i] * lerp(a.1[i], b.1[i], t), lerp(a.0[i], b.0[i], t), 0.24);
+        lerp([30.0, 38.0, 62.0][i] * (0.4 + 0.6 * rgb[i] / 255.0), lit, shown) as u8
+    })
+}
+
 /// Screen position on the canvas.
 fn at(img: &PixelImage, x: f32, y: f32) -> (i32, i32) {
     (((x - img.origin[0]) / CELL).floor() as i32, ((img.origin[1] - y) / CELL).floor() as i32)
@@ -443,10 +530,64 @@ impl Scene for PixelSea {
         }
         let struck = self.flash.as_ref().map_or(0.0, |f| if f.age < 0.05 || (0.12..0.18).contains(&f.age) { 1.0 } else { (0.3 - f.age).max(0.0) });
         pic.knobs[0] = [CELL, self.storm, self.march, struck];
+        // The sun goes down behind the ship, and later the moon comes up.
+        let day = (m.head / w).clamp(0.0, 1.0);
+        let moon = day > 0.74;
+        let high = if moon { lerp(2.0, 27.0, (day - 0.74) / 0.26) } else { lerp(27.0, -2.0, (day / 0.74).powf(1.3)) };
+        pic.knobs[1] = [m.head - 44.0, LEVEL + 6.0 + high, 11.0 + 1.5 * m.audio.pulse, if moon { 1.0 } else { 0.0 }];
 
         let mut img = std::mem::take(&mut pic.pixels);
         img.reset([-SIDE, up], [w + 2.0 * SIDE, up + m.stage.down], CELL);
         let shown = |x: f32| smoothstep(m.head + 5.0, m.head - 5.0, x);
+
+        // Rocks and islands in the distance stand behind the far waves, and somebody with black sails
+        // keeps an eye on the ship.
+        let behind: Vec<i32> = (0..img.w as i32)
+            .map(|px| {
+                let i = ((img.origin[0] + (px as f32 + 0.5) * CELL) / w * ROW_LEN as f32).clamp(0.0, ROW_LEN as f32 - 1.0) as usize;
+                at(&img, 0.0, pic.rows[i][1]).1
+            })
+            .collect();
+        let count = (w / 128.0).round().max(2.0) as usize;
+        for i in 0..count {
+            let luck = noise1(i as f32 * 7.7 + self.seed * 91.0);
+            let x = (i as f32 + 0.62 + 0.26 * luck) / count as f32 * w;
+            let kind = (i + (self.seed * 40.0) as usize) % 4;
+            let art = [&PILLAR, &PALMS, &ARCH, &PILLAR][kind];
+            let p = at(&img, x, LEVEL + 3.0 - if kind == 3 { 5.0 } else { 0.0 });
+            img.stamp(p.0, p.1, &art.flipped(luck > 0.0), 0.0, |c, px, py| {
+                let here = -SIDE + px as f32 * CELL;
+                behind.get(px.max(0) as usize).is_none_or(|l| py <= *l + 1).then(|| {
+                    far_ink(match c {
+                        b'g' => [148.0, 176.0, 92.0],
+                        b'G' => [96.0, 130.0, 80.0],
+                        b'o' => [190.0, 152.0, 140.0],
+                        b'k' => [122.0, 92.0, 104.0],
+                        b'c' => [146.0, 112.0, 120.0],
+                        b'l' => [112.0, 168.0, 96.0],
+                        b'L' => [60.0, 122.0, 84.0],
+                        b't' => [146.0, 98.0, 72.0],
+                        b'x' => [244.0, 208.0, 150.0],
+                        _ => [206.0, 160.0, 118.0],
+                    }, here, m)
+                })
+            });
+        }
+        let rival = w * (0.78 + 0.07 * (m.time * 0.05).sin());
+        let p = at(&img, rival, LEVEL + 4.0 + 1.2 * noise1(m.time * 0.5));
+        img.stamp(p.0, p.1, &RIVAL.flipped((m.time * 0.05).cos() < 0.0), 0.05 * noise1(m.time * 0.6), |c, px, py| {
+            let here = -SIDE + px as f32 * CELL;
+            behind.get(px.max(0) as usize).is_none_or(|l| py <= *l + 1).then(|| match c {
+                b'l' => [255, 176, 92],
+                _ => far_ink(match c {
+                    b'k' => [58.0, 54.0, 74.0],
+                    b'w' => [236.0, 232.0, 224.0],
+                    b'r' => [196.0, 52.0, 58.0],
+                    b'm' | b'b' => [92.0, 66.0, 66.0],
+                    _ => [104.0, 62.0, 64.0],
+                }, here, m),
+            })
+        });
 
         for d in &self.rain {
             let p = at(&img, d.x, d.y);
@@ -553,17 +694,20 @@ impl Scene for PixelSea {
             }
         }
 
-        let p = at(&img, m.head, self.ship[0] + 1.0);
+        let p = at(&img, m.head, self.ship[0] + 2.5);
         let lamp = 0.86 + 0.14 * noise1(m.time * 9.0);
-        img.stamp(p.0, p.1, &SHIP, -self.tilt[0], |c, px, py| dry(px, py).then_some(match c {
-            b'm' => [92, 62, 50],
-            b'r' => [230, 70, 62],
-            b's' => [250, 238, 208],
-            b't' => [212, 190, 160],
-            b'h' => [178, 110, 64],
-            b'w' => [134, 78, 48],
+        img.stamp(p.0, p.1, &SHIP, -0.6 * self.tilt[0], |c, px, py| dry(px, py).then_some(match c {
+            b'm' | b'b' => [104, 70, 54],
+            b'r' | b'R' => [226, 62, 56],
+            b'o' => [255, 164, 66],
+            b's' => [252, 242, 220],
+            b't' => [220, 198, 176],
+            b'h' => [206, 128, 60],
+            b'w' => [156, 88, 48],
+            b'y' => [250, 204, 92],
+            b'k' => [44, 28, 36],
             b'l' => [255, (228.0 * lamp) as u8, (128.0 * lamp) as u8],
-            _ => [82, 48, 42],
+            _ => [100, 54, 42],
         }));
         for s in &self.spray {
             let p = at(&img, s.x, s.y);

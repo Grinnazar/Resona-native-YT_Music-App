@@ -1,15 +1,14 @@
-//! The small physics engine behind the custom progress bars.
+//! What the animated progress bars are made of.
 //!
-//! A [`Scene`] simulates one style around the progress rail and describes what to draw as a
-//! [`Picture`]. Nothing in here knows about egui or OpenGL and every solver works in points on a
-//! [`Stage`] of any size, so the same worlds can later fill a whole window instead of a bar.
+//! A [`Scene`] simulates one bar around the progress rail and describes what to draw as a
+//! [`Picture`]. Nothing in here knows about egui or OpenGL, and everything works in points on a
+//! [`Stage`] of any size.
 
-pub mod liquid;
 pub mod pixels;
 pub mod rng;
+pub mod sheet;
 pub mod smoke;
 pub mod sprites;
-pub mod stalk;
 
 use sprites::Sprite;
 

@@ -1,399 +1,379 @@
-//! 10 · Cinematic: every song has its own constellation. Light runs along its lines, dust circles the
-//! playhead under real gravity, and slivers of prism glass turn in the nebula.
+//! The star carrier: a wanderer gallops on the star horse along five shining lines. Where they have
+//! been, a printed night comes through: snow, golden dunes, a pink evening and a red land. The star
+//! animals of the story stand above as signs and light up one after the other.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
-use crate::progress_bar::scene::rng::{curl, hsv, lerp, mix_rgb, noise1, noise3, scale_rgb, smoothstep, Rgb, Rng, Spring};
+use super::parade::{land, Parade, Row, LANDS};
+use crate::progress_bar::scene::rng::{ease, hash, lerp, noise1, scale_rgb, smoothstep, Rgb, Rng, Spring};
+use crate::progress_bar::scene::sheet::{Sheet, Stand};
 use crate::progress_bar::scene::sprites::{Shape, Sprite};
-use crate::progress_bar::scene::{Moment, Picture, Scene, Stage, ROW_LEN};
+use crate::progress_bar::scene::{Moment, Picture, Scene, Stage, ROW_LEN, SIDE};
+use crate::tale::heavens::spirits::Spirit;
 
-struct Star {
+/// The upper one of the five lines, and how far they are apart.
+const LINE: f32 = -6.0;
+const STEP: f32 = 2.7;
+/// Trees and houses, what is in front of them, and somebody now and then.
+const ROWS: [Row; 3] = [
+    Row { names: ["snow", "dome", "house", "thorn"], gap: (17.0, 40.0) },
+    Row { names: ["snow", "dome", "cloud", "thorn"], gap: (46.0, 96.0) },
+    Row { names: ["deer", "fox", "puff", "fox"], gap: (110.0, 240.0) },
+];
+const GOLD: Rgb = [1.0, 0.86, 0.55];
+/// Lights of the four worlds.
+const LIGHT: [Rgb; LANDS] = [[1.0, 0.96, 0.85], [1.0, 0.89, 0.63], [1.0, 0.84, 0.58], [1.0, 0.70, 0.42]];
+const SIGNS: [Spirit; 8] = [Spirit::Fox, Spirit::Deer, Spirit::Koi, Spirit::Horse, Spirit::Owl, Spirit::Whale, Spirit::Dragon, Spirit::Hunter];
+
+struct Note {
     x: f32,
-    y: f32,
-    size: f32,
-    rgb: Rgb,
-    /// 0 waits in the dark, 1 shines.
-    lit: Spring,
+    /// Which of the lines it sits on, from the middle.
+    line: f32,
     look: f32,
 }
 
-/// Line between two stars.
-struct Link {
-    a: usize,
-    b: usize,
-}
-
-/// Dust in orbit, relative to the playhead. `z` points at the viewer.
-struct Orbiter {
-    p: [f32; 3],
-    v: [f32; 3],
-    size: f32,
-    look: f32,
-}
-
-struct Dust {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
-    age: f32,
-    life: f32,
-    size: f32,
-    rgb: Rgb,
-}
-
-struct Shard {
-    x: f32,
-    y: f32,
-    size: f32,
-    turn: f32,
-    spin: f32,
-    look: f32,
-    flash: f32,
-}
-
-/// Light that runs along the constellation, away from the playhead.
-struct Runner {
-    x: f32,
-    v: f32,
-    power: f32,
-}
-
-struct Nova {
-    x: f32,
-    y: f32,
-    age: f32,
-    power: f32,
-    rgb: Rgb,
-}
-
-struct Meteor {
-    p: [f32; 2],
+struct Spark {
+    at: [f32; 2],
     v: [f32; 2],
     age: f32,
     life: f32,
+    size: f32,
+    heavy: f32,
+}
+
+struct Comet {
+    at: [f32; 2],
+    v: [f32; 2],
+    size: f32,
+}
+
+struct Crane {
+    at: [f32; 2],
+    speed: f32,
+    flap: f32,
 }
 
 pub struct Stars {
-    stars: Vec<Star>,
-    links: Vec<Link>,
-    /// Faint stars without a name.
-    field: Vec<[f32; 4]>,
-    orbit: Vec<Orbiter>,
-    dust: Vec<Dust>,
-    shards: Vec<Shard>,
-    runners: Vec<Runner>,
-    novas: Vec<Nova>,
-    meteors: Vec<Meteor>,
+    way: Parade,
+    walked: f32,
+    speed: f32,
+    run: f32,
+    /// Height above the lines and the speed upwards while the horse leaps.
+    air: Option<[f32; 2]>,
+    tilt: Spring,
+    /// Points the lantern has passed, with their age.
+    trail: Vec<([f32; 2], f32)>,
+    notes: Vec<Note>,
+    sparks: Vec<Spark>,
+    comets: Vec<Comet>,
+    cranes: Vec<Crane>,
+    /// The dragon that comes with a drop.
+    wyrm: Option<f32>,
+    /// How brightly each sign shines.
+    signs: [f32; SIGNS.len()],
+    ring: f32,
     last_head: f32,
-    drift: f32,
+    sheet: &'static Sheet,
     rng: Rng,
-}
-
-/// Pull of the playhead.
-const MASS: f32 = 26_000.0;
-
-fn star_tone(t: f32) -> Rgb {
-    match t {
-        t if t < 0.45 => [0.72, 0.84, 1.0],
-        t if t < 0.75 => [1.0, 0.98, 0.94],
-        t if t < 0.90 => [1.0, 0.82, 0.56],
-        _ => [1.0, 0.62, 0.72],
-    }
 }
 
 impl Stars {
     pub fn new(stage: Stage, head: f32, seed: f32) -> Self {
-        let mut rng = Rng::new(seed, 120);
-        let (mut stars, mut links) = (Vec::new(), Vec::new());
-        let (mut x, mut y, mut before) = (rng.range(0.0, 5.0), 0.0f32, None);
-        while x < stage.w {
-            let star = |x: f32, y: f32, size: f32, rng: &mut Rng| Star {
-                x, y, size, rgb: star_tone(rng.unit()), lit: Spring { x: if x < head { 1.0 } else { 0.0 }, v: 0.0 }, look: rng.unit(),
-            };
-            let size = rng.range(1.0, 2.5);
-            stars.push(star(x, y, size, &mut rng));
-            let here = stars.len() - 1;
-            if let Some(before) = before {
-                links.push(Link { a: before, b: here });
-            }
-            before = Some(here);
-            // Side arms make a figure out of the line.
-            if rng.chance(0.42) && x > 8.0 && x < stage.w - 8.0 {
-                let up = if y > 0.0 { -1.0 } else { 1.0 };
-                let (mut ax, mut ay, mut from) = (x, y, here);
-                for _ in 0..1 + rng.below(3) {
-                    ax += rng.range(-13.0, 16.0);
-                    ay = (ay + up * rng.range(6.0, 14.0)).clamp(-stage.down + 6.0, stage.up - 14.0);
-                    let size = rng.range(0.7, 1.6);
-                    stars.push(star(ax, ay, size, &mut rng));
-                    links.push(Link { a: from, b: stars.len() - 1 });
-                    from = stars.len() - 1;
-                }
-            }
-            x += rng.range(13.0, 32.0);
-            y = (y * 0.45 + rng.normal() * 9.5).clamp(-15.0, 19.0);
+        let sheet = Sheet::stars();
+        let mut rng = Rng::new(seed, 10);
+        let way = Parade::new(sheet, &ROWS, 0.75, &mut rng, stage.w, head);
+        let mut notes = Vec::new();
+        let mut x = -SIDE;
+        while x < stage.w + SIDE {
+            notes.push(Note { x, line: (rng.signed() * 2.4).round(), look: rng.unit() });
+            x += rng.range(22.0, 58.0);
         }
-        let field = (0..(stage.w * 0.42) as usize).map(|_| [rng.range(-12.0, stage.w + 12.0), rng.range(-stage.down + 3.0, stage.up - 4.0), rng.unit(), rng.unit()]).collect();
-        let orbit = (0..64).map(|_| Self::orbiter(&mut rng)).collect();
-        let shards = (0..(stage.w / 46.0).ceil() as usize).map(|i| Shard {
-            x: (i as f32 + rng.unit()) * 46.0, y: rng.range(-15.0, 34.0), size: rng.range(3.0, 7.5), turn: rng.unit() * TAU, spin: rng.signed() * 0.5, look: rng.unit(), flash: 0.0,
-        }).collect();
         Self {
-            stars, links, field, orbit, dust: Vec::new(), shards, runners: Vec::new(), novas: Vec::new(), meteors: Vec::new(), last_head: head, drift: rng.unit() * 50.0, rng,
+            way,
+            walked: 0.0,
+            speed: 0.0,
+            run: 0.0,
+            air: None,
+            tilt: Spring::default(),
+            trail: Vec::new(),
+            notes,
+            sparks: Vec::new(),
+            comets: Vec::new(),
+            cranes: Vec::new(),
+            wyrm: None,
+            signs: std::array::from_fn(|i| if sign_at(i, stage.w) < head { 1.0 } else { 0.0 }),
+            ring: 0.0,
+            last_head: head,
+            sheet,
+            rng,
         }
     }
 
-    /// Starts a grain on a nearly round orbit in a tilted disc.
-    fn orbiter(rng: &mut Rng) -> Orbiter {
-        let r = rng.range(9.0, 30.0);
-        let angle = rng.unit() * TAU;
-        let (s, c) = angle.sin_cos();
-        let speed = (MASS / r).sqrt() * rng.range(0.86, 1.08);
-        let tilt = 0.30 + rng.normal() * 0.05;
-        Orbiter {
-            p: [c * r, s * r * tilt + rng.normal() * 0.6, s * r],
-            v: [-s * speed, c * speed * tilt, c * speed],
-            size: rng.range(0.35, 0.95),
-            look: rng.unit(),
-        }
+    /// How far the lines swing at `x`.
+    fn swing(m: &Moment, x: f32) -> f32 {
+        let u = (x / m.stage.w).clamp(0.0, 1.0);
+        let wave = m.audio.wave[(u * (m.audio.wave.len() - 1) as f32) as usize];
+        2.4 * noise1(x * 0.011 + m.time * 0.8) + 0.9 * noise1(x * 0.035 + m.time * 1.7) + 1.5 * wave * m.audio.loud
     }
 
-    fn hear(&mut self, m: &Moment) {
-        let a = m.audio;
-        if a.beat || a.kick {
-            self.runners.push(Runner { x: m.head, v: -self.rng.range(190.0, 320.0), power: 0.45 + 0.65 * a.bass * a.loud });
-            // Every beat breathes out and in again.
-            for o in &mut self.orbit {
-                let k = 1.0 + (0.10 + 0.16 * a.bass * a.loud) * (0.4 + 0.6 * o.look);
-                o.v = o.v.map(|v| v * k);
-            }
-        }
-        if a.snare && self.rng.chance(0.35) || self.rng.rate(0.10, m.dt) {
+    fn spray(&mut self, at: [f32; 2], count: usize, force: f32) {
+        for _ in 0..count {
             let r = &mut self.rng;
-            let left = if r.chance(0.7) { -1.0 } else { 1.0 };
-            self.meteors.push(Meteor { p: [r.unit() * m.stage.w, m.stage.up - r.range(2.0, 14.0)], v: [left * r.range(120.0, 240.0), -r.range(30.0, 90.0)], age: 0.0, life: r.range(0.35, 0.8) });
-        }
-        if a.drop > 0.0 || m.click.is_some() {
-            let at = m.click.unwrap_or_else(|| self.rng.unit() * m.head);
-            if let Some(s) = self.stars.iter().min_by(|a, b| (a.x - at).abs().total_cmp(&(b.x - at).abs())) {
-                let nova = Nova { x: s.x, y: s.y, age: 0.0, power: 0.8 + 0.5 * a.drop, rgb: s.rgb };
-                for _ in 0..70 {
-                    let r = &mut self.rng;
-                    let (sin, cos) = (r.unit() * TAU).sin_cos();
-                    let v = r.range(20.0, 130.0);
-                    let rgb = mix_rgb(nova.rgb, hsv(r.unit(), 0.6, 1.0), 0.4);
-                    self.dust.push(Dust { x: nova.x, y: nova.y, vx: cos * v, vy: sin * v, age: 0.0, life: r.range(0.7, 2.2), size: r.range(0.4, 1.1), rgb });
-                }
-                self.novas.push(nova);
-            }
+            let angle = r.range(0.15, 3.0);
+            let v = force * r.range(0.25, 1.0);
+            self.sparks.push(Spark { at, v: [angle.cos() * v, angle.sin() * v], age: 0.0, life: r.range(0.35, 1.0), size: r.range(0.5, 1.2), heavy: 130.0 });
         }
     }
 
-    fn gravitate(&mut self, m: &Moment) {
-        // The disc has inertia: a jump of the playhead tears it off and it falls back into place.
-        let jump = m.head - self.last_head;
+    fn ride(&mut self, m: &Moment) {
+        let a = m.audio;
+        let pace = if a.loud < 0.02 { 0.0 } else { 18.0 + 40.0 * a.loud * (0.6 + 0.4 * a.heat) };
+        ease(&mut self.speed, pace, 0.3, m.dt);
+        let way = self.speed * m.dt;
+        self.walked += way;
+        if self.air.is_none() {
+            self.run += way / 36.0;
+        }
+        if (m.head - self.last_head).abs() > 30.0 {
+            self.trail.clear();
+            self.ring = 1.0;
+        }
         self.last_head = m.head;
-        let heavy = MASS * (1.0 + 0.9 * m.audio.bass + 0.8 * m.audio.pulse);
-        let steps = 2;
-        let dt = m.dt / steps as f32;
-        for o in &mut self.orbit {
-            o.p[0] -= jump.clamp(-60.0, 60.0);
-            for _ in 0..steps {
-                let r2 = o.p[0] * o.p[0] + o.p[1] * o.p[1] + o.p[2] * o.p[2] + 26.0;
-                let pull = heavy / (r2 * r2.sqrt());
-                for k in 0..3 {
-                    o.v[k] -= o.p[k] * pull * dt;
-                }
-                if let Some(q) = m.pointer {
-                    // A second mass.
-                    let (dx, dy) = (q.x - m.head - o.p[0], q.y - o.p[1]);
-                    let d2 = dx * dx + dy * dy + 60.0;
-                    let k = 11_000.0 / (d2 * d2.sqrt()) * dt;
-                    (o.v[0], o.v[1]) = (o.v[0] + dx * k, o.v[1] + dy * k);
-                }
-                for k in 0..3 {
-                    o.p[k] += o.v[k] * dt;
-                }
-            }
-            // Friction in the disc: orbits slowly become round and flat again.
-            let r = (o.p[0].powi(2) + o.p[1].powi(2) + o.p[2].powi(2)).sqrt();
-            let speed = (o.v[0].powi(2) + o.v[1].powi(2) + o.v[2].powi(2)).sqrt();
-            let round = (heavy / r.max(3.0)).sqrt();
-            let k = 1.0 + (round / speed.max(1.0) - 1.0) * (m.dt * 0.55).min(1.0);
-            o.v = o.v.map(|v| v * k);
-            o.v[1] += (o.p[2] * 0.30 - o.p[1]) * 3.0 * m.dt;
-            if r > 85.0 || r < 2.5 {
-                *o = Self::orbiter(&mut self.rng);
-            }
-        }
-    }
+        self.ring *= (-m.dt / 0.5).exp();
 
-    fn drift_on(&mut self, m: &Moment) {
-        let a = m.audio;
-        self.drift += m.dt * (0.12 + 0.35 * a.loud);
-        let mut due = m.dt * (12.0 + 46.0 * a.loud) + self.rng.unit();
-        while due >= 1.0 {
-            due -= 1.0;
+        if let Some([h, v]) = &mut self.air {
+            *v -= 300.0 * m.dt;
+            *h += *v * m.dt;
+            if *h <= 0.0 {
+                self.air = None;
+                let y = LINE + Self::swing(m, m.head);
+                self.spray([m.head, y], 10, 70.0);
+            }
+        } else if self.speed > 8.0 && (a.drop > 0.0 || (a.kick && self.rng.chance(0.10 + 0.25 * a.loud))) {
+            self.air = Some([0.1, self.rng.range(62.0, 92.0)]);
+        }
+        let ahead = (Self::swing(m, m.head + 14.0) - Self::swing(m, m.head - 14.0)) / 28.0;
+        let lean = self.air.map_or(ahead, |[_, v]| ahead + v * 0.0034);
+        self.tilt.step(lean.clamp(-0.4, 0.4), 3.0, 0.7, m.dt);
+        if self.air.is_none() && self.speed > 8.0 && self.rng.rate(0.35 * self.speed, m.dt) {
             let r = &mut self.rng;
-            let rgb = mix_rgb([0.66, 0.74, 1.0], [1.0, 0.76, 0.90], r.unit());
-            self.dust.push(Dust {
-                x: m.head - r.unit() * 5.0, y: r.normal() * 3.0, vx: -r.range(26.0, 90.0) * (0.6 + 0.8 * a.rms), vy: r.normal() * 7.0, age: 0.0, life: r.range(0.9, 3.0), size: r.range(0.3, 0.9), rgb,
-            });
+            let at = [m.head + r.signed() * 16.0, LINE + Self::swing(m, m.head)];
+            let v = [-r.range(14.0, 46.0), r.range(6.0, 40.0)];
+            self.sparks.push(Spark { at, v, age: 0.0, life: r.range(0.25, 0.7), size: r.range(0.35, 0.8), heavy: 110.0 });
         }
-        for d in &mut self.dust {
-            d.age += m.dt;
-            let (u, v) = curl(d.x * 0.020, d.y * 0.030, m.time * 0.15);
-            let k = 1.0 - (-m.dt * 1.1).exp();
-            d.vx += (u * 9.0 - 5.0 - d.vx) * k;
-            d.vy += (v * 9.0 - d.vy) * k;
-            for n in &self.novas {
-                // The shock wave sweeps the dust along.
-                let (dx, dy) = (d.x - n.x, d.y - n.y);
-                let r = (dx * dx + dy * dy).sqrt().max(1.0);
-                let hit = (-((r - n.age * 130.0) / 9.0).powi(2)).exp() * 900.0 * n.power * m.dt * (1.0 - n.age).max(0.0);
-                (d.vx, d.vy) = (d.vx + dx / r * hit, d.vy + dy / r * hit);
-            }
-            d.x += d.vx * m.dt;
-            d.y += d.vy * m.dt;
+
+        let lamp = self.lamp(m);
+        for p in &mut self.trail {
+            p.0[0] -= (self.speed + 26.0) * m.dt;
+            p.1 += m.dt;
         }
-        self.dust.retain(|d| d.age < d.life);
-        if self.dust.len() > 700 {
-            self.dust.drain(..self.dust.len() - 700);
+        self.trail.retain(|p| p.1 < 1.5);
+        if self.trail.first().is_none_or(|p| lamp[0] - p.0[0] > 2.2) {
+            self.trail.insert(0, (lamp, 0.0));
         }
     }
 
-    fn light_at(&self, x: f32) -> f32 {
-        self.runners.iter().map(|r| {
-            let d = (x - r.x) / 15.0;
-            r.power * (-d * d).exp()
-        }).sum()
+    /// Hooves of the horse.
+    fn seat(&self, m: &Moment) -> f32 {
+        LINE + Self::swing(m, m.head) + self.air.map_or(0.0, |a| a[0]) - 0.6
     }
+
+    fn lamp(&self, m: &Moment) -> [f32; 2] {
+        let (sin, cos) = self.tilt.x.sin_cos();
+        let (x, y) = (7.0, 34.0);
+        [m.head + x * cos - y * sin, self.seat(m) + x * sin + y * cos]
+    }
+
+    fn sky(&mut self, m: &Moment) {
+        let (a, w, dt) = (m.audio, m.stage.w, m.dt);
+        for n in &mut self.notes {
+            n.x -= self.speed * dt;
+            if n.x < -SIDE - 6.0 {
+                n.x += w + 2.0 * SIDE + 12.0;
+                n.line = (self.rng.signed() * 2.4).round();
+            }
+        }
+        for s in &mut self.sparks {
+            s.age += dt;
+            s.v[1] -= s.heavy * dt;
+            s.at[0] += s.v[0] * dt;
+            s.at[1] += s.v[1] * dt;
+        }
+        self.sparks.retain(|s| s.age < s.life);
+        if (a.beat || a.drop > 0.0) && self.comets.len() < 7 {
+            for _ in 0..if a.drop > 0.0 { 6 } else { usize::from(self.rng.chance(0.3 + 0.5 * a.loud)) } {
+                let r = &mut self.rng;
+                let at = [r.range(0.15, 1.1) * w, m.stage.up + r.range(0.0, 20.0)];
+                self.comets.push(Comet { at, v: [-r.range(120.0, 230.0), -r.range(34.0, 80.0)], size: r.range(0.6, 1.2) });
+            }
+        }
+        for c in &mut self.comets {
+            c.at[0] += c.v[0] * dt;
+            c.at[1] += c.v[1] * dt;
+        }
+        self.comets.retain(|c| c.at[1] > -4.0 && c.at[0] > -40.0);
+        if self.cranes.is_empty() && m.head > 90.0 && self.rng.rate(0.05, dt) {
+            let y = self.rng.range(24.0, 34.0);
+            for i in 0..3 + self.rng.below(3) as i32 {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let back = ((i + 1) / 2) as f32;
+                self.cranes.push(Crane { at: [-20.0 - 15.0 * back, y - side * 5.0 * back], speed: 30.0, flap: self.rng.unit() });
+            }
+        }
+        for c in &mut self.cranes {
+            c.at[0] += c.speed * dt;
+            c.flap += dt * 1.4;
+        }
+        let end = m.head - 6.0;
+        self.cranes.retain(|c| c.at[0] < end);
+        if a.drop > 0.35 && self.wyrm.is_none() {
+            self.wyrm = Some(-60.0);
+        }
+        if let Some(x) = &mut self.wyrm {
+            *x += (w / 3.6 + 70.0) * dt;
+            let at = [*x - 30.0, 20.0 + 8.0 * noise1(*x * 0.05)];
+            self.sparks.push(Spark { at, v: [-20.0, 0.0], age: 0.0, life: 0.8, size: 0.8, heavy: 24.0 });
+            if *x > w + 70.0 {
+                self.wyrm = None;
+            }
+        }
+        for (i, k) in self.signs.iter_mut().enumerate() {
+            let on = sign_at(i, w) < m.head;
+            if on && *k < 0.05 {
+                // For a moment it is much brighter.
+                *k = 2.2;
+            }
+            ease(k, if on { 1.0 } else { 0.0 }, 0.6, dt);
+        }
+    }
+}
+
+/// Where the `i`-th sign stands.
+fn sign_at(i: usize, w: f32) -> f32 {
+    (i as f32 + 0.5 + 0.24 * (hash(i as i32 * 31 + 5) - 0.5)) / SIGNS.len() as f32 * w
 }
 
 impl Scene for Stars {
     fn step(&mut self, m: &Moment) {
-        self.hear(m);
-        self.gravitate(m);
-        self.drift_on(m);
-        for s in &mut self.stars {
-            // Stars catch fire with a flash when the playhead gets there.
-            s.lit.step(if s.x <= m.head + 0.5 { 1.0 } else { 0.0 }, 1.5, 0.32, m.dt);
+        self.ride(m);
+        let awake = self.way.step(self.speed * m.dt * 0.8, m, &mut self.rng);
+        for (x, _) in awake.into_iter().take(8) {
+            self.spray([x, LINE + 3.0], 3, 40.0);
         }
-        for r in &mut self.runners {
-            r.x += r.v * m.dt;
-            r.power *= (-m.dt / 1.6).exp();
-        }
-        self.runners.retain(|r| r.x > -40.0 && r.power > 0.03);
-        self.novas.iter_mut().for_each(|n| n.age += m.dt);
-        self.novas.retain(|n| n.age < 1.1);
-        for t in &mut self.meteors {
-            t.age += m.dt;
-            t.p = [t.p[0] + t.v[0] * m.dt, t.p[1] + t.v[1] * m.dt];
-        }
-        self.meteors.retain(|t| t.age < t.life);
-        let glow: Vec<f32> = self.shards.iter().map(|s| self.light_at(s.x)).collect();
-        for (s, glow) in self.shards.iter_mut().zip(glow) {
-            s.turn += s.spin * (0.6 + 1.6 * m.audio.loud) * m.dt;
-            s.flash = s.flash.max(glow * 1.2) * (-m.dt / 0.35).exp();
-            if let Some(p) = m.pointer {
-                let d = ((s.x - p.x).powi(2) + (s.y - p.y).powi(2)).sqrt();
-                if d < 26.0 {
-                    s.spin = (s.spin + p.vx * 0.012 * m.dt * (1.0 - d / 26.0) * 60.0).clamp(-7.0, 7.0);
-                }
-            }
-            s.spin += (s.spin.signum() * 0.35 - s.spin) * (m.dt * 0.5).min(1.0);
-        }
+        self.sky(m);
     }
 
     fn draw(&mut self, m: &Moment, pic: &mut Picture) {
-        let a = m.audio;
+        let (a, w) = (m.audio, m.stage.w);
         for (i, cell) in pic.row_mut(0).iter_mut().enumerate() {
-            let x = (i as f32 + 0.5) / ROW_LEN as f32 * m.stage.w;
-            let nova: f32 = self.novas.iter().map(|n| n.power * (-((x - n.x) / 38.0).powi(2)).exp() * (-n.age * 4.0).exp()).sum();
-            *cell = [self.light_at(x), nova, 0.0, 0.0];
+            let u = (i as f32 + 0.5) / ROW_LEN as f32;
+            *cell = [Self::swing(m, u * w), a.band(u), 0.0, 0.0];
         }
-        pic.knobs[0] = [self.drift, 0.0, 0.0, 0.0];
+        pic.knobs[0] = [LINE, self.walked, self.ring, STEP];
+        pic.knobs[1] = [m.head + 4.0, 15.0, 0.0, 0.0];
 
-        for &[x, y, look, tone] in &self.field {
-            let live = 0.40 + 0.60 * smoothstep(m.head + 20.0, m.head - 20.0, x);
-            let twinkle = 0.55 + 0.45 * noise1(m.time * (0.5 + 1.4 * look) + look * 300.0);
-            let k = (0.12 + 0.62 * look * look) * twinkle * live * (0.7 + 0.6 * a.high);
-            pic.front.push(Sprite::glow(x, y, 0.9 + 1.0 * look, scale_rgb(star_tone(tone), k)));
-        }
-        for s in &self.shards {
-            let live = smoothstep(m.head + 14.0, m.head - 14.0, s.x);
-            let y = s.y + 2.5 * noise1(m.time * 0.13 + s.look * 60.0);
-            // Turning slowly: seen from the edge it becomes a sliver.
-            let face = 0.35 + 0.65 * (s.turn * 0.7 + s.look * 6.0).cos().abs();
-            let (sin, cos) = s.turn.sin_cos();
-            let k = 0.16 + live * (0.34 + 0.30 * a.loud + 0.9 * s.flash);
-            pic.front.push(Sprite {
-                axis: [cos * s.size, sin * s.size], width: s.size * face, ..Sprite::round(Shape::Shard, s.x, y, s.size, scale_rgb([0.72, 0.80, 1.0], k), (0.5 * k).min(0.6))
-            }.with(s.look, s.look + s.turn * 0.16));
-            if s.flash > 0.08 && live > 0.5 {
-                // The glass splits the passing light into its colours.
-                for i in 0..5 {
-                    let f = i as f32 / 4.0;
-                    let angle = -0.35 - 0.42 * f + 0.4 * (s.look - 0.5);
-                    let reach = 17.0 + 9.0 * s.look;
-                    let to = [s.x + angle.cos() * reach, y + angle.sin() * reach];
-                    pic.front.push(Sprite::along(Shape::Beam, [s.x, y], to, 1.15, scale_rgb(hsv(0.98 - 0.78 * f, 0.85, 1.0), s.flash.min(1.2) * 0.30), 0.0).with(1.0, 0.0));
-                }
+        let out = &mut pic.front;
+        let star = |out: &mut Vec<Sprite>, x: f32, y: f32, size: f32, c: Rgb| out.push(Sprite::round(Shape::Star, x, y, size, c, 0.0).with(2.2, 0.0));
+
+        // The signs: faint ahead, bright where the song has been. There is no room for all of them in
+        // a short bar.
+        let every = if w < 420.0 { 2 } else { 1 };
+        for (i, who) in SIGNS.into_iter().enumerate().step_by(every) {
+            let (points, links) = who.chart();
+            let (x, y, size) = (sign_at(i, w), 32.0 + 4.0 * noise1(i as f32 * 3.3 + m.time * 0.1), 10.0);
+            let k = 0.16 + 0.62 * self.signs[i];
+            let c = LIGHT[land(x, w)];
+            let at = |p: (f32, f32)| [x + p.0 * size * 1.15, y + p.1 * size];
+            for &(p, q) in links {
+                out.push(Sprite::along(Shape::Beam, at(points[p]), at(points[q]), 0.8, scale_rgb(c, 0.75 * k), 0.0).with(0.9, 0.9));
+            }
+            for (n, &p) in points.iter().enumerate() {
+                let ear = a.band(hash(n as i32 * 7 + i as i32 * 41));
+                let [px, py] = at(p);
+                star(out, px, py, (0.8 + 0.8 * ear) * (0.8 + 0.4 * hash(n as i32)), scale_rgb(c, k * (0.7 + 0.8 * ear)));
             }
         }
-        for l in &self.links {
-            let (a_star, b_star) = (&self.stars[l.a], &self.stars[l.b]);
-            let live = a_star.lit.x.min(b_star.lit.x).clamp(0.0, 1.0);
-            let (dx, dy) = (b_star.x - a_star.x, b_star.y - a_star.y);
-            let len = (dx * dx + dy * dy).sqrt().max(1.0);
-            let gap = 3.4 / len;
-            let at = |t: f32| [a_star.x + dx * t, a_star.y + dy * t];
-            let n = (len / 9.0).ceil().max(1.0) as usize;
-            for i in 0..n {
-                let (t0, t1) = (lerp(gap, 1.0 - gap, i as f32 / n as f32), lerp(gap, 1.0 - gap, (i + 1) as f32 / n as f32));
-                let shine = |t: f32| 0.13 + live * (0.24 + 0.22 * a.loud + 1.5 * self.light_at(at(t)[0]));
-                pic.front.push(Sprite::along(Shape::Beam, at(t0), at(t1), 0.46, [0.66, 0.78, 1.0], 0.0).with(shine(t0), shine(t1)));
+
+        for c in &self.comets {
+            let k = 0.055;
+            out.push(Sprite::along(Shape::Streak, [c.at[0] - c.v[0] * k * 3.0, c.at[1] - c.v[1] * k * 3.0], c.at, c.size, scale_rgb(GOLD, 0.8), 0.0));
+        }
+        for (i, name) in ["balloon0", "balloon1", "balloon2"].into_iter().enumerate() {
+            // They hang above the pink evening.
+            let x = w * (0.545 + 0.085 * i as f32) + 6.0 * noise1(m.time * 0.1 + i as f32 * 9.0);
+            let k = smoothstep(m.head - 4.0, m.head - 40.0, x);
+            let y = 12.0 + 6.0 * noise1(m.time * 0.23 + i as f32 * 4.0) - 26.0 * (1.0 - k) + [4.0, -5.0, 1.0][i];
+            if k > 0.01 {
+                out.push(self.sheet.get(name).sprite(x, y, Stand { size: 0.8 - 0.14 * i as f32, tint: [k; 3], solid: k, turn: 0.06 * noise1(m.time * 0.5 + i as f32), ..Stand::default() }));
             }
         }
-        for s in &self.stars {
-            let lit = s.lit.x.max(0.0);
-            let run = self.light_at(s.x) * lit;
-            let twinkle = 0.85 + 0.30 * noise1(m.time * 2.2 + s.look * 200.0) * (0.4 + a.high);
-            let k = (0.16 + 0.80 * lit * twinkle + 0.8 * run).min(2.2);
-            let r = s.size * (0.75 + 0.45 * lit.min(1.6) + 0.45 * run.min(1.0));
-            pic.front.push(Sprite::glow(s.x, s.y, r * 4.6, scale_rgb(s.rgb, 0.26 * k)));
-            pic.front.push(Sprite::round(Shape::Star, s.x, s.y, r * 1.55, scale_rgb(s.rgb, k), 0.0).with(0.6 + 2.6 * lit.min(1.3) * (0.4 + 0.6 * s.look), 0.0));
-        }
-        for o in &self.orbit {
-            // Closer grains are brighter; those behind the playhead get lost in its light.
-            let near = 0.62 + 0.38 * (o.p[2] / 26.0).clamp(-1.0, 1.0);
-            let hot = smoothstep(26.0, 7.0, (o.p[0].powi(2) + o.p[2].powi(2)).sqrt());
-            let rgb = mix_rgb([0.62, 0.62, 1.0], [1.0, 0.90, 0.78], hot);
-            let k = near * (0.55 + 0.6 * a.loud);
-            let tail = 0.020;
-            let (x, y) = (m.head + o.p[0], o.p[1]);
-            pic.front.push(Sprite::along(Shape::Streak, [x - o.v[0] * tail, y - o.v[1] * tail], [x, y], o.size * (0.6 + 0.4 * near), scale_rgb(rgb, k * 0.85), 0.0));
-        }
-        for d in &self.dust {
-            let k = d.age / d.life;
-            let glow = smoothstep(0.0, 0.06, k) * (1.0 - k) * (0.75 + 0.25 * noise3(d.age * 6.0, d.life * 50.0, 1.0));
-            pic.front.push(Sprite::glow(d.x, d.y, d.size * 2.7, scale_rgb(d.rgb, glow * 0.9)));
-        }
-        for t in &self.meteors {
-            let k = (t.age / t.life * PI).sin();
-            pic.front.push(Sprite::along(Shape::Streak, [t.p[0] - t.v[0] * 0.15, t.p[1] - t.v[1] * 0.15], t.p, 0.85, scale_rgb([0.86, 0.93, 1.0], k * 1.2), 0.0));
-        }
-        for n in &self.novas {
-            let k = n.age / 1.1;
-            let fade = (1.0 - k) * (1.0 - k);
-            for (speed, hue) in [(1.0f32, n.rgb), (0.72, [0.72, 0.52, 1.0])] {
-                let r = 4.0 + 78.0 * speed * k.powf(0.62);
-                pic.front.push(Sprite::round(Shape::Ring, n.x, n.y, r, scale_rgb(hue, fade * n.power * 0.55), 0.0).with(1.1 / r, 0.0));
+        for t in (0..ROWS.len()).flat_map(|n| self.way.things.iter().filter(move |t| t.row == n)) {
+            let k = t.up.x.min(1.0);
+            if k < 0.02 {
+                continue;
             }
-            pic.front.push(Sprite::glow(n.x, n.y, 34.0 * n.power, scale_rgb(n.rgb, fade * fade * 1.5)));
-            pic.front.push(Sprite::round(Shape::Star, n.x, n.y, 7.0 * n.power, scale_rgb([1.0, 0.97, 0.92], (-n.age * 5.0).exp() * 2.0), 0.0).with(4.0, 0.0));
+            let front = t.row > 0;
+            // Every one listens to its own part of the music and stretches when it sounds.
+            let ear = a.band(t.look);
+            let y = LINE + if front { -0.5 } else { 4.5 } + 1.8 * noise1(t.look * 40.0);
+            let size = if front { 1.0 } else { 0.70 } * (0.85 + 0.3 * hash((t.look * 9e3) as i32)) * if t.land == 2 { 0.85 } else { 1.0 };
+            let up = (0.55 + 0.45 * t.up.x) * (1.0 + 0.10 * ear);
+            let tone = if front { 1.0 } else { 0.78 } * k * (0.86 + 0.24 * ear);
+            out.push(t.cut.sprite(t.x, y, Stand { size, up, turn: t.turn.x * 0.6, flip: t.look * 7.0 % 1.0 > 0.5 && t.row < 2, tint: [tone; 3], solid: k }));
         }
-        pic.front.push(Sprite::glow(m.head, 0.0, 15.0 + 7.0 * a.pulse, scale_rgb([0.86, 0.80, 1.0], 0.55 + 0.45 * a.pulse)));
+        // The whale keeps to the evening sky.
+        let (from, to) = (0.50 * w, (0.74 * w).min(m.head - 34.0));
+        if to > from {
+            let k = smoothstep(0.0, 40.0, to - from);
+            let x = lerp(from, to, 0.5 + 0.45 * (m.time * 0.05).sin());
+            let cut = self.sheet.get(&format!("whale{}", (m.time * 2.2) as usize % 8));
+            let left = (m.time * 0.05).cos() < 0.0;
+            out.push(cut.sprite(x, 27.0 + 3.0 * (m.time * 0.6).sin(), Stand { size: 0.72, flip: left, tint: [k; 3], solid: k, turn: 0.10 * (m.time * 0.6).cos(), ..Stand::default() }));
+        }
+        for c in &self.cranes {
+            let k = smoothstep(m.head - 6.0, m.head - 40.0, c.at[0]);
+            out.push(self.sheet.get(&format!("crane{}", (c.flap * 6.0) as usize % 6)).sprite(c.at[0], c.at[1], Stand { size: 0.9, tint: [k; 3], solid: k, ..Stand::default() }));
+        }
+
+        for n in &self.notes {
+            let y = LINE - 2.0 * STEP + n.line * STEP + Self::swing(m, n.x);
+            let played = smoothstep(m.head + 4.0, m.head - 8.0, n.x);
+            let ear = a.band(n.look);
+            let c = scale_rgb(LIGHT[land(n.x, w)], lerp(0.30, 0.92, played) * (0.9 + 0.3 * ear));
+            let up = if n.line > 0.0 { -1.0 } else { 1.0 };
+            if played > 0.1 {
+                out.push(Sprite::glow(n.x, y, 6.0 + 7.0 * ear, scale_rgb(c, 0.45 * played * (0.3 + ear))));
+            }
+            out.push(Sprite::along(Shape::Stem, [n.x + 1.5 * up, y], [n.x + 1.5 * up, y + 8.5 * up], 0.32, c, 1.0).with(1.0, 0.0));
+            out.push(Sprite::along(Shape::Ball, [n.x - 1.9, y - 0.6], [n.x + 1.9, y + 0.6], 1.35 + 0.35 * ear, c, 1.0));
+        }
+
+        if let Some(x) = self.wyrm {
+            let y = 24.0 + 6.0 * (x * 0.021).sin();
+            out.push(Sprite::glow(x + 14.0, y, 50.0, [0.24, 0.08, 0.03]));
+            out.push(self.sheet.get(&format!("wyrm{}", (m.time * 9.0) as usize % 8)).sprite(x, y, Stand { size: 0.95, turn: 0.12 * (x * 0.021).cos(), ..Stand::default() }));
+        }
+
+        // A ribbon of light stays behind in the air.
+        for (i, p) in self.trail.windows(2).enumerate() {
+            let k = 1.0 - p[0].1 / 1.5;
+            let wave = 2.0 * noise1(m.time * 3.0 - i as f32 * 0.14) * (1.0 - k);
+            for (j, c) in [GOLD, [0.98, 0.46, 0.42], [0.42, 0.55, 1.0]].into_iter().enumerate() {
+                let off = (1.0 - j as f32) * 1.9 + wave;
+                let at = |q: [f32; 2]| [q[0], q[1] + off];
+                out.push(Sprite::along(Shape::Beam, at(p[1].0), at(p[0].0), 0.75 * k + 0.25, scale_rgb(c, 0.62 * k), 0.0).with(1.0, 1.0));
+            }
+        }
+        for s in &self.sparks {
+            let k = 1.0 - s.age / s.life;
+            star(out, s.at[0], s.at[1], s.size * (0.5 + 0.7 * k), scale_rgb(GOLD, k));
+        }
+        let frame = if self.air.is_some() { 3 } else { (self.run * 10.0) as usize % 10 };
+        let y = self.seat(m);
+        out.push(self.sheet.get(&format!("ride{frame}")).sprite(m.head, y, Stand { size: 0.94, turn: self.tilt.x, ..Stand::default() }));
+        let lamp = self.lamp(m);
+        let shine = 0.55 + 0.35 * a.pulse;
+        out.push(Sprite::glow(lamp[0], lamp[1], 15.0 + 7.0 * a.pulse, scale_rgb(GOLD, shine)));
+        out.push(Sprite::round(Shape::Star, lamp[0], lamp[1], 1.5, scale_rgb(GOLD, 0.9 + 0.5 * a.pulse), 0.0).with(3.0 + 2.0 * (m.time * 0.7 * TAU).sin() * a.high, 0.0));
     }
 }

@@ -143,6 +143,7 @@ pub fn item_key(item: &HomeItem) -> &str {
     match item {
         HomeItem::Track(t) => &t.video_id,
         HomeItem::Playlist(p) => &p.browse_id,
+        HomeItem::Artist(a) => &a.browse_id,
     }
 }
 
@@ -584,6 +585,7 @@ pub async fn build_explore_feed(
                 match item {
                     HomeItem::Track(t) => new_release_tracks.push(t.clone()),
                     HomeItem::Playlist(_) => new_release_items.push(item.clone()),
+                    HomeItem::Artist(_) => {}
                 }
             }
         }
@@ -608,7 +610,7 @@ pub async fn build_explore_feed(
             .iter()
             .filter_map(|it| match it {
                 HomeItem::Playlist(p) => Some(p.browse_id.clone()),
-                HomeItem::Track(_) => None,
+                HomeItem::Track(_) | HomeItem::Artist(_) => None,
             })
             .collect();
         let fresh_albums = prioritize_unseen(fresh_albums, String::as_str, &req.recently_seen, &mut rng);

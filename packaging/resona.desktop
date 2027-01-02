@@ -2,7 +2,7 @@
 Type=Application
 Name=Resona
 GenericName=Music Player
-Comment=Native YouTube Music Studio
+Comment=Fast player for YouTube Music
 Exec=resona
 Icon=resona
 StartupWMClass=resona

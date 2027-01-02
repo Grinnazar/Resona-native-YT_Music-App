@@ -8,6 +8,8 @@ use eframe::glow::{self, HasContext};
 
 use super::pen::{Corner, Mark, Part, Place, Sheet, KNOBS};
 use super::press::{self, Press};
+use crate::easel::Easel;
+use crate::theme::SceneResolution;
 
 const COMMON: &str = include_str!("shaders/common.glsl");
 const EYE: &str = include_str!("shaders/eye.glsl");
@@ -62,7 +64,7 @@ struct Resources {
 enum State {
     #[default]
     Fresh,
-    Ready(Box<Resources>),
+    Ready(Box<Resources>, Easel),
     Failed,
 }
 
@@ -71,19 +73,24 @@ enum State {
 pub struct Gpu(Mutex<State>);
 
 impl Gpu {
-    fn paint(&self, gl: &glow::Context, sheet: &Sheet, high: f32) {
+    fn paint(&self, gl: &glow::Context, sheet: &Sheet, high: f32, resolution: SceneResolution) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*state, State::Fresh) {
             *state = match unsafe { Resources::new(gl) } {
-                Ok(res) => State::Ready(Box::new(res)),
+                Ok(res) => State::Ready(Box::new(res), Easel::default()),
                 Err(err) => {
                     tracing::error!("the star story needs newer graphics drivers: {err}");
                     State::Failed
                 }
             };
         }
-        if let State::Ready(res) = &mut *state {
-            unsafe { res.print(gl, sheet, high) };
+        if let State::Ready(res, easel) = &mut *state {
+            // Printed once and then shown again until the next sheet comes.
+            let share = resolution.share(high).unwrap_or(1.0);
+            if let Err(err) = unsafe { easel.show(gl, share, sheet.serial, |high| res.print(gl, sheet, high)) } {
+                tracing::error!("the star story stops: {err}");
+                *state = State::Failed;
+            }
         }
     }
 
@@ -95,19 +102,22 @@ impl Gpu {
     /// Frees everything on the graphics card. It comes back when it is needed again.
     pub fn destroy(&self, gl: &glow::Context) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*state, State::Ready(_)) {
-            if let State::Ready(res) = std::mem::take(&mut *state) {
-                unsafe { res.destroy(gl) };
+        if matches!(*state, State::Ready(..)) {
+            if let State::Ready(res, easel) = std::mem::take(&mut *state) {
+                unsafe {
+                    res.destroy(gl);
+                    easel.destroy(gl);
+                }
             }
         }
     }
 
-    pub fn callback(self: &Arc<Self>, rect: egui::Rect, sheet: Arc<Sheet>) -> egui::PaintCallback {
+    pub fn callback(self: &Arc<Self>, rect: egui::Rect, sheet: Arc<Sheet>, resolution: SceneResolution) -> egui::PaintCallback {
         let gpu = Arc::clone(self);
         egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                gpu.paint(painter.gl(), &sheet, info.viewport_in_pixels().height_px as f32);
+                gpu.paint(painter.gl(), &sheet, info.viewport_in_pixels().height_px as f32, resolution);
             })),
         }
     }
@@ -278,11 +288,17 @@ impl Resources {
                 }
             }
         }
-        gl.bind_vertex_array(Some(self.empty));
-        gl.use_program(Some(self.finish.id));
-        gl.uniform_4_f32_slice(self.finish.globals.as_ref(), g.as_flattened());
-        gl.uniform_4_f32_slice(self.finish.knobs.as_ref(), [[0.0f32, super::pen::TALL, 0.0, 0.0]; KNOBS].as_flattened());
-        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        #[cfg(feature = "workbench")]
+        let finished = super::bench::bare().is_none();
+        #[cfg(not(feature = "workbench"))]
+        let finished = true;
+        if finished {
+            gl.bind_vertex_array(Some(self.empty));
+            gl.use_program(Some(self.finish.id));
+            gl.uniform_4_f32_slice(self.finish.globals.as_ref(), g.as_flattened());
+            gl.uniform_4_f32_slice(self.finish.knobs.as_ref(), [[0.0f32, super::pen::TALL, 0.0, 0.0]; KNOBS].as_flattened());
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        }
 
         for unit in (0..3).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);

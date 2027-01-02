@@ -1,18 +1,11 @@
-//! One module per look of the progress bar. Every style is built around its own kind of physics.
+//! One module per look of the progress bar, each a small piece of a full-screen story.
 
-mod candy;
-mod electric;
-mod garden;
 mod goth;
-mod jazz;
-mod lava;
-mod meadow;
-mod piano;
+mod neon;
+mod paper;
+mod parade;
 mod pixel;
-mod rap;
 mod stars;
-mod synthwave;
-mod water;
 
 use super::audio::BarAudio;
 use super::classifier::ProgressGenre as Genre;
@@ -23,19 +16,12 @@ use super::scene::{Scene, Stage};
 /// Creates the scene of a style as if the song had been playing up to `head`.
 pub fn build(genre: Genre, stage: Stage, head: f32, seed: f32) -> Box<dyn Scene> {
     match genre {
-        Genre::CalmAmbient => Box::new(garden::Garden::new(stage, head, seed)),
-        Genre::ClassicalPiano => Box::new(piano::Piano::new(stage, head, seed)),
-        Genre::MetalHardRock => Box::new(lava::Lava::new(stage, head, seed)),
-        Genre::ElectronicEdm => Box::new(electric::Electric::new(stage, head, seed)),
-        Genre::JazzSoul => Box::new(jazz::Jazz::new(stage, head, seed)),
-        Genre::HipHopTrap => Box::new(rap::Rap::new(stage, head, seed)),
-        Genre::SynthwaveRetro => Box::new(synthwave::Synthwave::new(stage, head, seed)),
-        Genre::AcousticFolk => Box::new(meadow::Meadow::new(stage, head, seed)),
+        Genre::SynthwaveRetro => Box::new(neon::Neon::new(stage, head, seed)),
         Genre::CinematicScore => Box::new(stars::Stars::new(stage, head, seed)),
-        Genre::PopDance => Box::new(candy::Candy::new(stage, head, seed)),
         Genre::ChiptunePixel => Box::new(pixel::PixelSea::new(stage, head, seed)),
-        Genre::LofiChillhop => Box::new(water::Water::new(stage, head, seed)),
         Genre::GothDarkwave => Box::new(goth::Goth::new(stage, head, seed)),
+        // The others have the plain slider and never come here.
+        _ => Box::new(paper::Paper::new(stage, head, seed)),
     }
 }
 
@@ -45,30 +31,16 @@ pub fn accent(genre: Genre) -> Rgb {
     [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0)
 }
 
-/// What the playhead is made of.
-fn metal(genre: Genre) -> Rgb {
-    match genre {
-        Genre::ClassicalPiano | Genre::JazzSoul => [0.98, 0.80, 0.46],
-        Genre::HipHopTrap => [1.0, 0.79, 0.36],
-        Genre::CalmAmbient => [0.93, 0.97, 0.90],
-        Genre::PopDance => [1.0, 0.94, 0.97],
-        _ => [0.93, 0.95, 0.98],
-    }
-}
-
-/// The upright pill at the current position, lit in the colour of the style. In the pixel worlds a
-/// figure stands there instead, and the pill only appears for the hand that wants to grab it.
+/// Every bar has somebody or something that travels at the current position. The upright pill only
+/// appears for the hand that wants to grab it, lit in the colour of the style.
 pub fn playhead(genre: Genre, x: f32, hover: f32, audio: &BarAudio) -> Vec<Sprite> {
-    let glow = accent(genre);
-    let figure = matches!(genre, Genre::ChiptunePixel | Genre::GothDarkwave | Genre::AcousticFolk);
-    let shown = if figure { hover } else { 1.0 };
-    if shown < 0.02 {
+    if hover < 0.02 {
         return Vec::new();
     }
-    let k = (0.42 + 0.20 * audio.pulse + 0.35 * hover) * shown;
-    let mut pill = Sprite::along(Shape::Cap, [x - 3.8 - hover * 0.7, 0.0], [x + 3.8 + hover * 0.7, 0.0], 9.8 + hover * 1.4, metal(genre), 1.0);
-    pill.p = [shown, if genre == Genre::MetalHardRock { 0.55 + 0.45 * audio.pulse } else { 0.0 }];
-    vec![Sprite::glow(x, 0.0, 26.0 + 6.0 * hover, glow.map(|c| c * k)), pill]
+    let k = (0.42 + 0.20 * audio.pulse + 0.35 * hover) * hover;
+    let mut pill = Sprite::along(Shape::Cap, [x - 3.8 - hover * 0.7, 0.0], [x + 3.8 + hover * 0.7, 0.0], 9.8 + hover * 1.4, [0.93, 0.95, 0.98], 1.0);
+    pill.p = [hover, if genre == Genre::MetalHardRock { 0.55 + 0.45 * audio.pulse } else { 0.0 }];
+    vec![Sprite::glow(x, 0.0, 26.0 + 6.0 * hover, accent(genre).map(|c| c * k)), pill]
 }
 
 #[cfg(test)]
@@ -119,7 +91,7 @@ mod tests {
     #[test]
     fn every_style_survives_rough_handling() {
         std::thread::scope(|s| {
-            for &genre in Genre::ALL {
+            for genre in Genre::BARS {
                 s.spawn(move || {
                     for w in [60.0, 348.0, 1550.0] {
                         let mut run = Run::new(genre, w, 0.0);
@@ -141,7 +113,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement, not a check"]
     fn cost_per_frame() {
-        for &genre in Genre::ALL {
+        for genre in Genre::BARS {
             let cost = [348.0, 1550.0].map(|w| {
                 let mut run = Run::new(genre, w, 0.6);
                 (0..90).for_each(|_| run.frame(0.6, true, None, None));

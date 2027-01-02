@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Order, Pos2, Rect,
@@ -194,44 +194,33 @@ fn measure_artists_size(
     (total_w, max_h)
 }
 
-/// How long the slim bar stays after the pointer rests, and when a new song starts.
-const BAR_STAYS: Duration = Duration::from_millis(2600);
-const BAR_STAYS_FOR_NEW_SONG: Duration = Duration::from_millis(4200);
 const BAR_H: f32 = 66.0;
+/// Seconds after which a pointer that rests on the scene goes out of the picture.
+const POINTER_STAYS: f32 = 2.6;
 
-/// Whether the slim bar is up. It comes with any move of the pointer or press of a key, and with a new
-/// song, and leaves on its own while music plays.
-fn bar_awake(app: &mut YtMusicApp, ctx: &egui::Context, bar: Rect, song: &str) -> bool {
-    if app.demo_overlay_idle || anim::is_screenshot_mode(ctx) {
-        return !app.demo_overlay_idle;
-    }
-    let now = Instant::now();
-    let (touched, over_bar) = ctx.input(|i| {
-        let touched = i.pointer.delta() != Vec2::ZERO || i.pointer.any_down() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
-        (touched, i.pointer.hover_pos().is_some_and(|p| bar.contains(p)))
-    });
-    let new_song = app.overlay_awake.as_ref().is_none_or(|(_, known)| known != song);
-    let mut until = app.overlay_awake.as_ref().map_or(now, |(until, _)| *until);
-    if new_song {
-        until = now + BAR_STAYS_FOR_NEW_SONG;
-    } else if touched || over_bar {
-        until = until.max(now + BAR_STAYS);
-    }
-    app.overlay_awake = Some((until, song.to_owned()));
-    let rests = !matches!(app.snapshot.status, PlaybackStatus::Playing);
-    if rests || app.scrub_dragging_ms.is_some() {
+/// While only the scene is shown and nobody moves the pointer, it would only be a spot in the picture.
+/// Returns whether the pointer is awake.
+fn rest_pointer(ctx: &egui::Context, playing: bool, keys: [Rect; 2]) -> bool {
+    if !playing || !anim::is_window_focused(ctx) || anim::is_screenshot_mode(ctx) {
         return true;
     }
-    let left = until.saturating_duration_since(now);
-    if left.is_zero() {
+    let (still, on_keys) = ctx.input(|i| {
+        let at = i.pointer.hover_pos();
+        (i.pointer.time_since_last_movement(), at.is_some_and(|p| keys.iter().any(|k| k.contains(p))))
+    });
+    if on_keys {
+        return true;
+    }
+    if still >= POINTER_STAYS {
+        ctx.set_cursor_icon(CursorIcon::None);
         return false;
     }
-    ctx.request_repaint_after(left);
+    ctx.request_repaint_after(Duration::from_secs_f32(POINTER_STAYS - still));
     true
 }
 
 fn slim_bar_rect(screen: Rect) -> Rect {
-    let size = vec2((screen.width() - 32.0).min(860.0), BAR_H);
+    let size = vec2((screen.width() - 32.0).min(980.0), BAR_H);
     Rect::from_center_size(pos2(screen.center().x, screen.max.y - 18.0 - BAR_H * 0.5), size)
 }
 
@@ -250,7 +239,10 @@ fn render_slim_bar(app: &mut YtMusicApp, ui: &mut Ui, bar: Rect, track: &Track, 
     let cover = Rect::from_center_size(pos2(inner.min.x + 22.0, bar.center().y), Vec2::splat(44.0));
     app.art_cache.paint_thumbnail(ui, cover, track.thumbnail_url.as_deref(), CornerRadius::same(3), &track.video_id);
 
-    let ends = Rect::from_min_max(pos2(inner.max.x - 80.0, bar.min.y), pos2(inner.max.x, bar.max.y));
+    // Sound on or off is always there, how loud only where it leaves room for the song.
+    let slider_w = if bar.width() > 860.0 { 84.0 } else { 0.0 };
+    let ends_w = 122.0 + if slider_w > 0.0 { slider_w + 18.0 } else { 0.0 };
+    let ends = Rect::from_min_max(pos2(inner.max.x - ends_w, bar.min.y), pos2(inner.max.x, bar.max.y));
     let mut ends_ui = ui.new_child(egui::UiBuilder::new().max_rect(ends).layout(Layout::right_to_left(Align::Center)));
     ends_ui.spacing_mut().item_spacing.x = 6.0;
     if kit::icon_key(&mut ends_ui, palette, Icon::Close, 36.0, 15.0, false, "Close (Esc)").clicked() {
@@ -259,8 +251,20 @@ fn render_slim_bar(app: &mut YtMusicApp, ui: &mut Ui, bar: Rect, track: &Track, 
     if kit::icon_key(&mut ends_ui, palette, Icon::ChevronUp, 36.0, 15.0, false, "Show all controls (H)").clicked() {
         actions.push(UiAction::ToggleOverlayControls);
     }
+    let muted = app.snapshot.muted;
+    let volume = if muted { 0.0 } else { app.snapshot.volume.clamp(0.0, 1.0) };
+    if slider_w > 0.0 {
+        ends_ui.add_space(6.0);
+        if let Some(v) = views::player_bar::volume_slider(&mut ends_ui, palette, volume, slider_w) {
+            actions.push(UiAction::SetVolume(v));
+        }
+    }
+    let tip = if muted { "Sound on (M)" } else { "Sound off (M)" };
+    if kit::icon_key(&mut ends_ui, palette, views::player_bar::volume_icon(volume), 36.0, 17.0, muted, tip).clicked() {
+        actions.push(UiAction::ToggleMute);
+    }
 
-    let text_w = if roomy { (inner.width() * 0.25).clamp(130.0, 210.0) } else { (ends.min.x - cover.max.x - 176.0).max(40.0) };
+    let text_w = if roomy { (inner.width() * 0.22).clamp(120.0, 210.0) } else { (ends.min.x - cover.max.x - 176.0).max(40.0) };
     let x = cover.max.x + 12.0;
     kit::paint_line(ui, pos2(x, bar.center().y - 9.0), Align2::LEFT_CENTER, &track.title, kit::bold(14.5), theme::TEXT_PRIMARY, text_w);
     kit::paint_line(ui, pos2(x, bar.center().y + 10.0), Align2::LEFT_CENTER, &track.artists.join(", "), FontId::proportional(13.0), theme::TEXT_SECONDARY, text_w);
@@ -302,10 +306,12 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
     let now_t = anim::anim_time(ctx);
 
     let mut content_rect_hit = Rect::NOTHING;
-    let watching = app.settings.overlay_controls_hidden;
+    // Where the key for the style ends: in the corner, or beside the keys that are already there.
+    let (alone, mut beside) = (screen.max.x - 18.0, None);
+    let watching = !app.settings.overlay_controls_shown;
     let full_t = anim::active_t_with_duration(ctx, Id::new("overlay_controls"), !watching, 0.30);
     let slim = slim_bar_rect(screen);
-    let slim_up = watching && bar_awake(app, ctx, slim, &track.video_id);
+    let slim_up = watching && !app.demo_overlay_idle;
     let slim_t = anim::active_t_with_duration(ctx, Id::new("overlay_slim_bar"), slim_up, 0.22);
 
     egui::Area::new(Id::new("artwork_fullscreen_overlay"))
@@ -328,7 +334,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
             // Measure exact text metrics up front so the vertical stage fits at every DPI/UI scale.
             let show_spectrum = reactive.active;
-            let scene = app.metal_stage_wanted() || app.tale_theme().is_some();
+            let scene = app.tale_theme().is_some();
             let max_text_w = (stage_width(screen, scene) - 24.0).max(120.0);
             let title_font = kit::display(title_size(screen, scene));
             let title_galley = kit::layout_rows(ui, &track.title, title_font.clone(), theme::TEXT_PRIMARY, max_text_w, 1);
@@ -357,7 +363,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 title_h,
                 artist_h,
                 album_h,
-                if app.settings.custom_progress_bar_enabled { CUSTOM_SCRUB_ROW_HEIGHT } else { SCRUB_ROW_HEIGHT },
+                if app.has_animated_bar() { CUSTOM_SCRUB_ROW_HEIGHT } else { SCRUB_ROW_HEIGHT },
             );
 
             let boost = if reactive.active {
@@ -366,21 +372,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             } else {
                 0.0
             };
-            let stage_on = app.metal_stage_wanted();
-            if stage_on {
-                if !app.metal_stage.has_art() {
-                    // The band still tunes its instruments: the wall is better than an empty screen.
-                    kit::paint_wall(painter, screen, &palette, boost);
-                }
-                // Behind the song title: from below the artwork down to the control deck.
-                let shade = Rect::from_min_max(
-                    pos2(layout.stage_rect.center().x - 210.0, layout.stage_rect.min.y + layout.base_side + 6.0),
-                    pos2(layout.stage_rect.center().x + 210.0, layout.stage_rect.min.y + layout.base_side + 118.0),
-                );
-                app.metal_stage.paint(painter, screen, (!watching).then_some(shade));
-            }
-            let story_on = app.tale_theme().is_some();
-            if story_on {
+            if scene {
                 let title = Rect::from_min_max(
                     pos2(layout.stage_rect.center().x - 190.0, layout.stage_rect.min.y + layout.base_side + 14.0),
                     pos2(layout.stage_rect.center().x + 190.0, layout.stage_rect.min.y + layout.base_side + 112.0),
@@ -391,15 +383,14 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 app.tale.cover = large.or_else(|| url.and_then(|u| app.art_cache.get_or_request(u, ui.ctx())));
                 app.tale.paint(painter, screen, (!watching).then_some(title));
             }
-            // Both bring their own light.
-            let stage_on = stage_on || story_on;
-            if !stage_on {
+            // A story brings its own light.
+            if !scene {
                 kit::paint_wall(painter, screen, &palette, boost);
             }
 
             let base_side = layout.base_side;
             let small = Rect::from_min_size(pos2(layout.stage_rect.center().x - base_side * 0.5, layout.stage_rect.min.y), Vec2::splat(base_side));
-            if stage_on {
+            if scene {
                 // A scene needs the room for itself: the cover comes and goes with the controls.
                 if full_t > 0.01 {
                     let mut art_ui = ui.new_child(egui::UiBuilder::new().max_rect(small));
@@ -417,9 +408,6 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
             if slim_t > 0.01 {
                 render_slim_bar(app, ui, slim, &track, &palette, slim_t, actions);
             }
-            if watching && !slim_up && anim::is_window_focused(ctx) {
-                ctx.set_cursor_icon(CursorIcon::None);
-            }
             if full_t <= 0.01 {
                 return;
             }
@@ -433,11 +421,12 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                 actions.push(UiAction::CloseArtworkOverlay);
             }
             let hide = kit::key(&mut corner_ui, &palette, Some(Icon::ChevronDown), "Hide controls", Tone::Plain);
-            let hide = hide.on_hover_text(if stage_on { "Only the show. Move the pointer to get a small bar back (H)" } else { "Only the record. Move the pointer to get a small bar back (H)" });
+            let hide = hide.on_hover_text(if scene { "Only the show and a small bar (H)" } else { "Only the record and a small bar (H)" });
             if hide.clicked() {
                 actions.push(UiAction::ToggleOverlayControls);
             }
             let corner = close.rect.union(hide.rect);
+            beside = Some(corner.min.x - 8.0);
 
             let stage_w = layout.stage_rect.width();
             // Everything beside the cover, the title and the deck closes the overlay.
@@ -505,7 +494,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
                 ui.add_space(layout.gap_meta_to_scrub);
 
-                let deck_max = if app.settings.custom_progress_bar_enabled { 516.0 } else { 480.0 };
+                let deck_max = if app.has_animated_bar() { 516.0 } else { 480.0 };
                 let deck_w = (stage_w - 8.0).min(deck_max);
                 let deck_h = layout.deck_pad_y * 2.0
                     + layout.scrub_h
@@ -530,7 +519,7 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
                     &palette,
                     inner_deck.width(),
                     layout.scrub_h,
-                    app.settings.custom_progress_bar_enabled,
+                    app.has_animated_bar(),
                     actions,
                 );
                 deck_ui.add_space(DECK_GAP_SCRUB_TO_TRANSPORT);
@@ -565,12 +554,20 @@ pub fn render(app: &mut YtMusicApp, ctx: &egui::Context, actions: &mut Vec<UiAct
 
             if backdrop_resp.clicked() {
                 if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                    if !watching && !content_rect_hit.contains(pos) && !corner.expand(6.0).contains(pos) {
+                    if !watching && !app.show_style_picker && !content_rect_hit.contains(pos) && !corner.expand(6.0).contains(pos) {
                         actions.push(UiAction::CloseArtworkOverlay);
                     }
                 }
             }
         });
+
+    let keys = Id::new("overlay_style_room");
+    let room = ctx.data(|d| d.get_temp::<Rect>(keys)).unwrap_or(Rect::NOTHING);
+    let awake = !watching || rest_pointer(ctx, is_playing && !app.show_style_picker, [slim, room]);
+    let shown_t = anim::active_t_with_duration(ctx, Id::new("overlay_style_key"), awake && !app.demo_overlay_idle, 0.25);
+    let right = beside.map_or(alone, |x| alone + (x - alone) * full_t);
+    let room = views::style_picker::corner(app, ctx, &palette, right, shown_t, actions);
+    ctx.data_mut(|d| d.insert_temp(keys, room));
 }
 
 /// The cover on the screen, breathing a little with the bass. `record` puts its record beside it.

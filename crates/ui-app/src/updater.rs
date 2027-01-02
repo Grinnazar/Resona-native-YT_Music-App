@@ -28,6 +28,22 @@ pub struct ReleaseInfo {
     pub checksums_url: Option<String>,
 }
 
+impl ReleaseInfo {
+    /// For previews. There is nothing behind it.
+    pub fn sample(version: &str) -> Self {
+        Self {
+            tag: format!("v{version}"),
+            version: version.to_owned(),
+            html_url: RELEASES_PAGE_URL.to_owned(),
+            notes: String::new(),
+            asset_name: String::new(),
+            asset_url: String::new(),
+            asset_size: 0,
+            checksums_url: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum UpdateCheckResult {
@@ -72,14 +88,33 @@ struct GitHubAsset {
     size: u64,
 }
 
-/// Removes `<current_exe>.old` left over from a previous self-update (primarily on Windows).
-pub fn cleanup_old_binary_on_startup() {
-    if let Ok(exe) = std::env::current_exe() {
-        let old = old_binary_path(&exe);
-        if old.exists() {
-            if let Err(err) = fs::remove_file(&old) {
-                tracing::debug!(path = %old.display(), error = %err, "Could not clean up old binary");
-            }
+/// Opens the version that has just replaced itself with this one and started it. On Linux its file is
+/// already gone from the disk, but lives on as long as somebody has it open. Call this first of all.
+pub fn open_predecessor() -> Option<File> {
+    #[cfg(target_os = "linux")]
+    {
+        let link = PathBuf::from(format!("/proc/{}/exe", std::os::unix::process::parent_id()));
+        let mut gone = std::env::current_exe().ok()?.into_os_string();
+        gone.push(" (deleted)");
+        fs::read_link(&link).ok().filter(|l| l.as_os_str() == gone).and_then(|_| File::open(&link).ok())
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// Where a self-update or the installer script has put the version before this one.
+pub fn old_program() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|exe| old_binary_path(&exe)).filter(|p| p.exists())
+}
+
+/// Deletes [`old_program`]. Windows only lets go of it once that version has closed.
+pub fn remove_old_program() {
+    let Some(old) = old_program() else { return };
+    for wait in [0, 500, 2000, 5000] {
+        std::thread::sleep(Duration::from_millis(wait));
+        match fs::remove_file(&old) {
+            Ok(()) => return,
+            Err(err) => tracing::debug!(path = %old.display(), error = %err, "Could not clean up old binary"),
         }
     }
 }
@@ -120,6 +155,24 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_semver(current), parse_semver(latest)) {
         (Some(cur), Some(lat)) => lat > cur,
         _ => false,
+    }
+}
+
+/// How much is new in an update. The bigger, the louder its key in the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSize {
+    Patch,
+    Minor,
+    Major,
+}
+
+impl UpdateSize {
+    pub fn between(current: &str, latest: &str) -> Self {
+        match (parse_semver(current), parse_semver(latest)) {
+            (Some(old), Some(new)) if new.0 != old.0 => Self::Major,
+            (Some(old), Some(new)) if new.1 != old.1 => Self::Minor,
+            _ => Self::Patch,
+        }
     }
 }
 
@@ -563,7 +616,7 @@ const SHA256_K: [u32; 64] = [
     0xc671_78f2,
 ];
 
-struct Sha256 {
+pub struct Sha256 {
     state: [u32; 8],
     buffer: [u8; 64],
     buf_len: usize,
@@ -571,7 +624,14 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    fn new() -> Self {
+    /// The checksum of something that is already in memory.
+    pub fn of(data: &[u8]) -> String {
+        let mut sum = Self::new();
+        sum.update(data);
+        sum.finalize_hex()
+    }
+
+    pub fn new() -> Self {
         Self {
             state: SHA256_INIT,
             buffer: [0u8; 64],
@@ -580,7 +640,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, mut data: &[u8]) {
+    pub fn update(&mut self, mut data: &[u8]) {
         self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
 
         if self.buf_len > 0 {
@@ -633,7 +693,7 @@ impl Sha256 {
         out
     }
 
-    fn finalize_hex(self) -> String {
+    pub fn finalize_hex(self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let digest = self.finalize();
         let mut s = String::with_capacity(64);
@@ -720,6 +780,14 @@ mod tests {
         assert!(!is_newer_version("0.2.0", "v0.2.0"));
         assert!(!is_newer_version("0.2.1", "v0.2.0"));
         assert!(!is_newer_version("0.2.0", "not-a-version"));
+    }
+
+    #[test]
+    fn an_update_is_as_big_as_the_first_number_that_changed() {
+        assert_eq!(UpdateSize::between("1.2.2", "v1.2.3"), UpdateSize::Patch);
+        assert_eq!(UpdateSize::between("1.2.2", "1.3.0"), UpdateSize::Minor);
+        assert_eq!(UpdateSize::between("1.2.2", "2.0.0"), UpdateSize::Major);
+        assert_eq!(UpdateSize::between("1.2.2", "nonsense"), UpdateSize::Patch);
     }
 
     #[test]

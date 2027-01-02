@@ -27,9 +27,12 @@ pub enum DemoView {
     Watch,
     /// The same, a moment later: only the scene.
     WatchIdle,
+    /// Full screen with the styles to choose from.
+    Styles,
     Artist,
     Auth,
-    Style,
+    /// The card of the first start.
+    Welcome,
     Settings,
     /// `settings-sound` and so on.
     SettingsTab(SettingsTab),
@@ -55,10 +58,11 @@ impl DemoView {
             "artwork" | "cover" => Some(Self::Artwork),
             "watch" => Some(Self::Watch),
             "watch-idle" => Some(Self::WatchIdle),
+            "styles" => Some(Self::Styles),
             "artist" => Some(Self::Artist),
             "bars" | "progress" => Some(Self::Bars),
+            "welcome" => Some(Self::Welcome),
             "auth" | "login" | "signin" => Some(Self::Auth),
-            "style" | "theme" | "styles" => Some(Self::Style),
             "settings" | "prefs" | "preferences" => Some(Self::Settings),
             "settings-sound" => Some(Self::SettingsTab(SettingsTab::Sound)),
             "settings-app" => Some(Self::SettingsTab(SettingsTab::App)),
@@ -578,6 +582,7 @@ pub fn build_demo_seed() -> DemoSeed {
                 items: vec![
                     HomeItem::Playlist(pl1.clone()),
                     HomeItem::Playlist(pl2.clone()),
+                    HomeItem::Artist(artist_summary("UC_demo_foxes", "The Loud Foxes", "10.1K subscribers", "crimson_analog_overdrive")),
                     HomeItem::Playlist(pl3.clone()),
                     HomeItem::Playlist(pl4.clone()),
                     HomeItem::Playlist(pl5.clone()),

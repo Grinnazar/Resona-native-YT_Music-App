@@ -688,8 +688,7 @@ pub fn paint_play_badge(painter: &Painter, palette: &AlbumPalette, center: Pos2,
 
 /// Tape deck keys: pick one, it stays down. Used for every "one of these" choice. Wraps on narrow windows.
 pub fn deck<T: Copy + PartialEq>(ui: &mut Ui, palette: &AlbumPalette, choices: &[(T, Option<Icon>, &str)], current: T, height: f32) -> Option<T> {
-    let size = if height > 34.0 { 14.0 } else { 13.0 };
-    let pad = if height > 34.0 { 15.0 } else { 11.0 };
+    let (size, pad) = if height > 34.0 { (14.0, 15.0) } else { (13.0, 11.0) };
     let gap = 3.0;
     let mut picked = None;
     let sized: Vec<_> = choices
