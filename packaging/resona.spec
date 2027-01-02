@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           resona
-Version:        1.2.2
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        Fast native player for YouTube Music
 License:        MIT
@@ -42,6 +42,15 @@ install -Dm0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/reso
 %{_datadir}/icons/hicolor/64x64/apps/resona.png
 
 %changelog
+* Sat Jan 02 2027 Grinnazar <grinnazar@users.noreply.github.com> - 2.0.0-1
+- One choice, "Style", for full view and the progress bar; change it in full view with the key in the corner or S
+- Add a paper-cut warrior story for rock and metal in place of the metal stage
+- Much smaller program: the large files of the styles are downloaded from GitHub the first time a style is chosen
+- Calmer menu: the open page is a coloured tab, Liked songs and Playlists move, and one fader sets the effects
+- A first start opens with a card for the sign-in
+- "Load all" loads 500 liked songs unless another number is chosen in Settings -> App
+- Skipped songs no longer stay in memory
+
 * Wed Dec 30 2026 Grinnazar <grinnazar@users.noreply.github.com> - 1.2.2-1
 - Start with no effects: the power knob in Settings -> Look stands on "Saver" until it is turned
 - Redraw the whole interface, with settings in six tabs and one big power knob
